@@ -1,0 +1,183 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>StarWolvesMP Client</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <div class="sw-backdrop" id="sw-backdrop"></div>
+    <canvas id="fx-canvas"></canvas>
+    <div class="sw-scanlines"></div>
+
+    <!-- TOP HEADER BAR -->
+    <header class="top-bar glass-panel" id="drag-header">
+      <div class="brand-cluster">
+        <div class="title-ornament">
+          <div class="brand-title" id="brand-title">GWIEZDNE WILKI</div>
+          <div class="brand-sub" id="brand-sub">MULTIPLAYER</div>
+        </div>
+      </div>
+
+      <nav class="nav-tabs no-drag">
+        <button class="nav-tab active sfx-hover" data-tab="hangar" id="tab-btn-hangar">HANGAR I SKLEP</button>
+        <button class="nav-tab sfx-hover" data-tab="lobby" id="tab-btn-lobby">LOBBY I CZAT</button>
+      </nav>
+
+      <div class="net-cluster no-drag">
+        <input class="sw-input" id="inp-name" type="text" maxlength="24" spellcheck="false" title="Callsign" />
+        <input class="sw-input sw-ip" id="inp-ip" type="text" maxlength="40" spellcheck="false" title="IP" />
+        <input class="sw-input sw-port" id="inp-port" type="text" maxlength="6" spellcheck="false" title="Port" />
+
+        <button class="btn-modern cyan sfx-hover" id="btn-host">HOSTUJ</button>
+        <button class="btn-modern sfx-hover" id="btn-join">DOŁĄCZ</button>
+        <button class="btn-modern danger hidden sfx-hover" id="btn-disc">ROZŁĄCZ</button>
+
+        <div class="net-badge offline" id="net-badge">OFFLINE</div>
+
+        <button class="pill-toggle sfx-hover" id="btn-music" title="Music">
+          <span class="eq-bars" id="eq-bars"><i></i><i></i><i></i></span>
+          <span id="lbl-music">MUZ</span>
+        </button>
+        <button class="pill-toggle sfx-hover" id="btn-sfx" title="SFX">SFX</button>
+        <button class="pill-toggle sfx-hover" id="btn-lang" title="Language">PL</button>
+
+        <div class="win-controls">
+          <button class="win-btn sfx-hover" id="btn-win-min" title="Minimize">&#x2212;</button>
+          <button class="win-btn close sfx-hover" id="btn-win-close" title="Close">&#x2715;</button>
+        </div>
+      </div>
+    </header>
+
+    <!-- MISSION & BUDGET STRIP -->
+    <section class="mission-strip">
+      <div class="strip-panel glass-panel">
+        <span class="strip-label" id="lbl-mode">TRYB MISJI</span>
+        <select id="sel-mode" class="sw-select"></select>
+      </div>
+
+      <div class="strip-panel glass-panel budget-strip">
+        <span class="strip-label" id="lbl-budget">BUDŻET FLOTY</span>
+        <div class="budget-bar-wrap">
+          <div class="budget-bar-fill" id="budget-bar-fill"></div>
+        </div>
+        <span class="budget-readout" id="budget-readout">0 / 200 000 Kr</span>
+        <span class="budget-rem" id="budget-rem"></span>
+        <select id="sel-budget" class="sw-select compact"></select>
+      </div>
+    </section>
+
+    <!-- MAIN WORKSPACE + LOL-STYLE LOBBY GATE -->
+    <main class="workspace">
+      <!-- TAB 1: HANGAR & SHOP -->
+      <div class="tab-view active" id="view-hangar">
+        <aside class="squad-panel glass-panel" id="squad-panel">
+          <div class="panel-header">
+            <span class="panel-title" id="lbl-roster-title">SKŁAD ESKADRY (BAZA + 6 PILOTÓW)</span>
+          </div>
+          <div class="roster-list" id="roster-list"></div>
+          <div class="squad-theme-bar">
+            <label class="theme-lbl" id="lbl-squad-paint" for="sel-squad-skin">Eskadra:</label>
+            <select id="sel-squad-skin" class="sw-select compact"></select>
+            <div class="var-switch" id="squad-var-switch">
+              <button class="var-btn sfx-hover" id="btn-squad-var-a" type="button">A</button>
+              <button class="var-btn sfx-hover" id="btn-squad-var-b" type="button">B</button>
+            </div>
+          </div>
+          <div class="roster-footer">
+            <button class="btn-modern sfx-hover" id="btn-starter">SKŁAD STARTOWY</button>
+            <button class="btn-modern danger sfx-hover" id="btn-clear-pilots">WYCZYŚĆ PILOTÓW</button>
+          </div>
+        </aside>
+
+        <section class="blueprint-panel glass-panel" id="blueprint-panel">
+          <div class="panel-header">
+            <span class="panel-title" id="lbl-stage-title">HANGAR TAKTYCZNY</span>
+            <span class="locked-pill hidden" id="locked-banner">FLOTA ZABLOKOWANA</span>
+          </div>
+          <div class="unit-telemetry-bar" id="unit-telemetry-bar"></div>
+          <div class="blueprint-stage" id="blueprint-stage"></div>
+          <div class="blueprint-legend" id="blueprint-legend"></div>
+        </section>
+      </div>
+
+      <!-- TAB 2: LOBBY & CHAT -->
+      <div class="tab-view" id="view-lobby">
+        <section class="comms-panel glass-panel">
+          <div class="panel-header">
+            <span class="panel-title" id="lbl-comms-title">KOMUNIKACJA I DZIENNIK MISJI</span>
+            <div class="comms-pills">
+              <span class="info-pill" id="pill-game-bin">StarWolves.exe</span>
+              <span class="info-pill green" id="pill-coop-rewards"></span>
+            </div>
+          </div>
+          <div class="post-banner hidden" id="post-banner"></div>
+          <div class="log-feed" id="log-feed"></div>
+          <div class="chat-bar">
+            <input class="sw-input chat-inp" id="inp-chat" type="text" maxlength="200" spellcheck="false" />
+            <button class="btn-modern cyan sfx-hover" id="btn-send-chat">WYŚLIJ</button>
+          </div>
+        </section>
+
+        <aside class="partner-panel glass-panel">
+          <div class="panel-header">
+            <span class="panel-title" id="lbl-partner-title">PODGLĄD ESKADRY PARTNERA</span>
+          </div>
+          <div class="partner-roster" id="partner-roster"></div>
+          <div class="tray-hint" id="lbl-tray-hint"></div>
+        </aside>
+      </div>
+
+      <!-- LOBBY STATE BLOCKING GATE OVERLAY -->
+      <div class="lobby-gate hidden" id="lobby-gate">
+        <div class="gate-card glass-panel" id="gate-card"></div>
+      </div>
+    </main>
+
+    <!-- BOTTOM LOL-STYLE LAUNCH DECK -->
+    <footer class="launch-deck glass-panel">
+      <div class="player-card" id="card-you">
+        <div class="card-status-row">
+          <span class="status-dot" id="you-dot"></span>
+          <span class="card-who" id="you-title">TY — KONFIGURACJA</span>
+        </div>
+        <div class="card-sub" id="you-summary"></div>
+      </div>
+
+      <div class="launch-buttons">
+        <button class="btn-chamfer ready-btn sfx-hover" id="btn-ready">ZGŁOŚ GOTOWOŚĆ</button>
+        <button class="btn-chamfer launch-btn sfx-hover" id="btn-launch">URUCHOM MISJĘ</button>
+      </div>
+
+      <div class="player-card right" id="card-partner">
+        <div class="card-status-row right">
+          <span class="card-who" id="partner-title">PARTNER — OFFLINE</span>
+          <span class="status-dot" id="partner-dot"></span>
+        </div>
+        <div class="card-sub right" id="partner-summary"></div>
+      </div>
+    </footer>
+
+    <!-- STAR WOLVES SHOP / PILOT / HULL PICKER MODAL -->
+    <div class="modal-backdrop hidden" id="picker-modal">
+      <div class="modal-dialog glass-panel">
+        <div class="modal-header">
+          <div>
+            <div class="panel-title" id="picker-title">SKLEP MODUŁÓW</div>
+            <div class="modal-sub" id="picker-sub"></div>
+          </div>
+          <div class="modal-tools">
+            <input class="sw-input" id="picker-search" type="text" placeholder="Filtruj..." spellcheck="false" />
+            <button class="btn-modern sfx-hover" id="picker-close">ZAMKNIJ</button>
+          </div>
+        </div>
+        <div class="picker-grid" id="picker-grid"></div>
+      </div>
+    </div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>

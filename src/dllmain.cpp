@@ -1,0 +1,49 @@
+#include "core/Logger.h"
+#include "hooks/MpHooks.h"
+#include "net/MpSession.h"
+#include "ui/LobbyWindow.h"
+
+#include <Windows.h>
+#include <cstring>
+
+namespace {
+bool g_headlessMode = false;
+
+bool ReadHeadlessEnvFlag() {
+    char buf[16] = {};
+    const DWORD n = GetEnvironmentVariableA("SW_MP_HEADLESS", buf, sizeof(buf));
+    return (n > 0 && n < sizeof(buf) && std::strcmp(buf, "1") == 0);
+}
+} // namespace
+
+BOOL APIENTRY DllMain(HMODULE hModule, DWORD reason, LPVOID) {
+    if (reason == DLL_PROCESS_ATTACH) {
+        DisableThreadLibraryCalls(hModule);
+        g_headlessMode = ReadHeadlessEnvFlag();
+
+        swmp::Logger::Init(hModule, swmp::LogLevel::Info);
+        MP_LOG_INFO("=== StarWolvesMP Loaded (PID=%lu, headless=%d) ===",
+                    GetCurrentProcessId(), g_headlessMode ? 1 : 0);
+
+        swmp::MpSession::InitFromEnv();
+        if (swmp::MpHooks::Install()) {
+            MP_LOG_INFO("Engine hooks ready (SetPause + MainTick)");
+        } else {
+            MP_LOG_ERROR("Engine hooks failed; running network/lobby only");
+        }
+        if (!g_headlessMode) {
+            swmp::LobbyWindow::Start();
+        } else {
+            MP_LOG_INFO("[BOOT] Headless Match Mode active (no external lobby windows)");
+        }
+    } else if (reason == DLL_PROCESS_DETACH) {
+        if (!g_headlessMode) {
+            swmp::LobbyWindow::Stop();
+        }
+        swmp::MpSession::Shutdown();
+        swmp::MpHooks::Uninstall();
+        MP_LOG_INFO("=== StarWolvesMP Unloaded ===");
+        swmp::Logger::Shutdown();
+    }
+    return TRUE;
+}

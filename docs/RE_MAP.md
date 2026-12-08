@@ -1,0 +1,175 @@
+# StarWolves.exe Reverse Engineering Map (StarWolvesMP)
+
+Verified static binary analysis of **Star Wolves (2004)** — `StarWolves.exe` (`3,190,784` bytes).
+
+---
+
+## PE Identity & Sections
+
+| Field | Value |
+| --- | --- |
+| `TimeDateStamp` | `0x430EFB16` |
+| `ImageBase` | `0x00400000` |
+| `SizeOfImage` | `0x00312000` |
+| `.text` | `0x00401000` .. `0x0064328C` (unencrypted, no DRM) |
+| `.rdata` | `0x00644000` .. `0x006B9062` |
+| `.data` | `0x006BA000` .. `0x006DBE00` |
+
+---
+
+## Multi-Instance & OS Imports
+
+- `KERNEL32.dll!CreateMutexA` IAT: `0x006440CC`
+  - Single call site: `0x005EA388` calls `CreateMutexA(NULL, FALSE, NULL)` (unnamed mutex — **does not block multiple instances**).
+- `FindWindowA` / `OpenMutexA`: **not imported** in `StarWolves.exe`.
+- Result: Multiple windowed `StarWolves.exe` processes can launch side-by-side out of the box without binary patching.
+
+---
+
+## Core Globals & Managers
+
+| Symbol / Role | Address / Offset | Notes |
+| --- | --- | --- |
+| `g_Root` | `*(void**)0x006DA200` | Root engine singleton pointer |
+| `WorldManager*` | `g_Root + 0x00` | Primary world/simulation manager (`[g_Root]`) |
+| `SceneEntityMgr*` | `g_Root + 0x18` | `+0x24` = entity linked list head (`node+0x00 = itemPtr`, `node+0x08 = next`, `Carcass* = (uint8_t*)itemPtr - 8`) |
+| `Timer*` | `g_Root + 0x44` | `Timer::Update` @ `0x004AC460`; 30 Hz fixed-step gate `[timer+0x38]` checked at `0x00490336` |
+| `FlightManager*` | `g_Root + 0x4C` | `FindFlightById` @ `0x00556530` |
+| `Engine3D*` | `g_Root + 0x78` | 3D renderer subsystem |
+| `ObjectRegistry*` | `WorldManager + 0xFC` | Global ID-to-object lookup (`*(void**)((uint8_t*)worldMgr + 0xFC)`) |
+| `ObjectRegistry::FindById` | `0x004E28A0` | `__thiscall`, arg `uint32_t* pId` -> returns proxy entry (`+0x20` = flag, vtable `+0x04` -> `+0x04` - 4 = `Carcass*`) |
+| `g_LuaState` | `*(lua_State**)0x006D9AD4` | Main Lua state pointer |
+| `RegisterGlobalLuaFunc` | `0x0055FB60` | Calls `lua_pushstring` (`0x005D30F0` region), `lua_pushcclosure`, `lua_settable` (`0x005D3400` region); Lua C wrappers in `0x0055FAA0..0x00560280` |
+| `g_GodMode` | `*(uint32_t*)0x006D9DC8` | Checked at start of `Ship::ApplyDamage` (`0x005A322D`) |
+
+---
+
+## Active Pause & Time Scale
+
+- **`WorldManager::SetPause(int mode)`**: `0x0048FC00` (`__thiscall`, `this = WorldManager*`)
+  - Early-outs if `mode == *(int*)(this + 0x04)`.
+  - Dispatches `mode` in `0..3` via jump table at `0x0048FCDC` (`+0x18` pause flag, SoundManager/Engine calls).
+  - Centralized single entry point with **26 callers** across keyboard shortcuts, HUD buttons, and Lua `Pause` (`0x00566F30`):
+    - `0x0048FD05`, `0x0048FD89`, `0x0048fdfb`, `0x0049053f`, `0x004b42c9`, `0x004b5605`, `0x004b7faa`, `0x004ba678`, `0x004bb2d8`, `0x004d22a2`, `0x004e36e9`, `0x004e36fd`, `0x0051db51`, `0x0051dba1`, `0x0051dbf1`, `0x0051dc41`, `0x0052f1ab`, `0x0052fef2`, `0x005333ce`, `0x00534e8d`, `0x00534ec6`, `0x00566f8a`, `0x00566fd1`, `0x005a39cf`, `0x005a3aca`, `0x005a8453`.
+
+---
+
+## `Carcass` / `Ship` Struct Layout & Vtable
+
+### Verified Offsets (`Carcass* this`)
+
+| Offset | Type | Field | Verified From |
+| --- | --- | --- | --- |
+| `+0x20` | `uint32_t` | `bDead` (`0` = alive) | `Lua_GetPosition_Carcass` (`0x0056B982`), `GetCarcassCountInSphere` (`0x0048DF15`) |
+| `+0x94` | `uint32_t` | `entityId` (unique ID) | `ObjectRegistry::FindById` (`0x004E28D5`), `Lua_GetPosition_Carcass` |
+| `+0xD0` | `float` | `curHP` | `Lua_SetHP` (`0x0056C3B0`), `Carcass::ApplyDamage` (`0x00592FEA`), `Ship::ApplyDamage` (`0x005A31C7`) |
+| `+0x3D8` | `float` | `maxHP` | `Carcass::ApplyDamage` (`0x00593001`), `Ship::ApplyDamage` (`0x005A31CF`) |
+| `+0x4C0` | `CommandQueue` | Embedded command queue (`carcass = (uint8_t*)cmdQ - 0x4C0`) | 253 xrefs across `.text`, `Lua_Move`, `Lua_Attack` |
+| `+0x4CC` | `float` | Physics / timer accumulator (`3.0f` reset on damage) | `Ship::ApplyDamage` (`0x005A321F`) |
+| `+0x53C` | `PhysicsBody*` | Underlying ODE/physics body (`GetPosition` @ `0x00592530` -> `0x00403FD0`) | `Carcass::GetPosition`, `Carcass::GetOrientation` (`0x00592F80`) |
+| `+0xB44` / `+0xB7C` | Prop objects | `max_energy` / `energy_restore` (in `Ship` subclass) | `0x005A51D5` |
+
+### Verified `Carcass` Virtual Methods (`vtable`)
+
+| Vtable Offset | Slot | Method | Representative Concrete Targets |
+| --- | --- | --- | --- |
+| `+0x44` | 17 | `SetPosition(const Vec3& pos, int flag)` | `0x00594150`, `0x00592200`, `0x005A5690`, `0x005A8030` (`Lua_SetPosition` `0x0056BC0B`) |
+| `+0x48` | 18 | `SetOrientation(const Quat& q, int flag)` | `0x005941B0`, `0x005A0AD0`, `0x00593A00` (`Lua_SetOrientation` `0x0056A3DB`) |
+| `+0x6C` | 27 | `Die()` | `0x00597000`, `0x00598210`, `0x005A8310` (`Carcass::ApplyDamage` `0x0059316D`) |
+
+Representative `Carcass` / `Ship` vtables in `.rdata`: `0x006648C8`, `0x00664D84`, `0x00664ED0`, `0x006650AC`, `0x006652AC`, `0x00665818`, `0x00665930`, `0x00665D00`.
+
+---
+
+## Command Queue (`+0x4C0`) & Orders
+
+- **`CommandQueue::PushCommand(const Command* cmd)`** = `cmdQueue->vtable[4]` (**vtable `+0x10`**)
+  - Ship / Fighter / BigShip / MotherShip implementation: **`0x005A4AA0`** (`this = (void*)((uint8_t*)ship + 0x4C0)`)
+  - Base `Carcass` implementation: **`0x00592850`**
+  - Module fallback: `0x00474230`
+- Verified `Command` constructors:
+  - **`CommandAttack`**: ctor `0x0049FD80` (`this`, `Carcass* target`), vtable `0x0064F2EC`, RTTI/tag `0x0064F2E4`, `+0x08` = `Carcass* target` (increments target refcount at `target + 0x24`).
+  - **`CommandMove`**: ctor `0x004A3270` (`this`, `const Vec3* dest`, `uint32_t flags`), vtable `0x0064F6FC`, RTTI/tag `0x0064F6F4`, `+0x08..+0x10` = `Vec3 dest`, `+0x14` = `flags`.
+
+---
+
+## Combat, Damage & 4 Weapon Classes (`Strict Puppet Client`)
+
+### Central Damage Pipeline
+- **`Ship::ApplyDamage`**: **`0x005A31B0`** (hosts `UpgradeDamageToCriticalHit` @ `0x005A32DB` and `ReduceDamageIfPilotIsHardToKill` @ `0x005A3518`; checks global god-mode flag `0x006D9DC8`).
+- **`Carcass::ApplyDamage`**: **`0x00592FE0`** (clamps/subtracts `+0xD0 curHP` and triggers `vtable + 0x6C Die()` at `0x0059316D` when HP reaches `0`).
+
+### Weapon Module Classes
+| Weapon Class | Secondary `+0x4C0` Vtable | `CalcPredictedPointToShoot` | Notes / Fire & Launch Anchors |
+| --- | --- | --- | --- |
+| `WeaponBase` | `0x00667BFC` | — | Shared slots `+0x50`=`0x005AFF60`, `+0x6C`=`0x005AFE A0`, `+0x70`=`0x005AFFD0`, `+0x74`=`0x005B00D0` |
+| `SimpleBigGun` | `0x00667D58` | `0x005B0B41` (str ref `0x005B0CB1`) | Slots `+0x6C`=`0x005B0CD0`, `+0x70`=`0x005B0E20`, `+0x78`=`0x005B0EF0`, `+0x7C`=`0x005B0D70` |
+| `SmallGun` | `0x00667EC4` | `0x005B117E` (str ref `0x005B1301`) | Slots `+0x50`=`0x005B3340`, `+0x6C`=`0x005B1320`, `+0x70`=`0x005B14A0`, `+0x74`=`0x005B1E90`, `+0x78`=`0x005B1670`, `+0x7C`=`0x005B3190` |
+| `TurretModule` | — | `0x005B20BF` (str ref `0x005B2241`) | Adjacent in `0x005B2000..0x005B4500` |
+| `RocketModule` | `0x006685FC` | `0x005B5041` (str ref `0x005B51B1`) | **`RocketModule::Fire`** `0x005B4ECF` -> **`MissileLaunch`** `0x005B7C50` (contains `ModifyMissileDamageOnLaunch` @ `0x005B7E14`; secondary caller @ `0x005B7674`) |
+
+### Shield & Energy Anchors
+- `ShieldModule`: `shield_energy` / `shield_restore` initialized at `0x005ADD63`.
+- UI Shield bar binding (`barShields` / `barShieldsBase`): `0x00525DEA..0x00525E50` (good anchor to read exact runtime `curShield` / `maxShield` offsets).
+
+---
+
+## Selected Lua C++ Bindings (`0x00564000..0x00576000`)
+
+Out of **340** extracted global/method bindings:
+
+| Lua Name | C++ Handler | Role |
+| --- | --- | --- |
+| `CreateTeam` | `0x00566840` | Spawn AI/Skirmish faction team |
+| `CreatePlayerTeam` | `0x0056FC30` | Spawn Player team |
+| `SetInitTeamRelation` / `SetGroupRelation` | `0x0056CDB0` / `0x0056D0D0` | Hostility / team alliances |
+| `CreateGroup` / `CreateFlight` / `CreateCarcass` | `0x005684F0` / `0x005686D0` / `0x0056DF70` | Fleet & hull spawning |
+| `AddShip` | `0x00568BB0` / `0x00573DD0` | Assign ships to flight/group |
+| `GetSide` / `SetSide` | `0x00567790` / `0x005630F0` | Faction ownership |
+| `GetPosition` / `SetPosition` | `0x0056B8C0` / `0x0056BAB0` | Carcass position |
+| `GetOrientation` / `SetOrientation` | `0x00572980` / `0x0056A270` | Carcass quaternion |
+| `SetHP` / `Kill` | `0x0056C2E0` / `0x00567E10` | Hull HP & destruction |
+| `Pause` / `SetTime` | `0x00566F30` / `0x00562D40` | Pause toggle & clock |
+| `Move` / `Attack` / `Escort` / `Stop` | `0x0056AA70` / `0x0056B110` / `0x00569880` / `0x00569CB0` | Skirmish / AI orders |
+
+---
+
+## Phase 3 Verified Combat, Shield, Escort & Projectile Addresses
+
+- **Shield**:
+  - `Ship + 0xBE4`: `float curShield` (read/clamped in HUD bar update `0x005254AF..0x0052553F` and `Ship::ApplyDamage` `0x005A35B2`)
+  - `Ship::GetMaxShield()` (`__thiscall`, returns x87 `float`): **`0x005A1CE0`**
+- **`CommandEscort`**:
+  - Vtable: `0x0064F58C`, RTTI tag: `0x0064F584`
+  - Ctor: `0x005466D0` (`this`, `Carcass* target`), Dtor: `0x004A2090`, `+0x08 = Carcass* target` (`target + 0x24` refcount)
+- **`CommandStop`**:
+  - Vtable: `0x0064F7A4`, Ctor: `0x004A3E90` (`this`, `uint32_t stopFlag`), Dtor: `0x004A3EF0`
+- **Projectile & Missile Spawning**:
+  - `GetGameApp()`: `0x0041E080` (`void* (__cdecl*)()`), `GameApp::GetProjectileManager()`: `0x0048F690` (`void* (__thiscall*)(void*)`)
+  - `EngineRefPoint` (`0x24` bytes): `+0x00 float lastSoundTime`, `+0x04 void* parentNode` (`nullptr` = world space), `+0x08 float pos[3]`, `+0x14 float quat[4]`
+    - `RefPoint::GetPosition`: `0x0041F050` (`float* (__thiscall*)(const void*, float outPos[3])`)
+    - `RefPoint::GetOrientation`: `0x0041F0E0` (`float* (__thiscall*)(const void*, float outQuat[4])`)
+  - `ProjectileManager::SpawnShot`: **`0x004B1F20`** (`int (__thiscall*)(void* projMgr, void* refPt, const float* dir, uint32_t a2, uint32_t a3, uint32_t shotClass, uint32_t visualIdx, uint32_t a6, float damage, uint32_t shooterEntId)`, `ret 0x24`) — centralized sink called by `SimpleBigGun`, `SmallGun`, `TurretModule`, and `WeaponBase`
+  - `MissileLaunch`: **`0x005B7C50`** (`void* (__cdecl*)(const void* rocketDesc, void* ownerShip, const float* pos, const float* quat, float initSpeed, void* targetShip, uint32_t extraParam)`) — `rocketDesc` prototype names at `+0x88` (`const char* rocketName`), `+0x100` (`const char* guidanceName`), `+0x178` (`const char* warheadName`)
+- **Intro Skip & Direct Level Boot**:
+  - `GameStateMachine::SetState`: **`0x004B5C00`** (`int __thiscall SetState(void* fsm, int32_t state)`, where `fsm = WorldManager + 0x11C`; states `0x0A = LoadLevel`, `0x0B = MainMenu2`, `0x0C = IntroVideos` invoked at `0x00493749`)
+  - `WorldManager::StartLevel`: **`0x00490090`** (`void __thiscall StartLevel(void* worldMgr, const char* levelName, int32_t flag)`); caller sets `[worldMgr + 0x16C] = 1`, calls `StartLevel(wm, levelName, 1)`, then `SetState(wm + 0x11C, 0x0A)`
+  - `IntroVideos::OnEnter`: `0x004BC3E0` (loads `Data/VideoDescription/intro_videos.ini` + `VideoPlayer::Play @ 0x005C7BB0`)
+  - `VFS::FileExists`: **`0x005C8570`** (`int __thiscall FileExists(void* vfs, const char* path)`, where `vfs = [g_Root + 0x08]`) — verifies loose `DATA\Scripts\<level>\level.lst` on disk
+  - `WorldManager + 0x1B4`: `uint32_t bDisableCampaignBaseAndSave` (`1` for `level_0_01` / `level_0_02` and `mp_arena` — disables `B`, `F5`, `F8`)
+  - `UIScreenStack::PushScreen`: **`0x004791B0`** (`void __thiscall PushScreen(void* uiStack, int32_t screenId, int32_t flag)`; `screenId = 5` is Campaign Base/Hangar screen triggered by `B`)
+- **Mothership Recognition & Shared Co-op Loot**:
+  - `PLAYER_MOTHERSHIP`: **`0x0065E5F0`** — Lua flight constant; putting the local player's Base ship (`MP_1001` on Host / `MP_2001` on Client) into `pGrp:CreateFlight(PLAYER_MOTHERSHIP)` is required for `GetPlayerMotherShip` (**`0x005668C0`** / **`0x00556E10`** / **`0x005491F0`**) to recognize docking, hangar repairs, Base HUD, and tractor-beam cargo pickup (`SetPlayerMotherShip @ 0x005939F0` is a no-op stub returning `1`)
+  - `TractorBeam::Update`: **`0x004CD040`** (logs `#UI_CargoOnBoard @ 0x004CD34E` on salvage pickup)
+  - `ModuleContainer`: inherits `Carcass` inside `CarcassList` (`0x006D99B0`), identifiable by `vtable == 0x00665890`; `Module*` stored at `+0x864`; `ctor @ 0x0059FE70`, `SetModule @ 0x005A02D0`, `vtbl[17]` = `SetPosition`, `vtbl[27]` = `Die @ 0x00597000`
+  - `Module` XML property offsets: `short_name @ +0xD8` (value at `+0x108`), `mesh_name @ +0x2B8` (value at `+0x2E8`), `cost @ +0x418` (`XmlInt` vtable **`0x0066437C`**, `int32_t` value at `+0x448`)
+  - `ModuleFactory::CreateFloatingModule`: **`0x0058E080`** (`ModuleContainer* __thiscall CreateFloatingModule(void* modFactory, const char* modName)`, where `modFactory = *(g_Root + 0x38)`); used by `PlaceModule` and `rescuePod` drops (`0x0059A449`, `0x0059B149`), while ship-death direct module drops occur at `0x005986D0` and `0x005A4567`
+
+---
+
+## Remaining Runtime Verification Items (Phase 1 / 2)
+
+1. Confirm live `curShield`, `maxShield`, and `curEnergy` byte offsets on an active `Ship` instance (via `barShields` `0x00525E0A` / runtime inspection).
+2. Capture vtable tag addresses for `CommandStop`, `CommandEscort`, and UI click-to-order call sites entering `0x005A4AA0` (`Ship CommandQueue::PushCommand`).
+3. Confirm the exact `Fire()` virtual slot across `SimpleBigGun` (`0x00667D58`), `SmallGun` (`0x00667EC4`), and `TurretModule` so `Strict Puppet Client` can suppress autonomous local shots while replaying Host shot events.
+4. Identify the Client-side `PhysicsBody` velocity/step suppression hook (likely in `0x00403A00..0x00404500` or `Timer::Update` sub-calls) for smooth snapshot interpolation.

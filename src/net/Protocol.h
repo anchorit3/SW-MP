@@ -1,0 +1,275 @@
+#pragma once
+
+#include "../game/HangarCatalog.h"
+#include <cstdint>
+
+namespace swmp {
+
+constexpr uint16_t kProtocolVersion = 14;
+
+enum class ArenaPreset : uint8_t {
+    Fighters4v4      = 0,
+    MothershipEscort = 1,
+    MissileHeavy4v4  = 2,
+    CorvetteClash4v4 = 3,
+    CoopPirateWaves  = 4,
+    CoopCustomHangar = 5,
+    DuelCustomHangar = 6,
+    Count            = 7,
+};
+
+inline ArenaPreset ClampArenaPreset(uint8_t raw) {
+    return (raw < static_cast<uint8_t>(ArenaPreset::Count))
+        ? static_cast<ArenaPreset>(raw)
+        : ArenaPreset::Fighters4v4;
+}
+
+inline bool IsCoopPreset(ArenaPreset preset) {
+    return preset == ArenaPreset::CoopPirateWaves || preset == ArenaPreset::CoopCustomHangar;
+}
+
+inline bool IsCustomHangarPreset(ArenaPreset preset) {
+    return preset == ArenaPreset::CoopCustomHangar || preset == ArenaPreset::DuelCustomHangar;
+}
+
+inline const char* ArenaPresetLabel(ArenaPreset preset) {
+    switch (preset) {
+    case ArenaPreset::Fighters4v4:      return "Fighters 4v4 (Light)";
+    case ArenaPreset::MothershipEscort: return "Mothership + 4 Fighters";
+    case ArenaPreset::MissileHeavy4v4:  return "Missile & Heavy 4v4";
+    case ArenaPreset::CorvetteClash4v4: return "Corvette & Capital 4v4";
+    case ArenaPreset::CoopPirateWaves:  return "CO-OP: Pirate Waves (Quick)";
+    case ArenaPreset::CoopCustomHangar: return "HANGAR CO-OP: Pirate Waves (Base + 6)";
+    case ArenaPreset::DuelCustomHangar: return "HANGAR 1v1: Custom Fleet (Base + 6)";
+    default:                            return "Fighters 4v4 (Light)";
+    }
+}
+
+enum class MsgType : uint8_t {
+    Hello         = 1,
+    Chat          = 2,
+    SetPause      = 3,
+    SyncState     = 4,
+    ShipSnapshot  = 5,
+    PlayerOrder   = 6,
+    SpawnArena    = 7,
+    ShipDestroyed = 8,
+    WeaponShot    = 9,
+    MissileLaunch = 10,
+    CoopWave      = 11,
+    FleetConfig   = 12,
+    HangarBudget  = 13,
+    LaunchCustom  = 14,
+    MatchReady    = 15,
+    LootSpawn     = 16,
+    LootPickupReq  = 17,
+    LootCollected  = 18,
+    UseSpecial     = 19,
+    ShipLoadoutSync= 20,
+};
+
+enum class OrderType : uint8_t {
+    Move   = 1,
+    Attack = 2,
+    Stop   = 3,
+    Escort = 4,
+    Dock   = 5,
+    Undock = 6,
+};
+
+inline bool IsFleet1NetId(uint32_t id) { return id >= 1000u && id < 2000u; }
+inline bool IsFleet2NetId(uint32_t id) { return id >= 2000u && id < 3000u; }
+inline bool IsPirateWaveNetId(uint32_t id) { return id >= 3000u && id < 4000u; }
+inline bool IsBaseMothershipNetId(uint32_t id) { return id == 1001u || id == 2001u; }
+
+#pragma pack(push, 1)
+struct MsgHeader {
+    MsgType  type;
+    uint8_t  reserved;
+    uint16_t version;
+};
+
+struct MsgHello {
+    MsgHeader hdr;
+    char      playerName[32];
+};
+
+struct MsgChat {
+    MsgHeader hdr;
+    char      sender[32];
+    char      text[192];
+};
+
+struct MsgSetPause {
+    MsgHeader hdr;
+    int32_t   mode; // 0=Paused, 1=1x, 2=2x, 3=4x
+    char      sender[32];
+};
+
+struct MsgSyncState {
+    MsgHeader hdr;
+    uint8_t   enabled;
+    char      sender[32];
+};
+
+struct ShipStateEntry {
+    uint32_t entityId;
+    float    pos[3];
+    float    quat[4];
+    float    curHP;
+    float    curShield;
+    uint8_t  flags; // bit 0: bDead, bit 1: hasShield, bit 2: bDocked
+};
+
+struct MsgShipSnapshotHeader {
+    MsgHeader hdr;
+    uint32_t  tickSeq;
+    uint16_t  count;
+    uint16_t  reserved;
+};
+
+struct MsgPlayerOrder {
+    MsgHeader hdr;
+    OrderType orderType;
+    uint8_t   reserved[3];
+    uint32_t  shipId;
+    uint32_t  targetId;
+    float     destPos[3];
+    uint32_t  moveFlags;
+};
+
+struct MsgSpawnArena {
+    MsgHeader   hdr;
+    uint32_t    arenaSeq;
+    ArenaPreset preset;
+    uint8_t     reserved[3];
+    float       center[3];
+    char        sender[32];
+};
+
+struct MsgShipDestroyed {
+    MsgHeader hdr;
+    uint32_t  netId;
+};
+
+struct MsgWeaponShot {
+    MsgHeader hdr;
+    uint32_t  shooterNetId;
+    float     pos[3];
+    float     quat[4];
+    float     dir[3];
+    uint32_t  arg2;
+    uint32_t  arg3;
+    uint32_t  shotClass;
+    uint32_t  visualIdx;
+    uint32_t  arg6;
+    float     damage;
+};
+
+struct MsgMissileLaunch {
+    MsgHeader hdr;
+    uint32_t  ownerNetId;
+    uint32_t  targetNetId;
+    float     pos[3];
+    float     quat[4];
+    float     initSpeed;
+    uint32_t  extraParam;
+    char      rocketName[48];
+    char      guidanceName[48];
+    char      warheadName[48];
+};
+
+struct MsgCoopWave {
+    MsgHeader hdr;
+    uint32_t  arenaSeq;
+    uint32_t  waveNum;
+    float     center[3];
+};
+
+struct MsgFleetConfig {
+    MsgHeader         hdr;
+    PlayerFleetConfig fleet;
+    uint8_t           isReady;
+    uint8_t           reserved[3];
+    char              playerName[32];
+};
+
+struct MsgHangarBudget {
+    MsgHeader   hdr;
+    uint32_t    budgetCredits;
+    ArenaPreset selectedCustomMode;
+    uint8_t     reserved[3];
+};
+
+struct MsgLaunchCustom {
+    MsgHeader         hdr;
+    uint32_t          arenaSeq;
+    ArenaPreset       preset;
+    uint8_t           reserved[3];
+    float             center[3];
+    PlayerFleetConfig p1Fleet;
+    PlayerFleetConfig p2Fleet;
+    char              sender[32];
+};
+
+struct MsgMatchReady {
+    MsgHeader hdr;
+    uint8_t   mapLoaded;
+    uint8_t   reserved[3];
+};
+
+struct MsgLootSpawn {
+    MsgHeader hdr;
+    uint32_t  lootId;
+    float     pos[3];
+    uint32_t  creditValue;
+    char      moduleName[48];
+};
+
+struct MsgLootPickupReq {
+    MsgHeader hdr;
+    uint32_t  lootId;
+    uint32_t  collectorNetId;
+};
+
+struct MsgLootCollected {
+    MsgHeader hdr;
+    uint32_t  lootId;
+    uint32_t  collectorNetId;
+    uint32_t  creditValue;
+    char      moduleName[48];
+};
+
+struct MsgUseSpecial {
+    MsgHeader hdr;
+    uint32_t  casterNetId;
+    uint32_t  targetNetId; // 0 for SimpleSpecialAction
+    uint32_t  actionType;  // BaseSpecialAction::vtbl[5]() (+0x14)
+    uint8_t   isComplex;   // 1 = ComplexSpecialAction(target), 0 = SimpleSpecialAction()
+    uint8_t   reserved[3];
+};
+
+constexpr size_t kMaxSyncedModulesPerShip = 20;
+
+struct MsgShipLoadoutSync {
+    MsgHeader hdr;
+    uint32_t  shipNetId;
+    uint8_t   moduleCount;
+    uint8_t   reserved[3];
+    char      modules[kMaxSyncedModulesPerShip][32];
+};
+#pragma pack(pop)
+
+static_assert(sizeof(MsgLaunchCustom) < 1024, "MsgLaunchCustom should stay compact");
+
+inline const char* PauseModeLabel(int32_t mode) {
+    switch (mode) {
+    case 0:  return "PAUSED";
+    case 1:  return "1x";
+    case 2:  return "2x";
+    case 3:  return "4x";
+    default: return "?";
+    }
+}
+
+} // namespace swmp

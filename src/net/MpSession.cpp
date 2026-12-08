@@ -1,0 +1,2488 @@
+#include "MpSession.h"
+#include "EnetTransport.h"
+#include "MatchHandoff.h"
+#include "Protocol.h"
+#include "../core/Logger.h"
+#include "../hooks/MpHooks.h"
+
+#include <Windows.h>
+#include <algorithm>
+#include <atomic>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <unordered_map>
+#include <unordered_set>
+
+namespace swmp {
+
+namespace {
+
+enum class PendingOp : uint8_t {
+    Host,
+    Connect,
+    Disconnect,
+    Chat,
+    SetPauseLocal,
+    ToggleSync,
+    SendOrder,
+    SpawnArena,
+    SendShipDestroyed,
+    SendFleetConfig,
+    SendHangarBudget,
+    LaunchCustom,
+    SendMatchReady,
+    SendSpecial,
+    SendShipLoadout,
+};
+
+struct Action {
+    PendingOp   op;
+    std::string strA;
+    std::string strB;
+    uint16_t    port = 27015;
+    int32_t     intVal = 0;
+    OrderType   orderType = OrderType::Move;
+    uint32_t    shipId = 0;
+    uint32_t    targetId = 0;
+    float       destPos[3] = { 0.0f, 0.0f, 0.0f };
+    uint32_t    moveFlags = 0;
+    uint32_t    specialType = 0;
+    bool        specialIsComplex = false;
+    MsgShipLoadoutSync loadoutMsg{};
+};
+
+struct RemoteShipTarget {
+    float    pos[3] = { 0.0f, 0.0f, 0.0f };
+    float    quat[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
+    float    curHP = 0.0f;
+    float    curShield = 0.0f;
+    bool     hasShield = false;
+    bool     bDead = false;
+    bool     bDocked = false;
+    bool     hasTarget = false;
+    bool     snappedOnce = false;
+};
+
+std::mutex g_stateMutex;
+std::unique_ptr<EnetTransport> g_transport;
+std::vector<Action> g_pendingActions;
+std::unordered_map<uint32_t, std::string> g_peerNames;
+std::unordered_map<uint32_t, RemoteShipTarget> g_remoteTargets;
+std::vector<MsgPlayerOrder> g_pendingRemoteOrders;
+std::vector<MsgUseSpecial> g_pendingRemoteSpecials;
+std::vector<MsgShipLoadoutSync> g_pendingRemoteLoadouts;
+std::atomic<bool> g_pendingSendLocalLoadouts{false};
+int32_t g_pendingGameCreditDelta = 0;
+std::unordered_set<uint32_t> g_hostSeenAliveIds;
+std::unordered_set<uint32_t> g_destroyedNetIds;
+std::vector<uint32_t> g_pendingClientKills;
+std::vector<MsgWeaponShot> g_pendingClientShots;
+std::vector<MsgMissileLaunch> g_pendingClientMissiles;
+
+HANDLE g_netThread = nullptr;
+std::atomic<bool> g_netRunning{false};
+std::atomic<bool> g_clientSyncActive{false};
+std::atomic<bool> g_hostSyncActive{false};
+std::atomic<bool> g_arenaModeAtomic{false};
+std::atomic<bool> g_suppressDamage{false};
+
+std::string g_playerName = "Player";
+std::string g_targetIp = "127.0.0.1";
+uint16_t    g_port = 27015;
+std::string g_lastPauseBy;
+int32_t     g_lastKnownPauseMode = -1;
+bool        g_syncEnabled = false;
+bool        g_arenaMode = false;
+uint32_t    g_arenaSeq = 0;
+ArenaPreset g_arenaPreset = ArenaPreset::Fighters4v4;
+bool        g_clearClientOrdersOnSync = false;
+uint32_t    g_liveCarcasses = 0;
+uint32_t    g_syncedShipCount = 0;
+uint32_t    g_p1Alive = 0;
+uint32_t    g_p2Alive = 0;
+uint32_t    g_p1Wins = 0;
+uint32_t    g_p2Wins = 0;
+bool        g_arenaHadBothFleets = false;
+bool        g_arenaVictoryLogged = false;
+std::atomic<bool> g_headlessMatchEndedFlag{false};
+ULONGLONG   g_matchEndDialogAtMs = 0;
+bool        g_matchEndDialogFired = false;
+uint8_t     g_matchEndLostBaseMask = 0;
+bool        g_matchEndIsDraw = false;
+uint64_t    g_ordersForwarded = 0;
+uint64_t    g_shotsSynced = 0;
+uint32_t    g_snapshotSeq = 0;
+ULONGLONG   g_lastEntityScanMs = 0;
+ULONGLONG   g_lastSnapshotSendMs = 0;
+ULONGLONG   g_lastInterpMs = 0;
+
+bool        g_hasPendingGamePause = false;
+int32_t     g_pendingGamePauseMode = 0;
+
+bool        g_hasPendingArenaSpawn = false;
+uint32_t    g_pendingArenaSeq = 0;
+ArenaPreset g_pendingArenaPreset = ArenaPreset::Fighters4v4;
+float       g_pendingArenaCenter[3] = { 12000.0f, 500.0f, 12000.0f };
+float       g_currentArenaCenter[3] = { 0.0f, 0.0f, 0.0f };
+std::string g_matchBanner;
+
+constexpr uint32_t kCoopMaxWaves = 5;
+uint32_t    g_coopWave = 0;
+uint32_t    g_basesAlive = 0;
+uint32_t    g_piratesAlive = 0;
+bool        g_coopWaveHadPirates = false;
+bool        g_hasPendingCoopWave = false;
+uint32_t    g_pendingCoopWaveSeq = 0;
+uint32_t    g_pendingCoopWaveNum = 0;
+float       g_pendingCoopWaveCenter[3] = { 0.0f, 0.0f, 0.0f };
+ULONGLONG   g_coopNextWaveAtMs = 0;
+
+PlayerFleetConfig g_localFleet{};
+PlayerFleetConfig g_remoteFleet{};
+bool              g_localReady = false;
+bool              g_remoteReady = false;
+bool              g_hasRemoteFleet = false;
+uint32_t          g_budgetCredits = kDefaultBudgetCredits;
+ArenaPreset       g_customMode = ArenaPreset::CoopCustomHangar;
+std::string       g_remotePlayerName;
+uint64_t          g_hangarRevision = 1;
+bool              g_hasPendingCustomSpawn = false;
+uint32_t          g_pendingCustomSeq = 0;
+ArenaPreset       g_pendingCustomPreset = ArenaPreset::CoopCustomHangar;
+float             g_pendingCustomCenter[3] = { 0.0f, 0.0f, 0.0f };
+PlayerFleetConfig g_pendingP1Fleet{};
+PlayerFleetConfig g_pendingP2Fleet{};
+
+bool              g_headlessMatch = false;
+MatchHandoffFile  g_handoff{};
+bool              g_localMapReady = false;
+bool              g_remoteMapReady = false;
+bool              g_headlessLaunched = false;
+ULONGLONG         g_lastHeadlessReconnectMs = 0;
+int32_t           g_headlessCreditsEarned = 0;
+uint8_t           g_headlessWavesCleared = 0;
+uint8_t           g_headlessOutcome = 0;
+
+struct TrackedLoot {
+    uint32_t    lootId = 0;
+    void*       ptr = nullptr;
+    uint32_t    creditValue = 0;
+    std::string moduleName;
+    bool        pickupRequested = false;
+    ULONGLONG   spawnTickMs = 0;
+};
+
+uint32_t                                g_nextLootId = 1;
+std::unordered_map<uint32_t, TrackedLoot> g_lootById;
+std::unordered_map<void*, uint32_t>       g_lootIdByPtr;
+std::unordered_set<uint32_t>              g_collectedLootIds;
+std::vector<MsgLootSpawn>                 g_pendingClientLootSpawns;
+std::vector<void*>                        g_pendingLootRemovals;
+ULONGLONG                                 g_lastLootScanMs = 0;
+
+bool        g_autoJoinArmed = false;
+ULONGLONG   g_autoJoinAtMs = 0;
+std::string g_autoJoinIp = "127.0.0.1";
+uint16_t    g_autoJoinPort = 27015;
+
+void RefreshHookFlagsLocked() {
+    const bool connected = g_transport && g_transport->IsConnected();
+    const bool isHost = g_transport && g_transport->IsHost();
+    const bool clientSync = g_syncEnabled && connected && !isHost;
+    const bool hostSync   = g_syncEnabled && connected && isHost;
+    g_clientSyncActive.store(clientSync, std::memory_order_release);
+    g_hostSyncActive.store(hostSync, std::memory_order_release);
+    g_arenaModeAtomic.store(g_arenaMode && g_syncEnabled && connected, std::memory_order_release);
+    g_suppressDamage.store(clientSync, std::memory_order_release);
+}
+
+void ResetCombatStateLocked() {
+    g_remoteTargets.clear();
+    g_pendingRemoteOrders.clear();
+    g_pendingRemoteSpecials.clear();
+    g_pendingRemoteLoadouts.clear();
+    g_pendingSendLocalLoadouts.store(false, std::memory_order_release);
+    g_pendingGameCreditDelta = 0;
+    MpHooks::ResetDockingStationState();
+    g_hostSeenAliveIds.clear();
+    g_destroyedNetIds.clear();
+    g_pendingClientKills.clear();
+    g_pendingClientShots.clear();
+    g_pendingClientMissiles.clear();
+    g_p1Alive = 0;
+    g_p2Alive = 0;
+    g_basesAlive = 0;
+    g_piratesAlive = 0;
+    g_coopWave = 0;
+    g_coopWaveHadPirates = false;
+    g_hasPendingCoopWave = false;
+    g_coopNextWaveAtMs = 0;
+    g_arenaHadBothFleets = false;
+    g_arenaVictoryLogged = false;
+    g_headlessMatchEndedFlag.store(false, std::memory_order_release);
+    g_matchEndDialogAtMs = 0;
+    g_matchEndDialogFired = false;
+    g_matchEndLostBaseMask = 0;
+    g_matchEndIsDraw = false;
+    MpHooks::ResetMatchEndDialogFlag();
+    g_syncedShipCount = 0;
+    g_shotsSynced = 0;
+    g_nextLootId = 1;
+    g_lootById.clear();
+    g_lootIdByPtr.clear();
+    g_collectedLootIds.clear();
+    g_pendingClientLootSpawns.clear();
+    g_pendingLootRemovals.clear();
+    g_lastLootScanMs = 0;
+}
+
+void QueueHostShipDestroyedLocked(uint32_t netId) {
+    if (netId == 0u || !g_transport || !g_transport->IsHost() || !g_transport->IsConnected() || !g_syncEnabled) {
+        return;
+    }
+    if (!g_destroyedNetIds.insert(netId).second) {
+        return;
+    }
+    g_hostSeenAliveIds.erase(netId);
+    Action act{};
+    act.op = PendingOp::SendShipDestroyed;
+    act.shipId = netId;
+    g_pendingActions.push_back(act);
+    MP_LOG_INFO("[KILL] Ship #%u destroyed (broadcasting to clients)", netId);
+}
+
+void CopyStr(char* dst, size_t dstSize, const std::string& src) {
+    if (!dst || dstSize == 0) return;
+    std::strncpy(dst, src.c_str(), dstSize - 1);
+    dst[dstSize - 1] = '\0';
+}
+
+void SendHello(uint32_t peerId) {
+    if (!g_transport) return;
+    MsgHello msg{};
+    msg.hdr = { MsgType::Hello, 0, kProtocolVersion };
+    CopyStr(msg.playerName, sizeof(msg.playerName), g_playerName);
+    g_transport->Send(peerId, EnetTransport::kChanReliable, &msg, sizeof(msg), true);
+}
+
+void BroadcastSetPause(int32_t mode, const std::string& sender, uint32_t excludePeerId) {
+    if (!g_transport || !g_transport->IsConnected()) return;
+    MsgSetPause msg{};
+    msg.hdr = { MsgType::SetPause, 0, kProtocolVersion };
+    msg.mode = mode;
+    CopyStr(msg.sender, sizeof(msg.sender), sender);
+
+    if (excludePeerId == 0) {
+        g_transport->Broadcast(EnetTransport::kChanReliable, &msg, sizeof(msg), true);
+    } else {
+        for (const auto& [id, name] : g_peerNames) {
+            (void)name;
+            if (id != excludePeerId) {
+                g_transport->Send(id, EnetTransport::kChanReliable, &msg, sizeof(msg), true);
+            }
+        }
+    }
+}
+
+void BroadcastSyncState(bool enabled, const std::string& sender, uint32_t excludePeerId) {
+    if (!g_transport || !g_transport->IsConnected()) return;
+    MsgSyncState msg{};
+    msg.hdr = { MsgType::SyncState, 0, kProtocolVersion };
+    msg.enabled = enabled ? 1u : 0u;
+    CopyStr(msg.sender, sizeof(msg.sender), sender);
+
+    if (excludePeerId == 0) {
+        g_transport->Broadcast(EnetTransport::kChanReliable, &msg, sizeof(msg), true);
+    } else {
+        for (const auto& [id, name] : g_peerNames) {
+            (void)name;
+            if (id != excludePeerId) {
+                g_transport->Send(id, EnetTransport::kChanReliable, &msg, sizeof(msg), true);
+            }
+        }
+    }
+}
+
+void BroadcastSpawnArena(uint32_t seq, ArenaPreset preset, const float center[3], const std::string& sender, uint32_t excludePeerId) {
+    if (!g_transport || !g_transport->IsConnected()) return;
+    MsgSpawnArena msg{};
+    msg.hdr = { MsgType::SpawnArena, 0, kProtocolVersion };
+    msg.arenaSeq = seq;
+    msg.preset = preset;
+    msg.center[0] = center[0];
+    msg.center[1] = center[1];
+    msg.center[2] = center[2];
+    CopyStr(msg.sender, sizeof(msg.sender), sender);
+
+    if (excludePeerId == 0) {
+        g_transport->Broadcast(EnetTransport::kChanReliable, &msg, sizeof(msg), true);
+    } else {
+        for (const auto& [id, name] : g_peerNames) {
+            (void)name;
+            if (id != excludePeerId) {
+                g_transport->Send(id, EnetTransport::kChanReliable, &msg, sizeof(msg), true);
+            }
+        }
+    }
+}
+
+void BroadcastCoopWave(uint32_t seq, uint32_t waveNum, const float center[3]) {
+    if (!g_transport || !g_transport->IsConnected()) return;
+    MsgCoopWave msg{};
+    msg.hdr = { MsgType::CoopWave, 0, kProtocolVersion };
+    msg.arenaSeq = seq;
+    msg.waveNum = waveNum;
+    msg.center[0] = center[0];
+    msg.center[1] = center[1];
+    msg.center[2] = center[2];
+    g_transport->Broadcast(EnetTransport::kChanReliable, &msg, sizeof(msg), true);
+}
+
+void BroadcastFleetConfigLocked() {
+    if (!g_transport || !g_transport->IsConnected()) return;
+    MsgFleetConfig msg{};
+    msg.hdr = { MsgType::FleetConfig, 0, kProtocolVersion };
+    msg.fleet = g_localFleet;
+    msg.isReady = g_localReady ? 1u : 0u;
+    CopyStr(msg.playerName, sizeof(msg.playerName), g_playerName);
+    g_transport->Broadcast(EnetTransport::kChanReliable, &msg, sizeof(msg), true);
+}
+
+void BroadcastHangarBudgetLocked() {
+    if (!g_transport || !g_transport->IsConnected() || !g_transport->IsHost()) return;
+    MsgHangarBudget msg{};
+    msg.hdr = { MsgType::HangarBudget, 0, kProtocolVersion };
+    msg.budgetCredits = g_budgetCredits;
+    msg.selectedCustomMode = g_customMode;
+    g_transport->Broadcast(EnetTransport::kChanReliable, &msg, sizeof(msg), true);
+}
+
+void BroadcastLaunchCustomLocked(uint32_t seq, ArenaPreset preset, const float center[3],
+                               const PlayerFleetConfig& p1Fleet, const PlayerFleetConfig& p2Fleet) {
+    if (!g_transport || !g_transport->IsConnected() || !g_transport->IsHost()) return;
+    MsgLaunchCustom msg{};
+    msg.hdr = { MsgType::LaunchCustom, 0, kProtocolVersion };
+    msg.arenaSeq = seq;
+    msg.preset = preset;
+    msg.center[0] = center[0];
+    msg.center[1] = center[1];
+    msg.center[2] = center[2];
+    msg.p1Fleet = p1Fleet;
+    msg.p2Fleet = p2Fleet;
+    CopyStr(msg.sender, sizeof(msg.sender), g_playerName);
+    g_transport->Broadcast(EnetTransport::kChanReliable, &msg, sizeof(msg), true);
+}
+
+void BroadcastMatchReadyLocked() {
+    if (!g_transport || !g_transport->IsConnected()) return;
+    MsgMatchReady msg{};
+    msg.hdr = { MsgType::MatchReady, 0, kProtocolVersion };
+    msg.mapLoaded = g_localMapReady ? 1u : 0u;
+    g_transport->Broadcast(EnetTransport::kChanReliable, &msg, sizeof(msg), true);
+}
+
+void PersistHeadlessResultLocked() {
+    if (!g_headlessMatch || !g_handoff.resultPath[0]) return;
+    MatchResultFile res{};
+    res.magic = kMatchResultMagic;
+    res.version = kMatchHandoffVersion;
+    res.creditsEarned = g_headlessCreditsEarned;
+    res.outcome = g_headlessOutcome;
+    res.wavesCleared = g_headlessWavesCleared;
+    WriteMatchResult(g_handoff.resultPath, res);
+}
+
+void FormatFightBannerLocked() {
+    char buf[192] = {};
+    if (IsCoopPreset(g_arenaPreset)) {
+        std::snprintf(buf, sizeof(buf),
+                      "CO-OP #%u: Protect BOTH Motherships! Wave 1/%u incoming in 3s...",
+                      g_arenaSeq, kCoopMaxWaves);
+    } else {
+        std::snprintf(buf, sizeof(buf), "ROUND #%u [%s] - FIGHT! (Series %u : %u)",
+                      g_arenaSeq, ArenaPresetLabel(g_arenaPreset), g_p1Wins, g_p2Wins);
+    }
+    g_matchBanner = buf;
+}
+
+ArenaPreset ClampCustomMode(ArenaPreset p) {
+    return (p == ArenaPreset::DuelCustomHangar)
+        ? ArenaPreset::DuelCustomHangar
+        : ArenaPreset::CoopCustomHangar;
+}
+
+void ProcessAction(const Action& act) {
+    if (!g_transport) return;
+    switch (act.op) {
+    case PendingOp::Host:
+        g_playerName = act.strA.empty() ? "Host" : act.strA;
+        g_port = act.port;
+        g_peerNames.clear();
+        ResetCombatStateLocked();
+        g_arenaMode = false;
+        g_p1Wins = 0;
+        g_p2Wins = 0;
+        g_matchBanner.clear();
+        g_localReady = false;
+        g_remoteReady = false;
+        g_hasRemoteFleet = false;
+        g_remotePlayerName.clear();
+        ++g_hangarRevision;
+        if (g_transport->StartHost(act.port, 4)) {
+            MP_LOG_INFO("[NET] Hosting on UDP port %u as '%s'", act.port, g_playerName.c_str());
+        }
+        RefreshHookFlagsLocked();
+        break;
+
+    case PendingOp::Connect:
+        g_playerName = act.strA.empty() ? "Client" : act.strA;
+        g_targetIp = act.strB.empty() ? "127.0.0.1" : act.strB;
+        g_port = act.port;
+        g_peerNames.clear();
+        ResetCombatStateLocked();
+        g_arenaMode = false;
+        g_p1Wins = 0;
+        g_p2Wins = 0;
+        g_matchBanner.clear();
+        g_localReady = false;
+        g_remoteReady = false;
+        g_hasRemoteFleet = false;
+        g_remotePlayerName.clear();
+        ++g_hangarRevision;
+        if (g_transport->Connect(g_targetIp, act.port)) {
+            MP_LOG_INFO("[NET] Connecting to %s:%u as '%s'", g_targetIp.c_str(), act.port, g_playerName.c_str());
+        }
+        RefreshHookFlagsLocked();
+        break;
+
+    case PendingOp::Disconnect:
+        g_transport->Disconnect();
+        g_peerNames.clear();
+        ResetCombatStateLocked();
+        g_syncEnabled = false;
+        g_arenaMode = false;
+        g_p1Wins = 0;
+        g_p2Wins = 0;
+        g_matchBanner.clear();
+        g_localReady = false;
+        g_remoteReady = false;
+        g_hasRemoteFleet = false;
+        g_remotePlayerName.clear();
+        ++g_hangarRevision;
+        RefreshHookFlagsLocked();
+        MP_LOG_INFO("[NET] Disconnected");
+        break;
+
+    case PendingOp::Chat:
+        if (!act.strA.empty()) {
+            MP_LOG_INFO("[CHAT] %s: %s", g_playerName.c_str(), act.strA.c_str());
+            if (g_transport->IsConnected()) {
+                MsgChat msg{};
+                msg.hdr = { MsgType::Chat, 0, kProtocolVersion };
+                CopyStr(msg.sender, sizeof(msg.sender), g_playerName);
+                CopyStr(msg.text, sizeof(msg.text), act.strA);
+                g_transport->Broadcast(EnetTransport::kChanReliable, &msg, sizeof(msg), true);
+            }
+        }
+        break;
+
+    case PendingOp::SetPauseLocal:
+        g_lastPauseBy = g_playerName;
+        g_lastKnownPauseMode = act.intVal;
+        g_pendingGamePauseMode = act.intVal;
+        g_hasPendingGamePause = true;
+        MP_LOG_INFO("[SYNC] Lobby -> %s (by %s)", PauseModeLabel(act.intVal), g_playerName.c_str());
+        BroadcastSetPause(act.intVal, g_playerName, 0);
+        break;
+
+    case PendingOp::ToggleSync:
+        g_syncEnabled = (act.intVal != 0);
+        ResetCombatStateLocked();
+        if (g_syncEnabled && !g_transport->IsHost()) {
+            g_clearClientOrdersOnSync = true;
+        }
+        RefreshHookFlagsLocked();
+        MP_LOG_INFO("[SYNC] Entity Sync %s (by %s)", g_syncEnabled ? "ENABLED" : "DISABLED", g_playerName.c_str());
+        BroadcastSyncState(g_syncEnabled, g_playerName, 0);
+        break;
+
+    case PendingOp::SendOrder:
+        if (g_transport->IsConnected()) {
+            MsgPlayerOrder msg{};
+            msg.hdr = { MsgType::PlayerOrder, 0, kProtocolVersion };
+            msg.orderType = act.orderType;
+            msg.shipId = act.shipId;
+            msg.targetId = act.targetId;
+            msg.destPos[0] = act.destPos[0];
+            msg.destPos[1] = act.destPos[1];
+            msg.destPos[2] = act.destPos[2];
+            msg.moveFlags = act.moveFlags;
+            g_transport->Broadcast(EnetTransport::kChanReliable, &msg, sizeof(msg), true);
+        }
+        break;
+
+    case PendingOp::SpawnArena:
+        if (g_transport->IsConnected()) {
+            const ArenaPreset preset = ClampArenaPreset(static_cast<uint8_t>(act.intVal));
+            ++g_arenaSeq;
+            g_arenaPreset = preset;
+            g_arenaMode = true;
+            g_syncEnabled = true;
+            ResetCombatStateLocked();
+            g_pendingArenaSeq = g_arenaSeq;
+            g_pendingArenaPreset = preset;
+            g_pendingArenaCenter[0] = MpHooks::IsEmptyArenaMapLoaded() ? 0.0f : 12000.0f;
+            g_pendingArenaCenter[1] = MpHooks::IsEmptyArenaMapLoaded() ? 0.0f : 500.0f;
+            g_pendingArenaCenter[2] = MpHooks::IsEmptyArenaMapLoaded()
+                ? (static_cast<float>((g_arenaSeq - 1u) % 3u) * 350.0f - 350.0f)
+                : (12000.0f + static_cast<float>((g_arenaSeq - 1u) % 5u) * 600.0f);
+            g_currentArenaCenter[0] = g_pendingArenaCenter[0];
+            g_currentArenaCenter[1] = g_pendingArenaCenter[1];
+            g_currentArenaCenter[2] = g_pendingArenaCenter[2];
+            g_hasPendingArenaSpawn = true;
+            FormatFightBannerLocked();
+            RefreshHookFlagsLocked();
+            MP_LOG_INFO("[ARENA] Launching 1v1 #%u [%s] (by %s)",
+                        g_arenaSeq, ArenaPresetLabel(preset), g_playerName.c_str());
+            BroadcastSpawnArena(g_arenaSeq, preset, g_pendingArenaCenter, g_playerName, 0);
+        }
+        break;
+
+    case PendingOp::SendShipDestroyed:
+        if (g_transport->IsConnected()) {
+            MsgShipDestroyed msg{};
+            msg.hdr = { MsgType::ShipDestroyed, 0, kProtocolVersion };
+            msg.netId = act.shipId;
+            g_transport->Broadcast(EnetTransport::kChanReliable, &msg, sizeof(msg), true);
+        }
+        break;
+
+    case PendingOp::SendFleetConfig:
+        BroadcastFleetConfigLocked();
+        break;
+
+    case PendingOp::SendHangarBudget:
+        BroadcastHangarBudgetLocked();
+        break;
+
+    case PendingOp::LaunchCustom:
+        if (g_transport->IsConnected() && g_transport->IsHost()) {
+            const uint32_t localCost = ComputeFleetCost(g_localFleet);
+            const uint32_t remoteCost = ComputeFleetCost(g_remoteFleet);
+            if (!g_localReady || !g_remoteReady || !g_hasRemoteFleet) {
+                MP_LOG_INFO("[HANGAR] Cannot launch: both players must be READY!");
+                break;
+            }
+            if (localCost > g_budgetCredits || remoteCost > g_budgetCredits) {
+                MP_LOG_ERROR("[HANGAR] Cannot launch: fleet exceeds budget (%u Cr)!", g_budgetCredits);
+                break;
+            }
+            const ArenaPreset preset = ClampCustomMode(static_cast<ArenaPreset>(act.intVal));
+            g_customMode = preset;
+            ++g_arenaSeq;
+            g_arenaPreset = preset;
+            g_arenaMode = true;
+            g_syncEnabled = true;
+            ResetCombatStateLocked();
+            g_pendingCustomSeq = g_arenaSeq;
+            g_pendingCustomPreset = preset;
+            g_pendingCustomCenter[0] = MpHooks::IsEmptyArenaMapLoaded() ? 0.0f : 12000.0f;
+            g_pendingCustomCenter[1] = MpHooks::IsEmptyArenaMapLoaded() ? 0.0f : 500.0f;
+            g_pendingCustomCenter[2] = MpHooks::IsEmptyArenaMapLoaded()
+                ? (static_cast<float>((g_arenaSeq - 1u) % 3u) * 350.0f - 350.0f)
+                : (12000.0f + static_cast<float>((g_arenaSeq - 1u) % 5u) * 600.0f);
+            g_currentArenaCenter[0] = g_pendingCustomCenter[0];
+            g_currentArenaCenter[1] = g_pendingCustomCenter[1];
+            g_currentArenaCenter[2] = g_pendingCustomCenter[2];
+            g_pendingP1Fleet = g_localFleet;
+            g_pendingP2Fleet = g_remoteFleet;
+            g_hasPendingCustomSpawn = true;
+            g_localReady = false;
+            g_remoteReady = false;
+            ++g_hangarRevision;
+            FormatFightBannerLocked();
+            RefreshHookFlagsLocked();
+            MP_LOG_INFO("[HANGAR] Launching %s #%u! (P1: %u Cr, P2: %u Cr)",
+                        ArenaPresetLabel(preset), g_arenaSeq, localCost, remoteCost);
+            BroadcastLaunchCustomLocked(g_arenaSeq, preset, g_pendingCustomCenter, g_pendingP1Fleet, g_pendingP2Fleet);
+        }
+        break;
+
+    case PendingOp::SendMatchReady:
+        BroadcastMatchReadyLocked();
+        break;
+
+    case PendingOp::SendSpecial:
+        if (g_transport->IsConnected()) {
+            MsgUseSpecial msg{};
+            msg.hdr = { MsgType::UseSpecial, 0, kProtocolVersion };
+            msg.casterNetId = act.shipId;
+            msg.targetNetId = act.targetId;
+            msg.actionType  = act.specialType;
+            msg.isComplex   = act.specialIsComplex ? 1u : 0u;
+            g_transport->Broadcast(EnetTransport::kChanReliable, &msg, sizeof(msg), true);
+        }
+        break;
+
+    case PendingOp::SendShipLoadout:
+        if (g_transport->IsConnected()) {
+            g_transport->Broadcast(EnetTransport::kChanReliable, &act.loadoutMsg, sizeof(act.loadoutMsg), true);
+        }
+        break;
+    }
+}
+
+void HandlePacket(uint32_t peerId, const std::vector<uint8_t>& payload) {
+    if (payload.size() < sizeof(MsgHeader)) return;
+    MsgHeader hdr{};
+    std::memcpy(&hdr, payload.data(), sizeof(MsgHeader));
+    if (hdr.version != kProtocolVersion) {
+        MP_LOG_ERROR("[NET] Protocol version mismatch (%u != %u)", hdr.version, kProtocolVersion);
+        return;
+    }
+
+    switch (hdr.type) {
+    case MsgType::Hello:
+        if (payload.size() >= sizeof(MsgHello)) {
+            MsgHello msg{};
+            std::memcpy(&msg, payload.data(), sizeof(msg));
+            msg.playerName[sizeof(msg.playerName) - 1] = '\0';
+            g_peerNames[peerId] = msg.playerName;
+            MP_LOG_INFO("[NET] Peer #%u identified as '%s'", peerId, msg.playerName);
+            if (g_transport && g_transport->IsHost()) {
+                if (g_lastKnownPauseMode >= 0) {
+                    MsgSetPause sync{};
+                    sync.hdr = { MsgType::SetPause, 0, kProtocolVersion };
+                    sync.mode = g_lastKnownPauseMode;
+                    CopyStr(sync.sender, sizeof(sync.sender), g_lastPauseBy.empty() ? g_playerName : g_lastPauseBy);
+                    g_transport->Send(peerId, EnetTransport::kChanReliable, &sync, sizeof(sync), true);
+                }
+                if (g_syncEnabled) {
+                    MsgSyncState st{};
+                    st.hdr = { MsgType::SyncState, 0, kProtocolVersion };
+                    st.enabled = 1u;
+                    CopyStr(st.sender, sizeof(st.sender), g_playerName);
+                    g_transport->Send(peerId, EnetTransport::kChanReliable, &st, sizeof(st), true);
+                }
+            }
+        }
+        break;
+
+    case MsgType::Chat:
+        if (payload.size() >= sizeof(MsgChat)) {
+            MsgChat msg{};
+            std::memcpy(&msg, payload.data(), sizeof(msg));
+            msg.sender[sizeof(msg.sender) - 1] = '\0';
+            msg.text[sizeof(msg.text) - 1] = '\0';
+            MP_LOG_INFO("[CHAT] %s: %s", msg.sender, msg.text);
+            if (g_transport && g_transport->IsHost()) {
+                for (const auto& [id, name] : g_peerNames) {
+                    (void)name;
+                    if (id != peerId) {
+                        g_transport->Send(id, EnetTransport::kChanReliable, &msg, sizeof(msg), true);
+                    }
+                }
+            }
+        }
+        break;
+
+    case MsgType::SetPause:
+        if (payload.size() >= sizeof(MsgSetPause)) {
+            MsgSetPause msg{};
+            std::memcpy(&msg, payload.data(), sizeof(msg));
+            msg.sender[sizeof(msg.sender) - 1] = '\0';
+            g_lastPauseBy = msg.sender[0] ? msg.sender : "Remote";
+            g_lastKnownPauseMode = msg.mode;
+            g_pendingGamePauseMode = msg.mode;
+            g_hasPendingGamePause = true;
+            MP_LOG_INFO("[SYNC] Remote -> %s (by %s)", PauseModeLabel(msg.mode), g_lastPauseBy.c_str());
+            if (g_transport && g_transport->IsHost()) {
+                BroadcastSetPause(msg.mode, g_lastPauseBy, peerId);
+            }
+        }
+        break;
+
+    case MsgType::SyncState:
+        if (payload.size() >= sizeof(MsgSyncState)) {
+            MsgSyncState msg{};
+            std::memcpy(&msg, payload.data(), sizeof(msg));
+            msg.sender[sizeof(msg.sender) - 1] = '\0';
+            g_syncEnabled = (msg.enabled != 0u);
+            ResetCombatStateLocked();
+            if (g_syncEnabled && g_transport && !g_transport->IsHost()) {
+                g_clearClientOrdersOnSync = true;
+            }
+            RefreshHookFlagsLocked();
+            MP_LOG_INFO("[SYNC] Entity Sync %s (by %s)", g_syncEnabled ? "ENABLED" : "DISABLED",
+                        msg.sender[0] ? msg.sender : "Remote");
+            if (g_transport && g_transport->IsHost()) {
+                BroadcastSyncState(g_syncEnabled, msg.sender, peerId);
+            }
+        }
+        break;
+
+    case MsgType::ShipSnapshot:
+        if (g_transport && !g_transport->IsHost() && payload.size() >= sizeof(MsgShipSnapshotHeader)) {
+            MsgShipSnapshotHeader snapHdr{};
+            std::memcpy(&snapHdr, payload.data(), sizeof(snapHdr));
+            const size_t availEntries = (payload.size() - sizeof(MsgShipSnapshotHeader)) / sizeof(ShipStateEntry);
+            const size_t n = std::min<size_t>(snapHdr.count, availEntries);
+            const auto* entries = reinterpret_cast<const ShipStateEntry*>(payload.data() + sizeof(MsgShipSnapshotHeader));
+            for (size_t i = 0; i < n; ++i) {
+                const auto& e = entries[i];
+                if (g_destroyedNetIds.count(e.entityId) > 0) {
+                    continue;
+                }
+                auto& dst = g_remoteTargets[e.entityId];
+                dst.pos[0] = e.pos[0]; dst.pos[1] = e.pos[1]; dst.pos[2] = e.pos[2];
+                dst.quat[0] = e.quat[0]; dst.quat[1] = e.quat[1]; dst.quat[2] = e.quat[2]; dst.quat[3] = e.quat[3];
+                dst.curHP = e.curHP;
+                dst.curShield = e.curShield;
+                dst.bDead = (e.flags & 1u) != 0u;
+                dst.hasShield = (e.flags & 2u) != 0u;
+                dst.bDocked = (e.flags & 4u) != 0u;
+                dst.hasTarget = true;
+            }
+        }
+        break;
+
+    case MsgType::PlayerOrder:
+        if (g_transport && payload.size() >= sizeof(MsgPlayerOrder)) {
+            MsgPlayerOrder ord{};
+            std::memcpy(&ord, payload.data(), sizeof(ord));
+            if (g_transport->IsHost() || g_syncEnabled) {
+                g_pendingRemoteOrders.push_back(ord);
+            }
+        }
+        break;
+
+    case MsgType::SpawnArena:
+        if (payload.size() >= sizeof(MsgSpawnArena)) {
+            MsgSpawnArena msg{};
+            std::memcpy(&msg, payload.data(), sizeof(msg));
+            msg.sender[sizeof(msg.sender) - 1] = '\0';
+            const ArenaPreset preset = ClampArenaPreset(static_cast<uint8_t>(msg.preset));
+            g_arenaSeq = msg.arenaSeq;
+            g_arenaPreset = preset;
+            g_arenaMode = true;
+            g_syncEnabled = true;
+            ResetCombatStateLocked();
+            g_pendingArenaSeq = msg.arenaSeq;
+            g_pendingArenaPreset = preset;
+            g_pendingArenaCenter[0] = msg.center[0];
+            g_pendingArenaCenter[1] = msg.center[1];
+            g_pendingArenaCenter[2] = msg.center[2];
+            g_currentArenaCenter[0] = msg.center[0];
+            g_currentArenaCenter[1] = msg.center[1];
+            g_currentArenaCenter[2] = msg.center[2];
+            g_hasPendingArenaSpawn = true;
+            FormatFightBannerLocked();
+            RefreshHookFlagsLocked();
+            MP_LOG_INFO("[ARENA] Remote spawn 1v1 #%u [%s] (by %s)",
+                        msg.arenaSeq, ArenaPresetLabel(preset), msg.sender[0] ? msg.sender : "Remote");
+            if (g_transport && g_transport->IsHost()) {
+                BroadcastSpawnArena(msg.arenaSeq, preset, msg.center, msg.sender, peerId);
+            }
+        }
+        break;
+
+    case MsgType::ShipDestroyed:
+        if (g_transport && !g_transport->IsHost() && payload.size() >= sizeof(MsgShipDestroyed)) {
+            MsgShipDestroyed msg{};
+            std::memcpy(&msg, payload.data(), sizeof(msg));
+            if (g_destroyedNetIds.insert(msg.netId).second) {
+                g_remoteTargets.erase(msg.netId);
+                g_pendingClientKills.push_back(msg.netId);
+            }
+        }
+        break;
+
+    case MsgType::WeaponShot:
+        if (g_transport && !g_transport->IsHost() && g_syncEnabled && payload.size() >= sizeof(MsgWeaponShot)) {
+            MsgWeaponShot msg{};
+            std::memcpy(&msg, payload.data(), sizeof(msg));
+            if (g_pendingClientShots.size() < 128) {
+                g_pendingClientShots.push_back(msg);
+            }
+            ++g_shotsSynced;
+        }
+        break;
+
+    case MsgType::MissileLaunch:
+        if (g_transport && !g_transport->IsHost() && g_syncEnabled && payload.size() >= sizeof(MsgMissileLaunch)) {
+            MsgMissileLaunch msg{};
+            std::memcpy(&msg, payload.data(), sizeof(msg));
+            msg.rocketName[sizeof(msg.rocketName) - 1] = '\0';
+            msg.guidanceName[sizeof(msg.guidanceName) - 1] = '\0';
+            msg.warheadName[sizeof(msg.warheadName) - 1] = '\0';
+            g_pendingClientMissiles.push_back(msg);
+            ++g_shotsSynced;
+        }
+        break;
+
+    case MsgType::CoopWave:
+        if (g_transport && !g_transport->IsHost() && g_syncEnabled && payload.size() >= sizeof(MsgCoopWave)) {
+            MsgCoopWave msg{};
+            std::memcpy(&msg, payload.data(), sizeof(msg));
+            g_coopWave = msg.waveNum;
+            g_coopWaveHadPirates = false;
+            g_pendingCoopWaveSeq = msg.arenaSeq;
+            g_pendingCoopWaveNum = msg.waveNum;
+            g_pendingCoopWaveCenter[0] = msg.center[0];
+            g_pendingCoopWaveCenter[1] = msg.center[1];
+            g_pendingCoopWaveCenter[2] = msg.center[2];
+            g_hasPendingCoopWave = true;
+            char banner[192] = {};
+            std::snprintf(banner, sizeof(banner),
+                          "CO-OP WAVE %u/%u - DEFEND BOTH MOTHERSHIPS!",
+                          msg.waveNum, kCoopMaxWaves);
+            g_matchBanner = banner;
+            MP_LOG_INFO("[CO-OP] Pirate Wave %u/%u incoming!", msg.waveNum, kCoopMaxWaves);
+        }
+        break;
+
+    case MsgType::FleetConfig:
+        if (payload.size() >= sizeof(MsgFleetConfig)) {
+            MsgFleetConfig msg{};
+            std::memcpy(&msg, payload.data(), sizeof(msg));
+            msg.playerName[sizeof(msg.playerName) - 1] = '\0';
+            SanitizeFleetConfig(msg.fleet);
+            const bool newReady = (msg.isReady != 0u);
+            const bool readyChanged = (g_remoteReady != newReady) || !g_hasRemoteFleet;
+            g_remoteFleet = msg.fleet;
+            g_remoteReady = newReady;
+            g_hasRemoteFleet = true;
+            if (msg.playerName[0]) {
+                g_remotePlayerName = msg.playerName;
+            }
+            ++g_hangarRevision;
+            if (readyChanged) {
+                MP_LOG_INFO("[HANGAR] %s is %s (%u pilots, %u/%u Cr)",
+                            g_remotePlayerName.empty() ? "Partner" : g_remotePlayerName.c_str(),
+                            g_remoteReady ? "READY" : "NOT READY",
+                            static_cast<unsigned>(CountActivePilots(g_remoteFleet)),
+                            ComputeFleetCost(g_remoteFleet),
+                            g_budgetCredits);
+            }
+        }
+        break;
+
+    case MsgType::HangarBudget:
+        if (g_transport && !g_transport->IsHost() && payload.size() >= sizeof(MsgHangarBudget)) {
+            MsgHangarBudget msg{};
+            std::memcpy(&msg, payload.data(), sizeof(msg));
+            const uint32_t oldBudget = g_budgetCredits;
+            g_budgetCredits = std::clamp(msg.budgetCredits, kMinBudgetCredits, kMaxBudgetCredits);
+            g_customMode = ClampCustomMode(msg.selectedCustomMode);
+            if (ComputeFleetCost(g_localFleet) > g_budgetCredits && g_localReady) {
+                g_localReady = false;
+                g_pendingActions.push_back({ PendingOp::SendFleetConfig });
+            }
+            ++g_hangarRevision;
+            if (g_budgetCredits != oldBudget) {
+                MP_LOG_INFO("[SHOP] Host set Hangar Budget -> %u Cr (%s)",
+                            g_budgetCredits, ArenaPresetLabel(g_customMode));
+            }
+        }
+        break;
+
+    case MsgType::LaunchCustom:
+        if (g_transport && !g_transport->IsHost() && payload.size() >= sizeof(MsgLaunchCustom)) {
+            MsgLaunchCustom msg{};
+            std::memcpy(&msg, payload.data(), sizeof(msg));
+            msg.sender[sizeof(msg.sender) - 1] = '\0';
+            SanitizeFleetConfig(msg.p1Fleet);
+            SanitizeFleetConfig(msg.p2Fleet);
+            const ArenaPreset preset = ClampCustomMode(msg.preset);
+            g_customMode = preset;
+            g_arenaSeq = msg.arenaSeq;
+            g_arenaPreset = preset;
+            g_arenaMode = true;
+            g_syncEnabled = true;
+            ResetCombatStateLocked();
+            g_pendingCustomSeq = msg.arenaSeq;
+            g_pendingCustomPreset = preset;
+            g_pendingCustomCenter[0] = msg.center[0];
+            g_pendingCustomCenter[1] = msg.center[1];
+            g_pendingCustomCenter[2] = msg.center[2];
+            g_currentArenaCenter[0] = msg.center[0];
+            g_currentArenaCenter[1] = msg.center[1];
+            g_currentArenaCenter[2] = msg.center[2];
+            g_pendingP1Fleet = msg.p1Fleet;
+            g_pendingP2Fleet = msg.p2Fleet;
+            g_hasPendingCustomSpawn = true;
+            g_localReady = false;
+            g_remoteReady = false;
+            ++g_hangarRevision;
+            FormatFightBannerLocked();
+            RefreshHookFlagsLocked();
+            MP_LOG_INFO("[HANGAR] Host '%s' launched %s #%u!",
+                        msg.sender[0] ? msg.sender : "Host",
+                        ArenaPresetLabel(preset),
+                        msg.arenaSeq);
+        }
+        break;
+
+    case MsgType::MatchReady:
+        if (payload.size() >= sizeof(MsgMatchReady)) {
+            MsgMatchReady msg{};
+            std::memcpy(&msg, payload.data(), sizeof(msg));
+            if (msg.mapLoaded != 0u && !g_remoteMapReady) {
+                g_remoteMapReady = true;
+                MP_LOG_INFO("[MATCH] Partner arena map loaded and ready!");
+            }
+        }
+        break;
+
+    case MsgType::LootSpawn:
+        if (g_transport && !g_transport->IsHost() && g_syncEnabled && payload.size() >= sizeof(MsgLootSpawn)) {
+            MsgLootSpawn msg{};
+            std::memcpy(&msg, payload.data(), sizeof(msg));
+            msg.moduleName[sizeof(msg.moduleName) - 1] = '\0';
+            if (g_collectedLootIds.count(msg.lootId) == 0 && g_lootById.count(msg.lootId) == 0) {
+                g_pendingClientLootSpawns.push_back(msg);
+            }
+        }
+        break;
+
+    case MsgType::LootPickupReq:
+        if (g_transport && g_transport->IsHost() && g_syncEnabled && payload.size() >= sizeof(MsgLootPickupReq)) {
+            MsgLootPickupReq req{};
+            std::memcpy(&req, payload.data(), sizeof(req));
+            auto it = g_lootById.find(req.lootId);
+            if (it != g_lootById.end() && g_collectedLootIds.insert(req.lootId).second) {
+                const TrackedLoot loot = it->second;
+                if (loot.ptr) {
+                    g_lootIdByPtr.erase(loot.ptr);
+                    g_pendingLootRemovals.push_back(loot.ptr);
+                }
+                g_lootById.erase(it);
+
+                g_headlessCreditsEarned += static_cast<int32_t>(loot.creditValue);
+                g_budgetCredits = std::min(kMaxBudgetCredits, g_budgetCredits + loot.creditValue);
+                g_pendingGameCreditDelta += static_cast<int32_t>(loot.creditValue);
+                ++g_hangarRevision;
+                PersistHeadlessResultLocked();
+
+                MsgLootCollected col{};
+                col.hdr = { MsgType::LootCollected, 0, kProtocolVersion };
+                col.lootId = loot.lootId;
+                col.collectorNetId = req.collectorNetId;
+                col.creditValue = loot.creditValue;
+                CopyStr(col.moduleName, sizeof(col.moduleName), loot.moduleName);
+                g_transport->Broadcast(EnetTransport::kChanReliable, &col, sizeof(col), true);
+                BroadcastHangarBudgetLocked();
+                MP_LOG_INFO("[LOOT] Ally Base #%u salvaged %s (+%u Cr shared for BOTH players!)",
+                            req.collectorNetId, loot.moduleName.c_str(), loot.creditValue);
+            }
+        }
+        break;
+
+    case MsgType::LootCollected:
+        if (g_transport && !g_transport->IsHost() && g_syncEnabled && payload.size() >= sizeof(MsgLootCollected)) {
+            MsgLootCollected col{};
+            std::memcpy(&col, payload.data(), sizeof(col));
+            col.moduleName[sizeof(col.moduleName) - 1] = '\0';
+            if (g_collectedLootIds.insert(col.lootId).second) {
+                auto it = g_lootById.find(col.lootId);
+                if (it != g_lootById.end()) {
+                    if (it->second.ptr) {
+                        g_lootIdByPtr.erase(it->second.ptr);
+                        g_pendingLootRemovals.push_back(it->second.ptr);
+                    }
+                    g_lootById.erase(it);
+                }
+                g_headlessCreditsEarned += static_cast<int32_t>(col.creditValue);
+                g_pendingGameCreditDelta += static_cast<int32_t>(col.creditValue);
+                PersistHeadlessResultLocked();
+                MP_LOG_INFO("[LOOT] Shared salvage (%s): +%u Cr for BOTH players! (Total earned: %d Cr)",
+                            col.moduleName[0] ? col.moduleName : "cargo",
+                            col.creditValue,
+                            g_headlessCreditsEarned);
+            }
+        }
+        break;
+
+    case MsgType::UseSpecial:
+        if (g_transport && g_syncEnabled && payload.size() >= sizeof(MsgUseSpecial)) {
+            MsgUseSpecial msg{};
+            std::memcpy(&msg, payload.data(), sizeof(msg));
+            if (g_transport->IsHost()) {
+                if (!g_arenaMode || IsFleet2NetId(msg.casterNetId)) {
+                    g_pendingRemoteSpecials.push_back(msg);
+                }
+            } else {
+                if (!g_arenaMode || !IsFleet2NetId(msg.casterNetId)) {
+                    g_pendingRemoteSpecials.push_back(msg);
+                }
+            }
+        }
+        break;
+
+    case MsgType::ShipLoadoutSync:
+        if (g_transport && g_syncEnabled && g_arenaMode && payload.size() >= sizeof(MsgShipLoadoutSync)) {
+            MsgShipLoadoutSync msg{};
+            std::memcpy(&msg, payload.data(), sizeof(msg));
+            if (msg.moduleCount <= kMaxSyncedModulesPerShip) {
+                const bool validOwner = g_transport->IsHost()
+                    ? IsFleet2NetId(msg.shipNetId)
+                    : IsFleet1NetId(msg.shipNetId);
+                if (validOwner) {
+                    for (uint8_t i = 0; i < msg.moduleCount; ++i) {
+                        msg.modules[i][31] = '\0';
+                    }
+                    g_pendingRemoteLoadouts.push_back(msg);
+                }
+            }
+        }
+        break;
+    }
+}
+
+void PumpNetworkOnce() {
+    std::lock_guard<std::mutex> lock(g_stateMutex);
+    if (!g_transport) return;
+
+    const ULONGLONG now = GetTickCount64();
+    if (g_autoJoinArmed && now >= g_autoJoinAtMs) {
+        g_autoJoinArmed = false;
+        g_pendingActions.push_back({ PendingOp::Connect, g_playerName, g_autoJoinIp, g_autoJoinPort, 0 });
+    }
+
+    if (g_headlessMatch && !g_handoff.isHost && !g_autoJoinArmed &&
+        !g_transport->IsConnected() && (now - g_lastHeadlessReconnectMs >= 2000u)) {
+        g_lastHeadlessReconnectMs = now;
+        if (!g_transport->IsActive()) {
+            g_pendingActions.push_back({ PendingOp::Connect, g_playerName, g_targetIp, g_port, 0 });
+        }
+    }
+
+    if (!g_pendingActions.empty()) {
+        std::vector<Action> actions = std::move(g_pendingActions);
+        g_pendingActions.clear();
+        for (const auto& act : actions) {
+            ProcessAction(act);
+        }
+    }
+
+    std::vector<NetEvent> events;
+    g_transport->Poll(events);
+    for (const auto& ev : events) {
+        if (ev.type == NetEvent::Type::Connected) {
+            g_peerNames[ev.peerId] = "Peer";
+            MP_LOG_INFO("[NET] Peer #%u connected!", ev.peerId);
+            SendHello(ev.peerId);
+            BroadcastFleetConfigLocked();
+            if (g_transport->IsHost()) {
+                BroadcastHangarBudgetLocked();
+            }
+            if (g_localMapReady) {
+                BroadcastMatchReadyLocked();
+            }
+            RefreshHookFlagsLocked();
+        } else if (ev.type == NetEvent::Type::Disconnected) {
+            const std::string nm = g_peerNames.count(ev.peerId) ? g_peerNames[ev.peerId] : "Peer";
+            g_peerNames.erase(ev.peerId);
+            ResetCombatStateLocked();
+            g_arenaMode = false;
+            g_p1Wins = 0;
+            g_p2Wins = 0;
+            g_matchBanner.clear();
+            g_localReady = false;
+            g_remoteReady = false;
+            g_hasRemoteFleet = false;
+            g_remotePlayerName.clear();
+            ++g_hangarRevision;
+            RefreshHookFlagsLocked();
+            MP_LOG_INFO("[NET] Peer #%u ('%s') disconnected", ev.peerId, nm.c_str());
+        } else if (ev.type == NetEvent::Type::Packet) {
+            HandlePacket(ev.peerId, ev.payload);
+        }
+    }
+}
+
+DWORD WINAPI NetThreadProc(LPVOID) {
+    while (g_netRunning.load(std::memory_order_acquire)) {
+        PumpNetworkOnce();
+        Sleep(10);
+    }
+    return 0;
+}
+
+std::string ReadEnvStr(const char* name, const char* fallback) {
+    char buf[256] = {};
+    const DWORD n = GetEnvironmentVariableA(name, buf, sizeof(buf));
+    if (n > 0 && n < sizeof(buf)) {
+        return std::string(buf);
+    }
+    return fallback ? std::string(fallback) : std::string();
+}
+
+void LerpAndApplyRemoteShips(float dt, bool arenaOnly) {
+    std::unordered_map<uint32_t, RemoteShipTarget> targetsCopy;
+    {
+        std::lock_guard<std::mutex> lock(g_stateMutex);
+        if (g_remoteTargets.empty()) return;
+        targetsCopy = g_remoteTargets;
+    }
+
+    std::unordered_map<uint32_t, void*> entityMap;
+    MpHooks::BuildEntityMap(entityMap, arenaOnly);
+
+    const float alpha = std::clamp(1.0f - std::exp(-dt * 22.0f), 0.1f, 1.0f);
+    uint32_t matched = 0;
+
+    for (auto& [id, tgt] : targetsCopy) {
+        if (!tgt.hasTarget) continue;
+        auto it = entityMap.find(id);
+        if (it == entityMap.end()) continue;
+
+        void* carcass = it->second;
+        const bool localDocked = MpHooks::IsShipDocked(carcass);
+        if (tgt.bDocked && !tgt.bDead) {
+            if (!localDocked) {
+                if (MpHooks::ForceDockShipNative(id, carcass, !IsFleet2NetId(id))) {
+                    MP_LOG_INFO("[DOCK] Client synced ship #%u -> DOCKED", id);
+                }
+            }
+            MpHooks::UpdateDockedShipVitals(carcass, tgt.curHP, tgt.curShield, tgt.hasShield);
+            {
+                std::lock_guard<std::mutex> lock(g_stateMutex);
+                auto git = g_remoteTargets.find(id);
+                if (git != g_remoteTargets.end()) {
+                    git->second.snappedOnce = false;
+                }
+            }
+            ++matched;
+            continue;
+        }
+        if (!tgt.bDocked && !tgt.bDead && localDocked) {
+            if (MpHooks::ForceUndockShipNative(id, carcass)) {
+                MP_LOG_INFO("[DOCK] Client synced ship #%u -> UNDOCKED", id);
+            }
+            {
+                std::lock_guard<std::mutex> lock(g_stateMutex);
+                auto git = g_remoteTargets.find(id);
+                if (git != g_remoteTargets.end()) {
+                    git->second.snappedOnce = false;
+                }
+            }
+            tgt.snappedOnce = false;
+        }
+
+        float outPos[3] = { tgt.pos[0], tgt.pos[1], tgt.pos[2] };
+        float outQuat[4] = { tgt.quat[0], tgt.quat[1], tgt.quat[2], tgt.quat[3] };
+
+        float curPos[3] = {};
+        float curQuat[4] = {};
+        if (tgt.snappedOnce && MpHooks::ReadShipTransform(carcass, curPos, curQuat)) {
+            const float dx = tgt.pos[0] - curPos[0];
+            const float dy = tgt.pos[1] - curPos[1];
+            const float dz = tgt.pos[2] - curPos[2];
+            const float distSq = dx * dx + dy * dy + dz * dz;
+            if (distSq < 150.0f * 150.0f) {
+                for (int k = 0; k < 3; ++k) {
+                    outPos[k] = curPos[k] + (tgt.pos[k] - curPos[k]) * alpha;
+                }
+                const float dot = curQuat[0] * tgt.quat[0] + curQuat[1] * tgt.quat[1] +
+                                  curQuat[2] * tgt.quat[2] + curQuat[3] * tgt.quat[3];
+                const float sign = (dot < 0.0f) ? -1.0f : 1.0f;
+                float qlenSq = 0.0f;
+                for (int k = 0; k < 4; ++k) {
+                    outQuat[k] = curQuat[k] + (tgt.quat[k] * sign - curQuat[k]) * alpha;
+                    qlenSq += outQuat[k] * outQuat[k];
+                }
+                if (qlenSq > 1e-8f) {
+                    const float invLen = 1.0f / std::sqrt(qlenSq);
+                    for (int k = 0; k < 4; ++k) outQuat[k] *= invLen;
+                }
+            }
+        } else {
+            std::lock_guard<std::mutex> lock(g_stateMutex);
+            auto git = g_remoteTargets.find(id);
+            if (git != g_remoteTargets.end()) {
+                git->second.snappedOnce = true;
+            }
+        }
+
+        MpHooks::ApplyShipTransformAndHp(carcass, outPos, outQuat, tgt.curHP, tgt.curShield, tgt.hasShield, tgt.bDead);
+        ++matched;
+    }
+
+    std::lock_guard<std::mutex> lock(g_stateMutex);
+    g_syncedShipCount = matched;
+}
+
+} // namespace
+
+void MpSession::InitFromEnv() {
+    {
+        std::lock_guard<std::mutex> lock(g_stateMutex);
+        g_transport = std::make_unique<EnetTransport>();
+        g_pendingActions.clear();
+        g_peerNames.clear();
+        ResetCombatStateLocked();
+        g_hasPendingGamePause = false;
+        g_hasPendingArenaSpawn = false;
+        g_hasPendingCustomSpawn = false;
+        g_syncEnabled = false;
+        g_arenaMode = false;
+        g_arenaSeq = 0;
+        g_arenaPreset = ArenaPreset::Fighters4v4;
+        g_p1Wins = 0;
+        g_p2Wins = 0;
+        g_matchBanner.clear();
+        g_ordersForwarded = 0;
+        g_budgetCredits = kDefaultBudgetCredits;
+        g_customMode = ArenaPreset::CoopCustomHangar;
+        g_localFleet = MakeStarterFleet(g_budgetCredits);
+        g_remoteFleet = MakeStarterFleet(g_budgetCredits);
+        g_localReady = false;
+        g_remoteReady = false;
+        g_hasRemoteFleet = false;
+        g_remotePlayerName.clear();
+        g_hangarRevision = 1;
+        RefreshHookFlagsLocked();
+
+        g_playerName = ReadEnvStr("SW_MP_NAME", "Player");
+        g_targetIp   = ReadEnvStr("SW_MP_IP", "127.0.0.1");
+        const std::string portStr = ReadEnvStr("SW_MP_PORT", "27015");
+        g_port = static_cast<uint16_t>(std::clamp(std::atoi(portStr.c_str()), 1024, 65535));
+
+        g_headlessMatch = false;
+        g_localMapReady = false;
+        g_remoteMapReady = false;
+        g_headlessLaunched = false;
+        g_headlessCreditsEarned = 0;
+        g_headlessWavesCleared = 0;
+        g_headlessOutcome = 0;
+        g_lastHeadlessReconnectMs = GetTickCount64();
+
+        const std::string matchFile = ReadEnvStr("SW_MP_MATCH_FILE", "");
+        if (!matchFile.empty() && ReadMatchHandoff(matchFile.c_str(), g_handoff)) {
+            g_headlessMatch = true;
+            g_playerName = g_handoff.playerName[0] ? g_handoff.playerName : g_playerName;
+            g_targetIp   = g_handoff.targetIp[0] ? g_handoff.targetIp : g_targetIp;
+            g_port       = g_handoff.port;
+            g_budgetCredits = g_handoff.budgetCredits;
+            g_customMode = ClampCustomMode(g_handoff.preset);
+            SanitizeFleetConfig(g_handoff.p1Fleet);
+            SanitizeFleetConfig(g_handoff.p2Fleet);
+            g_localFleet = g_handoff.isHost ? g_handoff.p1Fleet : g_handoff.p2Fleet;
+            g_remoteFleet = g_handoff.isHost ? g_handoff.p2Fleet : g_handoff.p1Fleet;
+            g_hasRemoteFleet = true;
+            g_localReady = true;
+            g_remoteReady = true;
+            PersistHeadlessResultLocked();
+            MP_LOG_INFO("[MATCH] Loaded handoff file (%s, port=%u, preset=%s)",
+                        g_handoff.isHost ? "HOST" : "CLIENT",
+                        g_port,
+                        ArenaPresetLabel(g_customMode));
+            if (g_handoff.isHost) {
+                g_pendingActions.push_back({ PendingOp::Host, g_playerName, "", g_port, 0 });
+            } else {
+                g_autoJoinArmed = true;
+                g_autoJoinAtMs = GetTickCount64() + 500;
+                g_autoJoinIp = g_targetIp;
+                g_autoJoinPort = g_port;
+            }
+        } else {
+            const std::string autoMode = ReadEnvStr("SW_MP_AUTO", "");
+            if (autoMode == "host") {
+                g_pendingActions.push_back({ PendingOp::Host, g_playerName, "", g_port, 0 });
+            } else if (autoMode == "join") {
+                const std::string delayStr = ReadEnvStr("SW_MP_DELAY", "1500");
+                const ULONGLONG delayMs = static_cast<ULONGLONG>(std::clamp(std::atoi(delayStr.c_str()), 0, 30000));
+                g_autoJoinArmed = true;
+                g_autoJoinAtMs = GetTickCount64() + delayMs;
+                g_autoJoinIp = g_targetIp;
+                g_autoJoinPort = g_port;
+            }
+        }
+    }
+
+    g_netRunning.store(true, std::memory_order_release);
+    g_netThread = CreateThread(nullptr, 0, NetThreadProc, nullptr, 0, nullptr);
+}
+
+void MpSession::Shutdown() {
+    g_clientSyncActive.store(false, std::memory_order_release);
+    g_hostSyncActive.store(false, std::memory_order_release);
+    g_arenaModeAtomic.store(false, std::memory_order_release);
+    g_suppressDamage.store(false, std::memory_order_release);
+    g_netRunning.store(false, std::memory_order_release);
+    if (g_netThread) {
+        WaitForSingleObject(g_netThread, 2000);
+        CloseHandle(g_netThread);
+        g_netThread = nullptr;
+    }
+
+    std::lock_guard<std::mutex> lock(g_stateMutex);
+    g_pendingActions.clear();
+    g_peerNames.clear();
+    ResetCombatStateLocked();
+    if (g_transport) {
+        g_transport->Disconnect();
+        g_transport.reset();
+    }
+}
+
+void MpSession::RequestHost(const std::string& playerName, uint16_t port) {
+    std::lock_guard<std::mutex> lock(g_stateMutex);
+    g_pendingActions.push_back({ PendingOp::Host, playerName, "", port, 0 });
+}
+
+void MpSession::RequestConnect(const std::string& playerName, const std::string& ip, uint16_t port) {
+    std::lock_guard<std::mutex> lock(g_stateMutex);
+    g_pendingActions.push_back({ PendingOp::Connect, playerName, ip, port, 0 });
+}
+
+void MpSession::RequestDisconnect() {
+    std::lock_guard<std::mutex> lock(g_stateMutex);
+    g_pendingActions.push_back({ PendingOp::Disconnect, "", "", 0, 0 });
+}
+
+void MpSession::RequestSendChat(const std::string& text) {
+    std::lock_guard<std::mutex> lock(g_stateMutex);
+    g_pendingActions.push_back({ PendingOp::Chat, text, "", 0, 0 });
+}
+
+void MpSession::RequestSetPause(int32_t mode) {
+    std::lock_guard<std::mutex> lock(g_stateMutex);
+    g_pendingActions.push_back({ PendingOp::SetPauseLocal, "", "", 0, mode });
+}
+
+void MpSession::RequestToggleSync(bool enabled) {
+    std::lock_guard<std::mutex> lock(g_stateMutex);
+    g_pendingActions.push_back({ PendingOp::ToggleSync, "", "", 0, enabled ? 1 : 0 });
+}
+
+void MpSession::RequestSpawnArena(ArenaPreset preset) {
+    std::lock_guard<std::mutex> lock(g_stateMutex);
+    g_pendingActions.push_back({ PendingOp::SpawnArena, "", "", 0, static_cast<int32_t>(preset) });
+}
+
+PlayerFleetConfig MpSession::GetLocalFleetConfig() {
+    std::lock_guard<std::mutex> lock(g_stateMutex);
+    return g_localFleet;
+}
+
+PlayerFleetConfig MpSession::GetRemoteFleetConfig() {
+    std::lock_guard<std::mutex> lock(g_stateMutex);
+    return g_remoteFleet;
+}
+
+void MpSession::UpdateLocalFleetConfig(const PlayerFleetConfig& cfg) {
+    std::lock_guard<std::mutex> lock(g_stateMutex);
+    PlayerFleetConfig clean = cfg;
+    SanitizeFleetConfig(clean);
+    g_localFleet = clean;
+    if (g_localReady) {
+        g_localReady = false;
+        MP_LOG_INFO("[HANGAR] Fleet modified -> Ready reset to NOT READY");
+    }
+    ++g_hangarRevision;
+    g_pendingActions.push_back({ PendingOp::SendFleetConfig });
+}
+
+void MpSession::RequestSetReady(bool ready) {
+    std::lock_guard<std::mutex> lock(g_stateMutex);
+    SanitizeFleetConfig(g_localFleet);
+    const uint32_t spent = ComputeFleetCost(g_localFleet);
+    if (ready && spent > g_budgetCredits) {
+        g_localReady = false;
+        ++g_hangarRevision;
+        MP_LOG_ERROR("[HANGAR] Cannot set READY: spent %u Cr exceeds budget %u Cr!", spent, g_budgetCredits);
+        g_pendingActions.push_back({ PendingOp::SendFleetConfig });
+        return;
+    }
+    if (g_localReady != ready) {
+        g_localReady = ready;
+        ++g_hangarRevision;
+        MP_LOG_INFO("[HANGAR] You are now %s (%u pilots, %u/%u Cr)",
+                    ready ? "READY" : "NOT READY",
+                    static_cast<unsigned>(CountActivePilots(g_localFleet)),
+                    spent,
+                    g_budgetCredits);
+    }
+    g_pendingActions.push_back({ PendingOp::SendFleetConfig });
+}
+
+void MpSession::RequestSetBudget(uint32_t budgetCredits, ArenaPreset customMode) {
+    std::lock_guard<std::mutex> lock(g_stateMutex);
+    if (!g_transport || !g_transport->IsHost()) {
+        return;
+    }
+    const uint32_t clampedBudget = std::clamp(budgetCredits, kMinBudgetCredits, kMaxBudgetCredits);
+    const ArenaPreset mode = ClampCustomMode(customMode);
+    const bool changed = (clampedBudget != g_budgetCredits) || (mode != g_customMode);
+    g_budgetCredits = clampedBudget;
+    g_customMode = mode;
+
+    bool localReadyCleared = false;
+    if (ComputeFleetCost(g_localFleet) > g_budgetCredits && g_localReady) {
+        g_localReady = false;
+        localReadyCleared = true;
+    }
+    if (ComputeFleetCost(g_remoteFleet) > g_budgetCredits && g_remoteReady) {
+        g_remoteReady = false;
+    }
+    ++g_hangarRevision;
+    if (changed) {
+        MP_LOG_INFO("[SHOP] Budget -> %u Cr | Mode: %s", g_budgetCredits, ArenaPresetLabel(g_customMode));
+    }
+    g_pendingActions.push_back({ PendingOp::SendHangarBudget });
+    if (localReadyCleared) {
+        g_pendingActions.push_back({ PendingOp::SendFleetConfig });
+    }
+}
+
+void MpSession::RequestLaunchCustomMatch(ArenaPreset customMode) {
+    std::lock_guard<std::mutex> lock(g_stateMutex);
+    if (!g_transport || !g_transport->IsConnected() || !g_transport->IsHost()) {
+        MP_LOG_INFO("[HANGAR] Only Host can launch when both players are READY");
+        return;
+    }
+    if (!g_localReady || !g_remoteReady || !g_hasRemoteFleet) {
+        MP_LOG_INFO("[HANGAR] Both players must click READY before launching!");
+        return;
+    }
+    g_pendingActions.push_back({ PendingOp::LaunchCustom, "", "", 0, static_cast<int32_t>(ClampCustomMode(customMode)) });
+}
+
+bool MpSession::IsClientSyncActive() {
+    return g_clientSyncActive.load(std::memory_order_acquire);
+}
+
+bool MpSession::IsHostSyncActive() {
+    return g_hostSyncActive.load(std::memory_order_acquire);
+}
+
+bool MpSession::IsArenaModeActive() {
+    return g_arenaModeAtomic.load(std::memory_order_acquire);
+}
+
+bool MpSession::ShouldSuppressClientDamage() {
+    return g_suppressDamage.load(std::memory_order_acquire);
+}
+
+bool MpSession::IsHeadlessMatch() {
+    return g_headlessMatch;
+}
+
+bool MpSession::IsHeadlessMatchEnded() {
+    return g_headlessMatch && g_headlessMatchEndedFlag.load(std::memory_order_acquire);
+}
+
+void MpSession::FlushHeadlessResult() {
+    std::lock_guard<std::mutex> lock(g_stateMutex);
+    PersistHeadlessResultLocked();
+}
+
+void MpSession::OnLocalPauseChanged(int32_t mode) {
+    std::lock_guard<std::mutex> lock(g_stateMutex);
+    g_lastPauseBy = g_playerName;
+    g_lastKnownPauseMode = mode;
+    if (g_arenaVictoryLogged) {
+        return;
+    }
+    if (g_transport && g_transport->IsConnected()) {
+        MP_LOG_INFO("[SYNC] Pause/Speed -> %s (by %s)", PauseModeLabel(mode), g_playerName.c_str());
+        BroadcastSetPause(mode, g_playerName, 0);
+    }
+}
+
+void MpSession::OnLocalClientOrder(OrderType type, uint32_t shipId, uint32_t targetId, const float destPos[3], uint32_t moveFlags) {
+    std::lock_guard<std::mutex> lock(g_stateMutex);
+    Action act{};
+    act.op = PendingOp::SendOrder;
+    act.orderType = type;
+    act.shipId = shipId;
+    act.targetId = targetId;
+    act.destPos[0] = destPos[0];
+    act.destPos[1] = destPos[1];
+    act.destPos[2] = destPos[2];
+    act.moveFlags = moveFlags;
+    g_pendingActions.push_back(act);
+    ++g_ordersForwarded;
+}
+
+void MpSession::OnHostOrderExecuted(OrderType type, uint32_t shipId, uint32_t targetId, const float destPos[3], uint32_t moveFlags) {
+    std::lock_guard<std::mutex> lock(g_stateMutex);
+    Action act{};
+    act.op = PendingOp::SendOrder;
+    act.orderType = type;
+    act.shipId = shipId;
+    act.targetId = targetId;
+    act.destPos[0] = destPos[0];
+    act.destPos[1] = destPos[1];
+    act.destPos[2] = destPos[2];
+    act.moveFlags = moveFlags;
+    g_pendingActions.push_back(act);
+    ++g_ordersForwarded;
+}
+
+void MpSession::OnHostShipDestroyed(uint32_t netId) {
+    std::lock_guard<std::mutex> lock(g_stateMutex);
+    QueueHostShipDestroyedLocked(netId);
+}
+
+void MpSession::OnHostWeaponShot(const MsgWeaponShot& msg) {
+    std::lock_guard<std::mutex> lock(g_stateMutex);
+    if (!g_syncEnabled || !g_transport || !g_transport->IsHost() || !g_transport->IsConnected()) {
+        return;
+    }
+    g_transport->Broadcast(EnetTransport::kChanUnreliable, &msg, sizeof(msg), false);
+    ++g_shotsSynced;
+}
+
+void MpSession::OnHostMissileLaunch(const MsgMissileLaunch& msg) {
+    std::lock_guard<std::mutex> lock(g_stateMutex);
+    if (!g_syncEnabled || !g_transport || !g_transport->IsHost() || !g_transport->IsConnected()) {
+        return;
+    }
+    g_transport->Broadcast(EnetTransport::kChanReliable, &msg, sizeof(msg), true);
+    ++g_shotsSynced;
+}
+
+void MpSession::OnLocalClientSpecial(uint32_t casterNetId, uint32_t targetNetId, uint32_t actionType, bool isComplex) {
+    std::lock_guard<std::mutex> lock(g_stateMutex);
+    if (!g_syncEnabled || !g_transport || g_transport->IsHost() || !g_transport->IsConnected()) {
+        return;
+    }
+    Action act{};
+    act.op = PendingOp::SendSpecial;
+    act.shipId = casterNetId;
+    act.targetId = targetNetId;
+    act.specialType = actionType;
+    act.specialIsComplex = isComplex;
+    g_pendingActions.push_back(act);
+    MP_LOG_INFO("[SPECIAL] Local client cast type=%u caster=#%u target=#%u (complex=%u)",
+                actionType, casterNetId, targetNetId, isComplex ? 1u : 0u);
+}
+
+void MpSession::OnHostSpecialExecuted(uint32_t casterNetId, uint32_t targetNetId, uint32_t actionType, bool isComplex) {
+    std::lock_guard<std::mutex> lock(g_stateMutex);
+    if (!g_syncEnabled || !g_transport || !g_transport->IsHost() || !g_transport->IsConnected()) {
+        return;
+    }
+    Action act{};
+    act.op = PendingOp::SendSpecial;
+    act.shipId = casterNetId;
+    act.targetId = targetNetId;
+    act.specialType = actionType;
+    act.specialIsComplex = isComplex;
+    g_pendingActions.push_back(act);
+    MP_LOG_INFO("[SPECIAL] Host cast type=%u caster=#%u target=#%u (complex=%u)",
+                actionType, casterNetId, targetNetId, isComplex ? 1u : 0u);
+}
+
+void MpSession::OnLocalHangarClosed() {
+    g_pendingSendLocalLoadouts.store(true, std::memory_order_release);
+}
+
+void MpSession::TickOnGameThread() {
+    bool applyPause = false;
+    int32_t pauseMode = 0;
+    bool spawnArena = false;
+    uint32_t spawnSeq = 0;
+    ArenaPreset spawnPreset = ArenaPreset::Fighters4v4;
+    float spawnCenter[3] = { 0.0f, 0.0f, 0.0f };
+    bool spawnCustom = false;
+    uint32_t customSeq = 0;
+    ArenaPreset customPreset = ArenaPreset::CoopCustomHangar;
+    float customCenter[3] = { 0.0f, 0.0f, 0.0f };
+    PlayerFleetConfig customP1{};
+    PlayerFleetConfig customP2{};
+    bool spawnCoopWave = false;
+    uint32_t waveSeq = 0;
+    uint32_t waveNum = 0;
+    float waveCenter[3] = { 0.0f, 0.0f, 0.0f };
+    bool syncOn = false;
+    bool arenaOnly = false;
+    ArenaPreset curPreset = ArenaPreset::Fighters4v4;
+    bool isHost = false;
+    bool isConnected = false;
+    bool clearClientOrders = false;
+    std::vector<MsgPlayerOrder> remoteOrders;
+    std::vector<MsgUseSpecial> remoteSpecials;
+    std::vector<uint32_t> pendingKills;
+    std::vector<MsgWeaponShot> clientShots;
+    std::vector<MsgMissileLaunch> clientMissiles;
+    std::vector<void*> lootRemovals;
+    std::vector<MsgLootSpawn> clientLootSpawns;
+    std::vector<MsgShipLoadoutSync> remoteLoadouts;
+    uint32_t customBudget = kDefaultBudgetCredits;
+    int32_t creditDelta = 0;
+
+    {
+        std::lock_guard<std::mutex> lock(g_stateMutex);
+        customBudget = g_budgetCredits;
+        if (g_pendingGameCreditDelta != 0) {
+            creditDelta = g_pendingGameCreditDelta;
+            g_pendingGameCreditDelta = 0;
+        }
+        if (!g_pendingRemoteLoadouts.empty()) {
+            remoteLoadouts = std::move(g_pendingRemoteLoadouts);
+            g_pendingRemoteLoadouts.clear();
+        }
+        if (g_hasPendingGamePause) {
+            applyPause = true;
+            pauseMode = g_pendingGamePauseMode;
+            g_hasPendingGamePause = false;
+        }
+        if (g_hasPendingArenaSpawn) {
+            spawnArena = true;
+            spawnSeq = g_pendingArenaSeq;
+            spawnPreset = g_pendingArenaPreset;
+            spawnCenter[0] = g_pendingArenaCenter[0];
+            spawnCenter[1] = g_pendingArenaCenter[1];
+            spawnCenter[2] = g_pendingArenaCenter[2];
+            g_hasPendingArenaSpawn = false;
+        }
+        if (g_hasPendingCustomSpawn) {
+            spawnCustom = true;
+            customSeq = g_pendingCustomSeq;
+            customPreset = g_pendingCustomPreset;
+            customCenter[0] = g_pendingCustomCenter[0];
+            customCenter[1] = g_pendingCustomCenter[1];
+            customCenter[2] = g_pendingCustomCenter[2];
+            customP1 = g_pendingP1Fleet;
+            customP2 = g_pendingP2Fleet;
+            g_hasPendingCustomSpawn = false;
+        }
+        if (g_hasPendingCoopWave) {
+            spawnCoopWave = true;
+            waveSeq = g_pendingCoopWaveSeq;
+            waveNum = g_pendingCoopWaveNum;
+            waveCenter[0] = g_pendingCoopWaveCenter[0];
+            waveCenter[1] = g_pendingCoopWaveCenter[1];
+            waveCenter[2] = g_pendingCoopWaveCenter[2];
+            g_hasPendingCoopWave = false;
+        }
+        syncOn = g_syncEnabled;
+        arenaOnly = g_arenaMode;
+        curPreset = g_arenaPreset;
+        isHost = g_transport && g_transport->IsHost();
+        isConnected = g_transport && g_transport->IsConnected();
+        if (!isHost && g_clearClientOrdersOnSync) {
+            clearClientOrders = true;
+            g_clearClientOrdersOnSync = false;
+        }
+        if (!g_pendingRemoteOrders.empty()) {
+            remoteOrders = std::move(g_pendingRemoteOrders);
+            g_pendingRemoteOrders.clear();
+        }
+        if (!g_pendingRemoteSpecials.empty()) {
+            remoteSpecials = std::move(g_pendingRemoteSpecials);
+            g_pendingRemoteSpecials.clear();
+        }
+        if (!isHost && !g_pendingClientKills.empty()) {
+            pendingKills = std::move(g_pendingClientKills);
+            g_pendingClientKills.clear();
+        }
+        if (!isHost && !g_pendingClientShots.empty()) {
+            clientShots = std::move(g_pendingClientShots);
+            g_pendingClientShots.clear();
+        }
+        if (!isHost && !g_pendingClientMissiles.empty()) {
+            clientMissiles = std::move(g_pendingClientMissiles);
+            g_pendingClientMissiles.clear();
+        }
+        if (!g_pendingLootRemovals.empty()) {
+            lootRemovals = std::move(g_pendingLootRemovals);
+            g_pendingLootRemovals.clear();
+        }
+        if (!isHost && !g_pendingClientLootSpawns.empty()) {
+            clientLootSpawns = std::move(g_pendingClientLootSpawns);
+            g_pendingClientLootSpawns.clear();
+        }
+    }
+
+    if (applyPause) {
+        MpHooks::ApplyRemotePause(pauseMode);
+    }
+
+    // Headless handoff match auto-launch once BOTH games have finished loading mp_arena
+    if (MpHooks::IsArenaReadyForSpawn()) {
+        std::lock_guard<std::mutex> lock(g_stateMutex);
+        if (g_headlessMatch) {
+            if (!g_localMapReady) {
+                g_localMapReady = true;
+                MP_LOG_INFO("[MATCH] Local mp_arena loaded — waiting for partner...");
+                g_pendingActions.push_back({ PendingOp::SendMatchReady });
+            }
+            if (isHost && isConnected && g_localMapReady && g_remoteMapReady && !g_headlessLaunched) {
+                g_headlessLaunched = true;
+                const ArenaPreset preset = ClampCustomMode(g_handoff.preset);
+                g_customMode = preset;
+                g_arenaSeq = (g_handoff.arenaSeq > 0u) ? g_handoff.arenaSeq : 1u;
+                g_arenaPreset = preset;
+                g_arenaMode = true;
+                g_syncEnabled = true;
+                arenaOnly = true;
+                syncOn = true;
+                curPreset = preset;
+                ResetCombatStateLocked();
+                g_currentArenaCenter[0] = 0.0f;
+                g_currentArenaCenter[1] = 0.0f;
+                g_currentArenaCenter[2] = 0.0f;
+                spawnCustom = true;
+                customSeq = g_arenaSeq;
+                customPreset = preset;
+                customCenter[0] = 0.0f;
+                customCenter[1] = 0.0f;
+                customCenter[2] = 0.0f;
+                customP1 = g_handoff.p1Fleet;
+                customP2 = g_handoff.p2Fleet;
+                FormatFightBannerLocked();
+                RefreshHookFlagsLocked();
+                MP_LOG_INFO("[MATCH] Both players loaded! Auto-spawning custom fleets #%u", g_arenaSeq);
+                BroadcastLaunchCustomLocked(g_arenaSeq, preset, customCenter, customP1, customP2);
+            }
+        }
+    }
+
+    const ULONGLONG now = GetTickCount64();
+
+    if (spawnArena) {
+        MpHooks::ResetDockingStationState();
+        MpHooks::SpawnSkirmishArena(spawnSeq, spawnPreset, isHost, spawnCenter);
+        MpHooks::SetPlayerCreditsNative(15000u);
+        {
+            std::lock_guard<std::mutex> lock(g_stateMutex);
+            ResetCombatStateLocked();
+            if (isHost && IsCoopPreset(spawnPreset)) {
+                g_coopNextWaveAtMs = now + 8000;
+            }
+        }
+        if (IsCoopPreset(spawnPreset)) {
+            MpHooks::TriggerCoopScenarioEvent(CoopScenarioEvent::IntroBriefing);
+        }
+    }
+
+    if (spawnCustom) {
+        MpHooks::ResetDockingStationState();
+        MpHooks::SpawnCustomMatch(customSeq, customPreset, isHost, customCenter, customP1, customP2);
+        const PlayerFleetConfig& localCfg = isHost ? customP1 : customP2;
+        const uint32_t spent = ComputeFleetCost(localCfg);
+        const uint32_t remaining = (customBudget > spent) ? (customBudget - spent) : 0u;
+        MpHooks::SetPlayerCreditsNative(remaining);
+        {
+            std::lock_guard<std::mutex> lock(g_stateMutex);
+            ResetCombatStateLocked();
+            if (isHost && IsCoopPreset(customPreset)) {
+                g_coopNextWaveAtMs = now + 8000;
+            }
+        }
+        if (IsCoopPreset(customPreset)) {
+            MpHooks::TriggerCoopScenarioEvent(CoopScenarioEvent::IntroBriefing);
+        }
+    }
+
+    if (creditDelta != 0) {
+        MpHooks::AddPlayerCreditsNative(creditDelta);
+    }
+
+    if (syncOn && isHost && isConnected && arenaOnly && IsCoopPreset(curPreset) && !spawnCoopWave) {
+        std::lock_guard<std::mutex> lock(g_stateMutex);
+        if (!g_arenaVictoryLogged && g_coopNextWaveAtMs != 0 && now >= g_coopNextWaveAtMs && g_coopWave < kCoopMaxWaves) {
+            g_coopNextWaveAtMs = 0;
+            ++g_coopWave;
+            g_coopWaveHadPirates = false;
+            spawnCoopWave = true;
+            waveSeq = g_arenaSeq;
+            waveNum = g_coopWave;
+            waveCenter[0] = g_currentArenaCenter[0];
+            waveCenter[1] = g_currentArenaCenter[1];
+            waveCenter[2] = g_currentArenaCenter[2];
+            char banner[192] = {};
+            std::snprintf(banner, sizeof(banner),
+                          "CO-OP WAVE %u/%u - DEFEND BOTH MOTHERSHIPS!",
+                          g_coopWave, kCoopMaxWaves);
+            g_matchBanner = banner;
+            MP_LOG_INFO("[CO-OP] Spawning Pirate Wave %u/%u!", g_coopWave, kCoopMaxWaves);
+            BroadcastCoopWave(g_arenaSeq, g_coopWave, g_currentArenaCenter);
+        }
+    }
+
+    if (spawnCoopWave) {
+        if (MpHooks::SpawnCoopPirateWave(waveSeq, waveNum, isHost, waveCenter)) {
+            CoopScenarioEvent waveEvt = CoopScenarioEvent::Wave1Start;
+            if (waveNum == 2u)      waveEvt = CoopScenarioEvent::Wave2Start;
+            else if (waveNum == 3u) waveEvt = CoopScenarioEvent::Wave3Start;
+            else if (waveNum == 4u) waveEvt = CoopScenarioEvent::Wave4Start;
+            else if (waveNum >= 5u) waveEvt = CoopScenarioEvent::Wave5Start;
+            MpHooks::TriggerCoopScenarioEvent(waveEvt, waveNum);
+        }
+    }
+
+    // Apply queued loot removals & client loot spawns
+    for (void* remPtr : lootRemovals) {
+        MpHooks::RemoveLootContainer(remPtr);
+    }
+    if (!isHost && !spawnArena && !spawnCustom && !clientLootSpawns.empty()) {
+        for (const auto& sp : clientLootSpawns) {
+            const char* modName = sp.moduleName[0] ? sp.moduleName : "Cargo_crate";
+            void* ptr = MpHooks::SpawnSyncedLootContainer(modName, sp.pos);
+            if (!ptr) continue;
+
+            bool keepPtr = false;
+            {
+                std::lock_guard<std::mutex> lock(g_stateMutex);
+                if (g_collectedLootIds.count(sp.lootId) == 0 && g_lootById.count(sp.lootId) == 0) {
+                    TrackedLoot tl{};
+                    tl.lootId = sp.lootId;
+                    tl.ptr = ptr;
+                    tl.creditValue = sp.creditValue;
+                    tl.moduleName = modName;
+                    tl.pickupRequested = false;
+                    tl.spawnTickMs = now;
+                    g_lootById[sp.lootId] = tl;
+                    g_lootIdByPtr[ptr] = sp.lootId;
+                    keepPtr = true;
+                }
+            }
+            if (!keepPtr) {
+                MpHooks::RemoveLootContainer(ptr);
+            }
+        }
+    }
+
+    // 1. Clear stale pre-sync orders on Client & execute incoming orders
+    if (clearClientOrders || !remoteOrders.empty()) {
+        std::unordered_map<uint32_t, void*> entityMap;
+        MpHooks::BuildEntityMap(entityMap, arenaOnly);
+
+        if (clearClientOrders) {
+            const float zero[3] = { 0.0f, 0.0f, 0.0f };
+            for (const auto& [id, shipPtr] : entityMap) {
+                (void)id;
+                MpHooks::ExecuteRemoteOrder(shipPtr, OrderType::Stop, nullptr, zero, 1u);
+            }
+        }
+
+        for (const auto& ord : remoteOrders) {
+            auto shipIt = entityMap.find(ord.shipId);
+            if (shipIt == entityMap.end()) {
+                if (isHost) {
+                    MP_LOG_INFO("[ORDER] Dropped order type=%u ship=#%u target=#%u (ship not found)",
+                                static_cast<unsigned>(ord.orderType), ord.shipId, ord.targetId);
+                }
+                continue;
+            }
+            if (ord.orderType == OrderType::Undock) {
+                if (isHost && MpHooks::ForceUndockShipNative(ord.shipId, shipIt->second)) {
+                    MP_LOG_INFO("[ORDER] Ship #%u -> Undock from #%u", ord.shipId, ord.targetId);
+                    g_lastSnapshotSendMs = 0;
+                }
+                continue;
+            }
+            void* targetPtr = nullptr;
+            if (ord.orderType == OrderType::Attack ||
+                ord.orderType == OrderType::Escort ||
+                ord.orderType == OrderType::Dock) {
+                auto tgtIt = entityMap.find(ord.targetId);
+                if (tgtIt == entityMap.end()) {
+                    if (isHost) {
+                        MP_LOG_INFO("[ORDER] Dropped order type=%u ship=#%u target=#%u (target not found)",
+                                    static_cast<unsigned>(ord.orderType), ord.shipId, ord.targetId);
+                    }
+                    continue;
+                }
+                targetPtr = tgtIt->second;
+            }
+            if (MpHooks::ExecuteRemoteOrder(shipIt->second, ord.orderType, targetPtr, ord.destPos, ord.moveFlags)) {
+                if (isHost) {
+                    if (ord.orderType != OrderType::Dock) {
+                        std::lock_guard<std::mutex> lock(g_stateMutex);
+                        Action act{};
+                        act.op = PendingOp::SendOrder;
+                        act.orderType = ord.orderType;
+                        act.shipId = ord.shipId;
+                        act.targetId = ord.targetId;
+                        act.destPos[0] = ord.destPos[0];
+                        act.destPos[1] = ord.destPos[1];
+                        act.destPos[2] = ord.destPos[2];
+                        act.moveFlags = ord.moveFlags;
+                        g_pendingActions.push_back(act);
+                        ++g_ordersForwarded;
+                    }
+                    if (ord.orderType == OrderType::Move) {
+                        MP_LOG_INFO("[ORDER] Ship #%u -> Move (%.0f, %.0f, %.0f)",
+                                    ord.shipId, ord.destPos[0], ord.destPos[1], ord.destPos[2]);
+                    } else if (ord.orderType == OrderType::Attack) {
+                        MP_LOG_INFO("[ORDER] Ship #%u -> Attack #%u", ord.shipId, ord.targetId);
+                    } else if (ord.orderType == OrderType::Escort) {
+                        MP_LOG_INFO("[ORDER] Ship #%u -> Escort #%u", ord.shipId, ord.targetId);
+                    } else if (ord.orderType == OrderType::Dock) {
+                        MP_LOG_INFO("[ORDER] Ship #%u -> Dock #%u", ord.shipId, ord.targetId);
+                    } else {
+                        MP_LOG_INFO("[ORDER] Ship #%u -> Stop", ord.shipId);
+                    }
+                }
+            }
+        }
+    }
+
+    // 1b. Execute queued remote Special Actions
+    if (!remoteSpecials.empty()) {
+        std::unordered_map<uint32_t, void*> entityMap;
+        MpHooks::BuildEntityMap(entityMap, arenaOnly);
+
+        bool anyHostSpecialApplied = false;
+        for (const auto& sp : remoteSpecials) {
+            auto casterIt = entityMap.find(sp.casterNetId);
+            if (casterIt == entityMap.end()) {
+                MP_LOG_INFO("[SPECIAL] Dropped type=%u caster=#%u target=#%u (caster not found)",
+                            sp.actionType, sp.casterNetId, sp.targetNetId);
+                continue;
+            }
+            void* targetPtr = nullptr;
+            if (sp.isComplex != 0u) {
+                auto targetIt = entityMap.find(sp.targetNetId);
+                if (targetIt == entityMap.end()) {
+                    MP_LOG_INFO("[SPECIAL] Dropped type=%u caster=#%u target=#%u (target not found)",
+                                sp.actionType, sp.casterNetId, sp.targetNetId);
+                    continue;
+                }
+                targetPtr = targetIt->second;
+            }
+            const bool applied = MpHooks::ExecuteRemoteSpecial(
+                casterIt->second, targetPtr, sp.actionType, sp.isComplex != 0u, !isHost);
+            MP_LOG_INFO("[SPECIAL] %s executed type=%u caster=#%u target=#%u -> %s",
+                        isHost ? "Host" : "Client",
+                        sp.actionType, sp.casterNetId, sp.targetNetId,
+                        applied ? "OK" : "FAILED");
+            if (isHost && applied) {
+                anyHostSpecialApplied = true;
+            }
+        }
+        if (anyHostSpecialApplied) {
+            g_lastSnapshotSendMs = 0; // force immediate 20 Hz snapshot push with updated shield/state
+        }
+    }
+
+    // 1c. Sync ship equipment/module loadouts modified inside in-game Hangar / Station Shop
+    if (syncOn && isConnected && arenaOnly && !spawnArena && !spawnCustom) {
+        if (g_pendingSendLocalLoadouts.exchange(false, std::memory_order_acq_rel)) {
+            const uint32_t baseNet = isHost ? 1001u : 2001u;
+            std::vector<Action> loadoutActs;
+            for (uint32_t netId = baseNet; netId <= baseNet + 6u; ++netId) {
+                std::vector<std::string> mods;
+                if (!MpHooks::CollectShipModules(netId, mods)) {
+                    continue;
+                }
+                Action act{};
+                act.op = PendingOp::SendShipLoadout;
+                act.loadoutMsg.hdr = { MsgType::ShipLoadoutSync, 0, kProtocolVersion };
+                act.loadoutMsg.shipNetId = netId;
+                const size_t cnt = std::min(mods.size(), kMaxSyncedModulesPerShip);
+                act.loadoutMsg.moduleCount = static_cast<uint8_t>(cnt);
+                for (size_t i = 0; i < cnt; ++i) {
+                    CopyStr(act.loadoutMsg.modules[i], sizeof(act.loadoutMsg.modules[i]), mods[i]);
+                }
+                loadoutActs.push_back(act);
+            }
+            if (!loadoutActs.empty()) {
+                std::lock_guard<std::mutex> lock(g_stateMutex);
+                for (const auto& act : loadoutActs) {
+                    g_pendingActions.push_back(act);
+                }
+                MP_LOG_INFO("[LOADOUT] Broadcast %zu local ship loadouts after Hangar close", loadoutActs.size());
+            }
+        }
+
+        if (!remoteLoadouts.empty()) {
+            for (const auto& msg : remoteLoadouts) {
+                std::vector<std::string> mods;
+                mods.reserve(msg.moduleCount);
+                for (uint8_t i = 0; i < msg.moduleCount && i < kMaxSyncedModulesPerShip; ++i) {
+                    if (msg.modules[i][0]) {
+                        mods.emplace_back(msg.modules[i]);
+                    }
+                }
+                MpHooks::ApplyRemoteShipModules(msg.shipNetId, mods);
+            }
+        }
+    }
+
+    // 2. Host broadcasts 20 Hz ship snapshots + authoritative death sweep
+    if (syncOn && isHost && isConnected && (now - g_lastSnapshotSendMs >= 50)) {
+        g_lastSnapshotSendMs = now;
+        std::vector<LiveShipState> states;
+        MpHooks::CollectShipStates(states, arenaOnly);
+
+        std::lock_guard<std::mutex> lock(g_stateMutex);
+        std::unordered_set<uint32_t> aliveNow;
+        aliveNow.reserve(states.size());
+        for (const auto& s : states) {
+            if (!s.bDead && s.curHP > 0.0f) {
+                aliveNow.insert(s.entityId);
+                g_hostSeenAliveIds.insert(s.entityId);
+            } else {
+                QueueHostShipDestroyedLocked(s.entityId);
+            }
+        }
+        std::vector<uint32_t> missingIds;
+        for (const uint32_t prevId : g_hostSeenAliveIds) {
+            if (aliveNow.find(prevId) == aliveNow.end()) {
+                missingIds.push_back(prevId);
+            }
+        }
+        for (const uint32_t missingId : missingIds) {
+            QueueHostShipDestroyedLocked(missingId);
+        }
+
+        g_syncedShipCount = static_cast<uint32_t>(states.size());
+        if (g_transport && g_transport->IsConnected() && !states.empty()) {
+            const uint32_t seq = ++g_snapshotSeq;
+            constexpr size_t kChunkMax = 30;
+            std::vector<uint8_t> pkt;
+            for (size_t offset = 0; offset < states.size(); offset += kChunkMax) {
+                const size_t cnt = std::min(kChunkMax, states.size() - offset);
+                pkt.resize(sizeof(MsgShipSnapshotHeader) + cnt * sizeof(ShipStateEntry));
+                MsgShipSnapshotHeader hdr{};
+                hdr.hdr = { MsgType::ShipSnapshot, 0, kProtocolVersion };
+                hdr.tickSeq = seq;
+                hdr.count = static_cast<uint16_t>(cnt);
+                std::memcpy(pkt.data(), &hdr, sizeof(hdr));
+                auto* dst = reinterpret_cast<ShipStateEntry*>(pkt.data() + sizeof(MsgShipSnapshotHeader));
+                for (size_t i = 0; i < cnt; ++i) {
+                    const auto& s = states[offset + i];
+                    dst[i].entityId = s.entityId;
+                    dst[i].pos[0] = s.pos[0]; dst[i].pos[1] = s.pos[1]; dst[i].pos[2] = s.pos[2];
+                    dst[i].quat[0] = s.quat[0]; dst[i].quat[1] = s.quat[1]; dst[i].quat[2] = s.quat[2]; dst[i].quat[3] = s.quat[3];
+                    dst[i].curHP = s.curHP;
+                    dst[i].curShield = s.curShield;
+                    dst[i].flags = (s.bDead ? 1u : 0u) | (s.hasShield ? 2u : 0u) | (s.bDocked ? 4u : 0u);
+                }
+                g_transport->Broadcast(EnetTransport::kChanUnreliable, pkt.data(), pkt.size(), false);
+            }
+        }
+    }
+
+    // 3. Client applies authoritative kills, then smoothly interpolates puppets from Host snapshots
+    if (!isHost && !pendingKills.empty()) {
+        std::unordered_map<uint32_t, void*> entityMap;
+        MpHooks::BuildEntityMap(entityMap, arenaOnly);
+        for (const uint32_t killId : pendingKills) {
+            auto it = entityMap.find(killId);
+            if (it != entityMap.end() && MpHooks::KillShipNative(it->second)) {
+                MP_LOG_INFO("[KILL] Ship #%u destroyed (Host authoritative)", killId);
+            }
+        }
+    }
+
+    if (syncOn && !isHost && isConnected) {
+        if (!clientShots.empty() || !clientMissiles.empty()) {
+            std::unordered_map<uint32_t, void*> entityMap;
+            MpHooks::BuildEntityMap(entityMap, arenaOnly);
+
+            for (const auto& shot : clientShots) {
+                void* shooterPtr = nullptr;
+                if (shot.shooterNetId != 0u) {
+                    auto it = entityMap.find(shot.shooterNetId);
+                    if (it != entityMap.end()) {
+                        shooterPtr = it->second;
+                    }
+                }
+                MpHooks::ReplayWeaponShot(shot, shooterPtr);
+            }
+
+            for (const auto& m : clientMissiles) {
+                auto ownerIt = entityMap.find(m.ownerNetId);
+                if (ownerIt == entityMap.end()) continue;
+                void* targetPtr = nullptr;
+                if (m.targetNetId != 0u) {
+                    auto tgtIt = entityMap.find(m.targetNetId);
+                    if (tgtIt != entityMap.end()) {
+                        targetPtr = tgtIt->second;
+                    }
+                }
+                MpHooks::ReplayMissileLaunch(m, ownerIt->second, targetPtr);
+            }
+        }
+
+        const float dt = (g_lastInterpMs == 0)
+            ? 0.016f
+            : std::clamp(static_cast<float>(now - g_lastInterpMs) * 0.001f, 0.001f, 0.1f);
+        g_lastInterpMs = now;
+        LerpAndApplyRemoteShips(dt, arenaOnly);
+    } else {
+        g_lastInterpMs = now;
+    }
+
+    // 3b. Periodic Shared Co-op Loot Synchronization (150 ms)
+    if (syncOn && isConnected && arenaOnly && !spawnArena && !spawnCustom && (now - g_lastLootScanMs >= 150)) {
+        g_lastLootScanMs = now;
+        std::vector<LiveLootContainer> liveLoot;
+        MpHooks::CollectLiveLootContainers(liveLoot);
+
+        std::unordered_set<void*> livePtrs;
+        livePtrs.reserve(liveLoot.size());
+        for (const auto& c : liveLoot) {
+            livePtrs.insert(c.ptr);
+        }
+
+        if (isHost) {
+            std::lock_guard<std::mutex> lock(g_stateMutex);
+            for (const auto& c : liveLoot) {
+                if (g_lootIdByPtr.find(c.ptr) != g_lootIdByPtr.end()) {
+                    continue;
+                }
+                const uint32_t id = g_nextLootId++;
+                const char* mName = c.moduleName[0] ? c.moduleName : "Cargo_crate";
+                const uint32_t val = (c.nativeCost > 0u)
+                    ? std::max(500u, c.nativeCost)
+                    : LookupSalvageCreditValue(mName);
+
+                TrackedLoot tl{};
+                tl.lootId = id;
+                tl.ptr = c.ptr;
+                tl.creditValue = val;
+                tl.moduleName = mName;
+                tl.pickupRequested = false;
+                tl.spawnTickMs = now;
+                g_lootById[id] = tl;
+                g_lootIdByPtr[c.ptr] = id;
+
+                if (g_transport && g_transport->IsConnected()) {
+                    MsgLootSpawn msg{};
+                    msg.hdr = { MsgType::LootSpawn, 0, kProtocolVersion };
+                    msg.lootId = id;
+                    msg.creditValue = val;
+                    msg.pos[0] = c.pos[0];
+                    msg.pos[1] = c.pos[1];
+                    msg.pos[2] = c.pos[2];
+                    CopyStr(msg.moduleName, sizeof(msg.moduleName), mName);
+                    g_transport->Broadcast(EnetTransport::kChanReliable, &msg, sizeof(msg), true);
+                }
+            }
+
+            std::vector<uint32_t> vanishedIds;
+            for (const auto& [id, loot] : g_lootById) {
+                if ((now - loot.spawnTickMs >= 300u) && livePtrs.count(loot.ptr) == 0) {
+                    vanishedIds.push_back(id);
+                }
+            }
+
+            for (const uint32_t id : vanishedIds) {
+                auto it = g_lootById.find(id);
+                if (it == g_lootById.end()) continue;
+                const TrackedLoot loot = it->second;
+                g_lootIdByPtr.erase(loot.ptr);
+                g_lootById.erase(it);
+                if (!g_collectedLootIds.insert(id).second) {
+                    continue;
+                }
+
+                g_headlessCreditsEarned += static_cast<int32_t>(loot.creditValue);
+                g_budgetCredits = std::min(kMaxBudgetCredits, g_budgetCredits + loot.creditValue);
+                g_pendingGameCreditDelta += static_cast<int32_t>(loot.creditValue);
+                ++g_hangarRevision;
+                PersistHeadlessResultLocked();
+
+                if (g_transport && g_transport->IsConnected()) {
+                    MsgLootCollected col{};
+                    col.hdr = { MsgType::LootCollected, 0, kProtocolVersion };
+                    col.lootId = loot.lootId;
+                    col.collectorNetId = 1001u;
+                    col.creditValue = loot.creditValue;
+                    CopyStr(col.moduleName, sizeof(col.moduleName), loot.moduleName);
+                    g_transport->Broadcast(EnetTransport::kChanReliable, &col, sizeof(col), true);
+                    BroadcastHangarBudgetLocked();
+                }
+                MP_LOG_INFO("[LOOT] Host Base #1001 salvaged %s (+%u Cr shared for BOTH players!)",
+                            loot.moduleName.c_str(), loot.creditValue);
+            }
+        } else {
+            std::vector<void*> unsyncedToDelete;
+            {
+                std::lock_guard<std::mutex> lock(g_stateMutex);
+                for (const auto& c : liveLoot) {
+                    if (g_lootIdByPtr.find(c.ptr) == g_lootIdByPtr.end()) {
+                        unsyncedToDelete.push_back(c.ptr);
+                    }
+                }
+
+                for (auto& [id, loot] : g_lootById) {
+                    if (!loot.pickupRequested && (now - loot.spawnTickMs >= 300u) && livePtrs.count(loot.ptr) == 0) {
+                        loot.pickupRequested = true;
+                        if (g_transport && g_transport->IsConnected()) {
+                            MsgLootPickupReq req{};
+                            req.hdr = { MsgType::LootPickupReq, 0, kProtocolVersion };
+                            req.lootId = id;
+                            req.collectorNetId = 2001u;
+                            g_transport->Broadcast(EnetTransport::kChanReliable, &req, sizeof(req), true);
+                        }
+                    }
+                }
+            }
+
+            for (void* ptr : unsyncedToDelete) {
+                MpHooks::RemoveLootContainer(ptr);
+            }
+        }
+    }
+
+    // 4. Periodic carcass counter & 1v1 / Co-op scoreboard
+    if (now - g_lastEntityScanMs >= 250) {
+        g_lastEntityScanMs = now;
+        const uint32_t count = MpHooks::CountLiveCarcasses();
+        std::vector<LiveShipState> arenaStates;
+        if (arenaOnly) {
+            MpHooks::CollectShipStates(arenaStates, true);
+        }
+        std::optional<CoopScenarioEvent> pendingScenarioEvt;
+        uint32_t scenarioWaveNum = 0;
+        uint8_t scenarioLostMask = 0;
+        {
+            std::lock_guard<std::mutex> lock(g_stateMutex);
+            uint32_t p1 = 0;
+            uint32_t p2 = 0;
+            uint32_t pirates = 0;
+            bool base1Alive = false;
+            bool base2Alive = false;
+            if (arenaOnly) {
+                for (const auto& s : arenaStates) {
+                    if (s.bDead || s.curHP <= 0.0f || g_destroyedNetIds.count(s.entityId) > 0) {
+                        continue;
+                    }
+                    if (IsFleet1NetId(s.entityId)) {
+                        ++p1;
+                        if (s.entityId == 1001u) base1Alive = true;
+                    } else if (IsFleet2NetId(s.entityId)) {
+                        ++p2;
+                        if (s.entityId == 2001u) base2Alive = true;
+                    } else if (IsPirateWaveNetId(s.entityId)) {
+                        ++pirates;
+                    }
+                }
+            }
+            g_liveCarcasses = count;
+            if (arenaOnly) {
+                g_p1Alive = p1;
+                g_p2Alive = p2;
+                g_basesAlive = (base1Alive ? 1u : 0u) + (base2Alive ? 1u : 0u);
+                g_piratesAlive = pirates;
+
+                if (IsCoopPreset(g_arenaPreset)) {
+                    if (base1Alive && base2Alive) {
+                        g_arenaHadBothFleets = true;
+                    }
+                    if (pirates > 0u) {
+                        g_coopWaveHadPirates = true;
+                    }
+                    if (g_arenaHadBothFleets && !g_arenaVictoryLogged && (!base1Alive || !base2Alive)) {
+                        g_arenaVictoryLogged = true;
+                        g_coopNextWaveAtMs = 0;
+                        g_headlessOutcome = 2u;
+                        PersistHeadlessResultLocked();
+                        const uint8_t lostMask = (!base1Alive ? 1u : 0u) | (!base2Alive ? 2u : 0u);
+                        g_matchEndLostBaseMask = lostMask;
+                        g_matchEndIsDraw = false;
+                        g_matchEndDialogFired = false;
+                        g_matchEndDialogAtMs = now + 4500u;
+                        g_headlessMatchEndedFlag.store(true, std::memory_order_release);
+                        pendingScenarioEvt = CoopScenarioEvent::Defeat;
+                        scenarioWaveNum = g_coopWave;
+                        scenarioLostMask = lostMask;
+                        const char* lostWho = (!base1Alive && !base2Alive)
+                            ? "Both Motherships"
+                            : (!base1Alive ? "Player1 Mothership" : "Player2 Mothership");
+                        char banner[192] = {};
+                        std::snprintf(banner, sizeof(banner),
+                                      "DEFEAT! %s destroyed on Wave %u/%u! - Ending mission...",
+                                      lostWho, g_coopWave, kCoopMaxWaves);
+                        g_matchBanner = banner;
+                        MP_LOG_INFO("[CO-OP] DEFEAT! %s destroyed on Wave %u/%u.", lostWho, g_coopWave, kCoopMaxWaves);
+                    } else if (g_arenaHadBothFleets && !g_arenaVictoryLogged &&
+                               g_coopWave > 0u && g_coopWaveHadPirates && pirates == 0u) {
+                        if (g_coopWave < kCoopMaxWaves) {
+                            g_coopWaveHadPirates = false;
+                            g_headlessWavesCleared = static_cast<uint8_t>(g_coopWave);
+                            g_headlessCreditsEarned += 25000;
+                            PersistHeadlessResultLocked();
+                            pendingScenarioEvt = CoopScenarioEvent::WaveCleared;
+                            scenarioWaveNum = g_coopWave;
+                            if (isHost && g_coopNextWaveAtMs == 0) {
+                                g_coopNextWaveAtMs = now + 10000;
+                                g_budgetCredits = std::min(kMaxBudgetCredits, g_budgetCredits + 25000u);
+                                ++g_hangarRevision;
+                                g_pendingActions.push_back({ PendingOp::SendHangarBudget });
+                                char banner[192] = {};
+                                std::snprintf(banner, sizeof(banner),
+                                              "Wave %u/%u CLEARED! (+25,000 Cr Budget) Next wave in 10s...",
+                                              g_coopWave, kCoopMaxWaves);
+                                g_matchBanner = banner;
+                                MP_LOG_INFO("[CO-OP] Wave %u/%u cleared! +25,000 Cr Shop Budget (Total: %u Cr)",
+                                            g_coopWave, kCoopMaxWaves, g_budgetCredits);
+                            } else if (!isHost) {
+                                char banner[192] = {};
+                                std::snprintf(banner, sizeof(banner),
+                                              "Wave %u/%u CLEARED! Preparing next wave...",
+                                              g_coopWave, kCoopMaxWaves);
+                                g_matchBanner = banner;
+                            }
+                        } else {
+                            g_arenaVictoryLogged = true;
+                            ++g_p1Wins;
+                            g_headlessWavesCleared = static_cast<uint8_t>(kCoopMaxWaves);
+                            g_headlessCreditsEarned += 75000;
+                            g_headlessOutcome = 1u;
+                            PersistHeadlessResultLocked();
+                            g_matchEndLostBaseMask = 0;
+                            g_matchEndIsDraw = false;
+                            g_matchEndDialogFired = false;
+                            g_matchEndDialogAtMs = now + 7000u;
+                            g_headlessMatchEndedFlag.store(true, std::memory_order_release);
+                            pendingScenarioEvt = CoopScenarioEvent::Victory;
+                            scenarioWaveNum = kCoopMaxWaves;
+                            if (isHost) {
+                                g_budgetCredits = std::min(kMaxBudgetCredits, g_budgetCredits + 75000u);
+                                ++g_hangarRevision;
+                                g_pendingActions.push_back({ PendingOp::SendHangarBudget });
+                            }
+                            char banner[192] = {};
+                            std::snprintf(banner, sizeof(banner),
+                                          "CO-OP VICTORY! All %u waves defeated! (+75k Cr) Returning to Hangar...",
+                                          kCoopMaxWaves);
+                            g_matchBanner = banner;
+                            MP_LOG_INFO("[CO-OP] VICTORY! All %u Pirate waves eliminated! +75,000 Cr earned!", kCoopMaxWaves);
+                        }
+                    }
+                } else {
+                    if (p1 > 0 && p2 > 0) {
+                        g_arenaHadBothFleets = true;
+                    }
+                    if (g_arenaHadBothFleets && !g_arenaVictoryLogged && (p1 == 0 || p2 == 0)) {
+                        g_arenaVictoryLogged = true;
+                        g_headlessCreditsEarned += 40000;
+                        g_headlessOutcome = ((isHost && p1 > 0) || (!isHost && p2 > 0)) ? 1u : 2u;
+                        PersistHeadlessResultLocked();
+                        g_matchEndLostBaseMask = 0;
+                        g_matchEndIsDraw = (p1 == 0 && p2 == 0);
+                        g_matchEndDialogFired = false;
+                        g_matchEndDialogAtMs = now + 3500u;
+                        g_headlessMatchEndedFlag.store(true, std::memory_order_release);
+                        char banner[192] = {};
+                        if (p1 == 0 && p2 == 0) {
+                            std::snprintf(banner, sizeof(banner),
+                                          "DRAW in Round #%u! (Series %u : %u) - Ending match...",
+                                          g_arenaSeq, g_p1Wins, g_p2Wins);
+                            MP_LOG_INFO("[ARENA] DRAW in Round #%u! (Series %u : %u)", g_arenaSeq, g_p1Wins, g_p2Wins);
+                        } else if (p1 == 0) {
+                            ++g_p2Wins;
+                            std::snprintf(banner, sizeof(banner),
+                                          "VICTORY: Player2 wins Round #%u! (Series %u : %u) - Ending match...",
+                                          g_arenaSeq, g_p1Wins, g_p2Wins);
+                            MP_LOG_INFO("[ARENA] VICTORY: Player2 (Fleet 2) wins Round #%u! (Series %u : %u)",
+                                        g_arenaSeq, g_p1Wins, g_p2Wins);
+                        } else {
+                            ++g_p1Wins;
+                            std::snprintf(banner, sizeof(banner),
+                                          "VICTORY: Player1 wins Round #%u! (Series %u : %u) - Ending match...",
+                                          g_arenaSeq, g_p1Wins, g_p2Wins);
+                            MP_LOG_INFO("[ARENA] VICTORY: Player1 (Fleet 1) wins Round #%u! (Series %u : %u)",
+                                        g_arenaSeq, g_p1Wins, g_p2Wins);
+                        }
+                        g_matchBanner = banner;
+                    }
+                }
+            }
+        }
+        if (pendingScenarioEvt.has_value()) {
+            MpHooks::TriggerCoopScenarioEvent(*pendingScenarioEvt, scenarioWaveNum, scenarioLostMask);
+            if (*pendingScenarioEvt == CoopScenarioEvent::WaveCleared) {
+                MpHooks::AddPlayerCreditsNative(25000);
+            }
+        }
+    }
+
+    // 5. Show native end-of-mission ShowMsgBox after dramatic delay
+    if (arenaOnly) {
+        bool showEndNow = false;
+        uint8_t endOutcome = 0;
+        uint8_t endLostMask = 0;
+        uint32_t endWave = 0;
+        int32_t endCredits = 0;
+        bool endIsCoop = false;
+        bool endIsDraw = false;
+        {
+            std::lock_guard<std::mutex> lock(g_stateMutex);
+            if (g_arenaVictoryLogged && !g_matchEndDialogFired &&
+                g_matchEndDialogAtMs != 0 && now >= g_matchEndDialogAtMs) {
+                g_matchEndDialogFired = true;
+                g_matchEndDialogAtMs = 0;
+                showEndNow = true;
+                endOutcome = g_headlessOutcome;
+                endLostMask = g_matchEndLostBaseMask;
+                endWave = g_coopWave;
+                endCredits = g_headlessCreditsEarned;
+                endIsCoop = IsCoopPreset(g_arenaPreset);
+                endIsDraw = g_matchEndIsDraw;
+            }
+        }
+        if (showEndNow) {
+            MpHooks::ShowMatchEndDialog(endOutcome, endLostMask, endWave, kCoopMaxWaves,
+                                        endCredits, endIsCoop, endIsDraw);
+        }
+    }
+}
+
+SessionSnapshot MpSession::GetSnapshot() {
+    SessionSnapshot snap;
+    {
+        std::lock_guard<std::mutex> lock(g_stateMutex);
+        snap.isActive        = g_transport && g_transport->IsActive();
+        snap.isHost          = g_transport && g_transport->IsHost();
+        snap.isConnected     = g_transport && g_transport->IsConnected();
+        snap.syncEnabled     = g_syncEnabled;
+        snap.arenaMode       = g_arenaMode;
+        snap.coopMode        = g_arenaMode && IsCoopPreset(g_arenaPreset);
+        snap.arenaSeq        = g_arenaSeq;
+        snap.arenaPreset     = g_arenaPreset;
+        snap.coopWave        = g_coopWave;
+        snap.coopMaxWaves    = kCoopMaxWaves;
+        snap.peerCount       = g_transport ? g_transport->GetPeerCount() : 0;
+        snap.rttMs           = g_transport ? g_transport->GetRttMs() : 0;
+        snap.pauseMode       = g_lastKnownPauseMode;
+        snap.liveCarcasses   = g_liveCarcasses;
+        snap.syncedShipCount = g_syncedShipCount;
+        snap.p1Alive         = g_p1Alive;
+        snap.p2Alive         = g_p2Alive;
+        snap.basesAlive      = g_basesAlive;
+        snap.piratesAlive    = g_piratesAlive;
+        snap.p1Wins          = g_p1Wins;
+        snap.p2Wins          = g_p2Wins;
+        snap.ordersForwarded = g_ordersForwarded;
+        snap.shotsSynced     = g_shotsSynced;
+        snap.playerName      = g_playerName;
+        snap.targetIp        = g_targetIp;
+        snap.port            = g_port;
+        snap.lastPauseBy     = g_lastPauseBy;
+        snap.matchBanner     = g_matchBanner;
+
+        snap.budgetCredits      = g_budgetCredits;
+        snap.localSpent         = ComputeFleetCost(g_localFleet);
+        snap.remoteSpent        = g_hasRemoteFleet ? ComputeFleetCost(g_remoteFleet) : 0u;
+        snap.localActivePilots  = CountActivePilots(g_localFleet);
+        snap.remoteActivePilots = g_hasRemoteFleet ? CountActivePilots(g_remoteFleet) : 0u;
+        snap.localReady         = g_localReady;
+        snap.remoteReady        = g_remoteReady;
+        snap.hasRemoteFleet     = g_hasRemoteFleet;
+        snap.customMode         = g_customMode;
+        snap.remotePlayerName   = g_remotePlayerName;
+        snap.hangarRevision     = g_hangarRevision;
+    }
+    snap.recentLogs = Logger::GetRecentLines(&snap.logRevision);
+    return snap;
+}
+
+} // namespace swmp
