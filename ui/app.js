@@ -2,8 +2,9 @@
   'use strict';
 
   const isWebView2 = !!(window.chrome && window.chrome.webview);
+  const ASSET_BASE = isWebView2 ? 'https://swmp.assets' : '/assets';
   let assetVer = 1;
-  const assetUrl = (rel) => `/assets/${rel}${assetVer > 1 ? `?v=${assetVer}` : ''}`;
+  const assetUrl = (rel) => `${ASSET_BASE}/${rel}${assetVer > 1 ? `?v=${assetVer}` : ''}`;
 
   let catalog = null;
   let state = null;
@@ -1469,6 +1470,7 @@
   }
 
   if (isWebView2) {
+    document.body.classList.add('webview2-mode');
     window.chrome.webview.addEventListener('message', (ev) => {
       const msg = ev.data;
       if (!msg || typeof msg !== 'object') return;

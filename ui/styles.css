@@ -84,6 +84,12 @@ input, select, button {
 .sw-backdrop.lobby-mode {
   background-image: url("/assets/ui/bg-corridor.png");
 }
+body.webview2-mode .sw-backdrop {
+  background-image: url("https://swmp.assets/ui/bg-hangar.png");
+}
+body.webview2-mode .sw-backdrop.lobby-mode {
+  background-image: url("https://swmp.assets/ui/bg-corridor.png");
+}
 @keyframes bgDrift {
   0%   { transform: scale(1.01) translate(0px, 0px); }
   100% { transform: scale(1.05) translate(-8px, -5px); }
