@@ -357,16 +357,31 @@ bool InjectDll(HANDLE hProc, const std::string& dllPath) {
 
     HANDLE hThread = CreateRemoteThread(hProc, nullptr, 0, pLoadLib, remoteBuf, 0, nullptr);
     if (!hThread) {
+        MP_LOG_ERROR("[LAUNCH] CreateRemoteThread failed (%lu)", GetLastError());
         VirtualFreeEx(hProc, remoteBuf, 0, MEM_RELEASE);
         return false;
     }
 
-    WaitForSingleObject(hThread, 10000);
+    const DWORD waitRes = WaitForSingleObject(hThread, 15000);
+    if (waitRes != WAIT_OBJECT_0) {
+        MP_LOG_ERROR("[LAUNCH] InjectDll WaitForSingleObject failed (wait=%lu, err=%lu)",
+                     waitRes, GetLastError());
+        CloseHandle(hThread);
+        // Do not VirtualFreeEx(remoteBuf) if the remote thread might wake up later
+        return false;
+    }
+
     DWORD exitCode = 0;
-    GetExitCodeThread(hThread, &exitCode);
+    const BOOL gotExit = GetExitCodeThread(hThread, &exitCode);
     CloseHandle(hThread);
     VirtualFreeEx(hProc, remoteBuf, 0, MEM_RELEASE);
-    return exitCode != 0;
+    if (!gotExit || exitCode == 0 || exitCode == STILL_ACTIVE) {
+        MP_LOG_ERROR("[LAUNCH] LoadLibraryA failed inside StarWolves.exe (exit=0x%08lX) for %s",
+                     exitCode, dllPath.c_str());
+        return false;
+    }
+    MP_LOG_INFO("[LAUNCH] InjectDll OK (HMODULE=0x%08lX)", exitCode);
+    return true;
 }
 
 // ---------- ENet Pre-Game Networking ----------
@@ -674,6 +689,8 @@ void ExecuteGameLaunch(HWND hwnd) {
     SetEnvironmentVariableA("SW_MP_PORT", portStr);
     SetEnvironmentVariableA("SW_MP_AUTO", nullptr);
 
+    const bool underWine = IsRunningUnderWine();
+    const DWORD createFlags = underWine ? 0u : CREATE_SUSPENDED;
     const std::string workDir = GetParentDir(gameExe);
     std::string cmdLine = "\"" + gameExe + "\"";
     STARTUPINFOA si{};
@@ -684,7 +701,7 @@ void ExecuteGameLaunch(HWND hwnd) {
             gameExe.c_str(),
             cmdLine.data(),
             nullptr, nullptr, FALSE,
-            CREATE_SUSPENDED,
+            createFlags,
             nullptr,
             workDir.c_str(),
             &si, &pi)) {
@@ -694,6 +711,22 @@ void ExecuteGameLaunch(HWND hwnd) {
         g_launchPhase = LaunchPhase::Lobby;
         ++g_netRev;
         return;
+    }
+
+    if (underWine) {
+        // Under Wine/Proton, let the process finish Wine loader initialization before CreateRemoteThread(LoadLibraryA)
+        WaitForInputIdle(pi.hProcess, 4000);
+        Sleep(300);
+        if (WaitForSingleObject(pi.hProcess, 0) != WAIT_TIMEOUT) {
+            MP_LOG_ERROR("[LAUNCH] StarWolves.exe exited prematurely under Wine before injection");
+            CloseHandle(pi.hThread);
+            CloseHandle(pi.hProcess);
+            DeleteFileA(handoffPath);
+            std::lock_guard<std::mutex> lock(g_netMutex);
+            g_launchPhase = LaunchPhase::Lobby;
+            ++g_netRev;
+            return;
+        }
     }
 
     if (!InjectDll(pi.hProcess, dllPath)) {
@@ -708,19 +741,19 @@ void ExecuteGameLaunch(HWND hwnd) {
         return;
     }
 
-    ResumeThread(pi.hThread);
+    if (!underWine) {
+        ResumeThread(pi.hThread);
+    }
     CloseHandle(pi.hThread);
 
     g_gameProc = pi.hProcess;
     g_activeHandoffPath = handoffPath;
     g_activeResultPath  = resultPath;
-    MP_LOG_INFO("[LAUNCH] StarWolves.exe PID=%lu running headless.", pi.dwProcessId);
+    MP_LOG_INFO("[LAUNCH] StarWolves.exe PID=%lu launched (MP DLL injected).", pi.dwProcessId);
 
     PushStateIfChanged();
     UpdateBrowserControlLabels();
-    if (g_browserMode) {
-        ShowWindow(hwnd, SW_MINIMIZE);
-    } else {
+    if (!g_browserMode) {
         AddTrayIcon(hwnd);
         ShowWindow(hwnd, SW_HIDE);
     }
