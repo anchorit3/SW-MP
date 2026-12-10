@@ -1,5 +1,7 @@
 #include "ClientWindow.h"
 #include "GameAssets.h"
+#include "GameLocator.h"
+#include "LocalWebServer.h"
 #include "Localization.h"
 #include "../core/Logger.h"
 #include "../game/HangarCatalog.h"
@@ -16,9 +18,11 @@
 
 #include <algorithm>
 #include <atomic>
+#include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <exception>
 #include <memory>
 #include <mutex>
@@ -35,7 +39,16 @@ constexpr int kClientH = 740;
 
 constexpr UINT_PTR kUiTimerId   = 1;
 constexpr UINT     kTrayMsgId   = WM_APP + 10;
+constexpr UINT     kMsgHttpCmd  = WM_APP + 20;
 constexpr UINT     kTrayIconUid = 1;
+
+constexpr int kCtrlOpenBrowser = 1001;
+constexpr int kCtrlCopyUrl     = 1002;
+constexpr int kCtrlBrowseGame  = 1003;
+constexpr int kCtrlQuitApp     = 1004;
+constexpr int kCtrlUrlEdit     = 1005;
+constexpr int kCtrlStatusLbl   = 1006;
+constexpr int kCtrlGameLbl     = 1007;
 
 enum class LaunchPhase {
     Lobby,
@@ -43,19 +56,47 @@ enum class LaunchPhase {
     InGameHidden,
 };
 
+using CreateWV2EnvFn = HRESULT(STDAPICALLTYPE*)(
+    PCWSTR browserExecutableFolder,
+    PCWSTR userDataFolder,
+    ICoreWebView2EnvironmentOptions* environmentOptions,
+    ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler* environmentCreatedHandler);
+
 ClientLaunchOptions g_opts;
 HWND   g_hwnd = nullptr;
 HBRUSH g_brMain = nullptr;
+HFONT  g_browserFont = nullptr;
+HWND   g_hwndStatusLbl = nullptr;
+HWND   g_hwndUrlEdit   = nullptr;
+HWND   g_hwndGameLbl   = nullptr;
 bool   g_trayAdded = false;
 bool   g_webReady = false;
+bool   g_browserMode = false;
+bool   g_modDataInstalled = false;
 uint64_t g_lastPushedNetRev = 0;
 uint64_t g_lastPushedLogRev = 0;
+std::atomic<uint64_t> g_catalogRev{1};
+std::atomic<bool>     g_shuttingDown{false};
 
+HMODULE                   g_wv2LoaderMod = nullptr;
+CreateWV2EnvFn            g_createWv2Env = nullptr;
 ICoreWebView2Environment* g_wvEnv = nullptr;
 ICoreWebView2Controller*  g_wvCtrl = nullptr;
 ICoreWebView2*            g_wv = nullptr;
 EventRegistrationToken    g_webMsgToken{};
 EventRegistrationToken    g_webResToken{};
+
+std::mutex     g_assetsMutex;
+LocalWebServer g_webServer;
+
+struct PendingHttpCmd {
+    std::string json;
+    std::string response;
+    bool        done = false;
+};
+std::mutex g_httpCmdMutex;
+std::condition_variable g_httpCmdCv;
+std::deque<std::shared_ptr<PendingHttpCmd>> g_httpCmdQueue;
 
 std::mutex g_netMutex;
 std::unique_ptr<EnetTransport> g_transport;
@@ -563,13 +604,15 @@ std::wstring FormatCreditsW(uint32_t val) {
 
 void PushStateIfChanged();
 
+void UpdateBrowserControlLabels();
+
 void ExecuteGameLaunch(HWND hwnd) {
     bool isHost = false;
     ArenaPreset preset = ArenaPreset::CoopCustomHangar;
     uint32_t seq = 1;
     uint32_t budget = kDefaultBudgetCredits;
     PlayerFleetConfig p1{}, p2{};
-    std::string playerName, targetIp;
+    std::string playerName, targetIp, gameExe, dllPath;
     uint16_t port = 27015;
 
     {
@@ -585,6 +628,8 @@ void ExecuteGameLaunch(HWND hwnd) {
         playerName = g_playerName;
         targetIp   = g_targetIp;
         port       = g_port;
+        gameExe    = g_opts.gameExe;
+        dllPath    = g_opts.dllPath;
         g_launchPhase = LaunchPhase::InGameHidden;
         ++g_netRev;
     }
@@ -629,14 +674,14 @@ void ExecuteGameLaunch(HWND hwnd) {
     SetEnvironmentVariableA("SW_MP_PORT", portStr);
     SetEnvironmentVariableA("SW_MP_AUTO", nullptr);
 
-    const std::string workDir = GetParentDir(g_opts.gameExe);
-    std::string cmdLine = "\"" + g_opts.gameExe + "\"";
+    const std::string workDir = GetParentDir(gameExe);
+    std::string cmdLine = "\"" + gameExe + "\"";
     STARTUPINFOA si{};
     si.cb = sizeof(si);
     PROCESS_INFORMATION pi{};
 
     if (!CreateProcessA(
-            g_opts.gameExe.c_str(),
+            gameExe.c_str(),
             cmdLine.data(),
             nullptr, nullptr, FALSE,
             CREATE_SUSPENDED,
@@ -651,8 +696,8 @@ void ExecuteGameLaunch(HWND hwnd) {
         return;
     }
 
-    if (!InjectDll(pi.hProcess, g_opts.dllPath)) {
-        MP_LOG_ERROR("[LAUNCH] Failed to inject %s", g_opts.dllPath.c_str());
+    if (!InjectDll(pi.hProcess, dllPath)) {
+        MP_LOG_ERROR("[LAUNCH] Failed to inject %s", dllPath.c_str());
         TerminateProcess(pi.hProcess, 1);
         CloseHandle(pi.hThread);
         CloseHandle(pi.hProcess);
@@ -672,8 +717,13 @@ void ExecuteGameLaunch(HWND hwnd) {
     MP_LOG_INFO("[LAUNCH] StarWolves.exe PID=%lu running headless.", pi.dwProcessId);
 
     PushStateIfChanged();
-    AddTrayIcon(hwnd);
-    ShowWindow(hwnd, SW_HIDE);
+    UpdateBrowserControlLabels();
+    if (g_browserMode) {
+        ShowWindow(hwnd, SW_MINIMIZE);
+    } else {
+        AddTrayIcon(hwnd);
+        ShowWindow(hwnd, SW_HIDE);
+    }
 }
 
 void HandlePostGameRestore(HWND hwnd) {
@@ -726,6 +776,7 @@ void HandlePostGameRestore(HWND hwnd) {
         ++g_netRev;
     }
 
+    UpdateBrowserControlLabels();
     ShowWindow(hwnd, SW_SHOW);
     ShowWindow(hwnd, SW_RESTORE);
     SetForegroundWindow(hwnd);
@@ -765,6 +816,7 @@ std::string BuildFleetJson(const PlayerFleetConfig& cfg) {
 }
 
 std::string BuildCatalogJson() {
+    std::lock_guard<std::mutex> assetLock(g_assetsMutex);
     const LanguageInfo& curLang = Localization::GetCurrentLanguage();
     const bool useGameLoc = curLang.useGameLoc;
 
@@ -971,32 +1023,38 @@ std::string BuildCatalogJson() {
 std::string BuildStateJson() {
     bool isActive = false, isHost = false, isConnected = false;
     bool localReady = false, remoteReady = false, hasRemote = false;
-    std::string playerName, targetIp, remoteName;
+    bool modInstalled = false;
+    std::string playerName, targetIp, remoteName, gameExe, dllPath;
     uint16_t port = 27015;
     ArenaPreset customMode = ArenaPreset::CoopCustomHangar;
     uint32_t budget = kDefaultBudgetCredits;
+    uint64_t netRev = 1;
     PlayerFleetConfig localFleet{}, remoteFleet{};
     LaunchPhase phase = LaunchPhase::Lobby;
     std::wstring summaryW;
 
     {
         std::lock_guard<std::mutex> lock(g_netMutex);
-        isActive    = g_transport && g_transport->IsActive();
-        isHost      = g_transport && g_transport->IsHost();
-        isConnected = g_transport && g_transport->IsConnected();
-        localReady  = g_localReady;
-        remoteReady = g_remoteReady;
-        hasRemote   = g_hasRemoteFleet;
-        playerName  = g_playerName;
-        targetIp    = g_targetIp;
-        remoteName  = g_remoteName;
-        port        = g_port;
-        customMode  = g_customMode;
-        budget      = g_budgetCredits;
-        localFleet  = g_localFleet;
-        remoteFleet = g_remoteFleet;
-        phase       = g_launchPhase;
-        summaryW    = g_lastMatchSummaryW;
+        isActive     = g_transport && g_transport->IsActive();
+        isHost       = g_transport && g_transport->IsHost();
+        isConnected  = g_transport && g_transport->IsConnected();
+        localReady   = g_localReady;
+        remoteReady  = g_remoteReady;
+        hasRemote    = g_hasRemoteFleet;
+        playerName   = g_playerName;
+        targetIp     = g_targetIp;
+        remoteName   = g_remoteName;
+        gameExe      = g_opts.gameExe;
+        dllPath      = g_opts.dllPath;
+        modInstalled = g_modDataInstalled;
+        port         = g_port;
+        customMode   = g_customMode;
+        budget       = g_budgetCredits;
+        netRev       = g_netRev;
+        localFleet   = g_localFleet;
+        remoteFleet  = g_remoteFleet;
+        phase        = g_launchPhase;
+        summaryW     = g_lastMatchSummaryW;
     }
 
     const int netState = isConnected
@@ -1005,18 +1063,24 @@ std::string BuildStateJson() {
 
     uint64_t logRev = 0;
     const std::vector<std::string> logs = Logger::GetRecentLines(&logRev);
-    const bool exeReady = FileExists(g_opts.gameExe) && FileExists(g_opts.dllPath);
+    const bool exeReady = FileExists(gameExe) && FileExists(dllPath);
+    const uint64_t catRev = g_catalogRev.load();
+    const uint64_t combinedRev = netRev * 1000003ULL + logRev * 1009ULL + catRev;
 
     std::string out;
-    out.reserve(6144);
-    char hdr[384] = {};
+    out.reserve(6656);
+    char hdr[512] = {};
     const bool defaultMuteMusic = (g_opts.autoRole == "join");
     std::snprintf(hdr, sizeof(hdr),
-                  "{\"type\":\"state\",\"netState\":%d,\"isActive\":%s,\"isHost\":%s,\"isConnected\":%s,"
+                  "{\"type\":\"state\",\"rev\":%llu,\"catalogRev\":%llu,"
+                  "\"netState\":%d,\"isActive\":%s,\"isHost\":%s,\"isConnected\":%s,"
                   "\"port\":%u,\"customMode\":%d,\"budgetCredits\":%u,"
                   "\"localReady\":%s,\"remoteReady\":%s,\"hasRemoteFleet\":%s,"
                   "\"localSpent\":%u,\"remoteSpent\":%u,\"localUnits\":%u,\"remoteUnits\":%u,"
-                  "\"launchPhase\":%d,\"gameExeReady\":%s,\"defaultMuteMusic\":%s,",
+                  "\"launchPhase\":%d,\"gameExeReady\":%s,\"browserMode\":%s,\"modDataInstalled\":%s,"
+                  "\"defaultMuteMusic\":%s,",
+                  static_cast<unsigned long long>(combinedRev),
+                  static_cast<unsigned long long>(catRev),
                   netState,
                   isActive ? "true" : "false",
                   isHost ? "true" : "false",
@@ -1033,6 +1097,8 @@ std::string BuildStateJson() {
                   hasRemote ? static_cast<unsigned>(1u + CountActivePilots(remoteFleet)) : 0u,
                   static_cast<int>(phase),
                   exeReady ? "true" : "false",
+                  g_browserMode ? "true" : "false",
+                  modInstalled ? "true" : "false",
                   defaultMuteMusic ? "true" : "false");
     out += hdr;
 
@@ -1047,6 +1113,7 @@ std::string BuildStateJson() {
     out += ",\"playerName\":"; AppendJsonEscaped(out, playerName.c_str());
     out += ",\"targetIp\":";   AppendJsonEscaped(out, targetIp.c_str());
     out += ",\"remoteName\":"; AppendJsonEscaped(out, remoteName.c_str());
+    out += ",\"gameExe\":";    AppendJsonEscaped(out, gameExe.c_str());
     out += ",\"lastMatchSummary\":"; AppendJsonEscapedW(out, summaryW);
     out += ",\"localFleet\":";  out += BuildFleetJson(localFleet);
     out += ",\"remoteFleet\":"; out += BuildFleetJson(remoteFleet);
@@ -1092,6 +1159,100 @@ void PushStateIfChanged() {
         g_lastPushedNetRev = curNetRev;
         g_lastPushedLogRev = curLogRev;
     }
+}
+
+bool ResolveAssetByRelPath(const std::string& rawRel, std::vector<uint8_t>& outBytes, std::string& outMime) {
+    outBytes.clear();
+    outMime.clear();
+    std::string rel = rawRel;
+    const size_t q = rel.find('?');
+    if (q != std::string::npos) rel = rel.substr(0, q);
+    const std::string relLower = ToLowerAscii(rel);
+
+    auto stripExt = [](const std::string& s) -> std::string {
+        if (s.size() > 4) {
+            const std::string ext = ToLowerAscii(s.substr(s.size() - 4));
+            if (ext == ".png" || ext == ".ogg" || ext == ".wav") {
+                return s.substr(0, s.size() - 4);
+            }
+        }
+        return s;
+    };
+
+    std::lock_guard<std::mutex> assetLock(g_assetsMutex);
+    const std::vector<uint8_t>* png = nullptr;
+    const AudioAsset* audio = nullptr;
+
+    if (relLower == "logo.png") {
+        png = GameAssets::GetLogoPng();
+    } else if (relLower.compare(0, 3, "bg/") == 0) {
+        const int idx = std::atoi(stripExt(rel.substr(3)).c_str());
+        png = GameAssets::GetBackgroundPng(idx);
+    } else if (relLower.compare(0, 5, "hull/") == 0) {
+        const std::string name = stripExt(rel.substr(5));
+        png = GameAssets::GetHullPng(name.c_str());
+    } else if (relLower.compare(0, 6, "pilot/") == 0) {
+        const std::string name = stripExt(rel.substr(6));
+        png = GameAssets::GetPilotPng(name.c_str());
+    } else if (relLower.compare(0, 7, "module/") == 0) {
+        const std::string name = stripExt(rel.substr(7));
+        png = GameAssets::GetModulePng(name.c_str());
+    } else if (relLower.compare(0, 3, "ui/") == 0) {
+        const std::string name = stripExt(rel.substr(3));
+        png = GameAssets::GetUiSpritePng(name.c_str());
+    } else if (relLower.compare(0, 6, "frame/") == 0) {
+        const std::string name = stripExt(rel.substr(6));
+        png = GameAssets::GetFramePng(name.c_str());
+    } else if (relLower.compare(0, 10, "blueprint/") == 0) {
+        const std::string name = stripExt(rel.substr(10));
+        png = GameAssets::GetBlueprintPng(name.c_str());
+    } else if (relLower.compare(0, 6, "audio/") == 0) {
+        const std::string name = stripExt(rel.substr(6));
+        audio = GameAssets::GetAudioAsset(name.c_str());
+    }
+
+    if (audio && !audio->bytes.empty()) {
+        outBytes = audio->bytes;
+        outMime = audio->mimeType;
+        return true;
+    }
+    if (png && !png->empty()) {
+        outBytes = *png;
+        outMime = "image/png";
+        return true;
+    }
+    return false;
+}
+
+bool ApplyNewGameExePath(HWND hwnd, const std::string& rawPath, bool saveIni) {
+    const std::string norm = NormalizeAbsolutePath(rawPath);
+    if (!FileExistsPath(norm)) {
+        MP_LOG_ERROR("[ASSETS] Selected StarWolves.exe not found: %s", rawPath.c_str());
+        return false;
+    }
+
+    const ModInstallResult mr = InstallModDataToGameDir(GetExeDir(), norm);
+    {
+        std::lock_guard<std::mutex> assetLock(g_assetsMutex);
+        GameAssets::Shutdown();
+        GameAssets::Init(norm);
+        GameAssets::LoadGameLocale(Localization::GetCurrentLanguage().gameLocFolder);
+    }
+    {
+        std::lock_guard<std::mutex> lock(g_netMutex);
+        g_opts.gameExe = norm;
+        g_modDataInstalled = mr.sourceFound && (mr.failed == 0);
+        ++g_netRev;
+    }
+    if (saveIni) {
+        SaveGameExeToIni(GetExeDir(), norm);
+    }
+    g_catalogRev.fetch_add(1);
+    MP_LOG_INFO("[ASSETS] StarWolves.exe set -> %s (Assets=%s)",
+                norm.c_str(), GameAssets::IsDataLoaded() ? "OK" : "NONE");
+    UpdateBrowserControlLabels();
+    PushCatalogAndStateToWeb();
+    return true;
 }
 
 void CommitLocalFleetEdit(PlayerFleetConfig edited, bool markModified = true) {
@@ -1149,12 +1310,21 @@ void HandleWebMessage(HWND hwnd, const std::string& json) {
     }
     if (cmd == "setLang") {
         const std::string code = getStr("code");
-        if (!code.empty() && Localization::LoadLanguage(code)) {
-            GameAssets::LoadGameLocale(Localization::GetCurrentLanguage().gameLocFolder);
+        bool loaded = false;
+        {
+            std::lock_guard<std::mutex> assetLock(g_assetsMutex);
+            if (!code.empty() && Localization::LoadLanguage(code)) {
+                GameAssets::LoadGameLocale(Localization::GetCurrentLanguage().gameLocFolder);
+                loaded = true;
+            }
+        }
+        if (loaded) {
+            g_catalogRev.fetch_add(1);
             std::string curName;
             {
                 std::lock_guard<std::mutex> lock(g_netMutex);
                 curName = g_playerName;
+                ++g_netRev;
             }
             const std::wstring title = Localization::TrFmt("app.title", { Utf8ToWide(curName) });
             SetWindowTextW(hwnd, title.c_str());
@@ -1162,7 +1332,27 @@ void HandleWebMessage(HWND hwnd, const std::string& json) {
                 RemoveTrayIcon(hwnd);
                 AddTrayIcon(hwnd);
             }
+            UpdateBrowserControlLabels();
             PushCatalogAndStateToWeb();
+        }
+        return;
+    }
+    if (cmd == "browseGame") {
+        std::string curExe;
+        {
+            std::lock_guard<std::mutex> lock(g_netMutex);
+            curExe = g_opts.gameExe;
+        }
+        const std::string chosen = BrowseForStarWolvesExe(hwnd, curExe);
+        if (!chosen.empty()) {
+            ApplyNewGameExePath(hwnd, chosen, true);
+        }
+        return;
+    }
+    if (cmd == "setGamePath") {
+        const std::string p = getStr("path");
+        if (!p.empty()) {
+            ApplyNewGameExePath(hwnd, p, true);
         }
         return;
     }
@@ -1718,70 +1908,27 @@ public:
         }
         req->Release();
 
-        const std::vector<uint8_t>* png = nullptr;
-        const AudioAsset* audio = nullptr;
-        const std::string prefix = "https://swmp.assets/";
-        if (uri.compare(0, prefix.size(), prefix) == 0) {
-            std::string rel = uri.substr(prefix.size());
-            const size_t q = rel.find('?');
-            if (q != std::string::npos) rel = rel.substr(0, q);
-            const std::string relLower = ToLowerAscii(rel);
-
-            auto stripPngExt = [](const std::string& s) -> std::string {
-                if (s.size() > 4) {
-                    const std::string ext = ToLowerAscii(s.substr(s.size() - 4));
-                    if (ext == ".png" || ext == ".ogg" || ext == ".wav") {
-                        return s.substr(0, s.size() - 4);
-                    }
-                }
-                return s;
-            };
-
-            if (relLower == "logo.png") {
-                png = GameAssets::GetLogoPng();
-            } else if (relLower.compare(0, 3, "bg/") == 0) {
-                const int idx = std::atoi(stripPngExt(rel.substr(3)).c_str());
-                png = GameAssets::GetBackgroundPng(idx);
-            } else if (relLower.compare(0, 5, "hull/") == 0) {
-                const std::string name = stripPngExt(rel.substr(5));
-                png = GameAssets::GetHullPng(name.c_str());
-            } else if (relLower.compare(0, 6, "pilot/") == 0) {
-                const std::string name = stripPngExt(rel.substr(6));
-                png = GameAssets::GetPilotPng(name.c_str());
-            } else if (relLower.compare(0, 7, "module/") == 0) {
-                const std::string name = stripPngExt(rel.substr(7));
-                png = GameAssets::GetModulePng(name.c_str());
-            } else if (relLower.compare(0, 3, "ui/") == 0) {
-                const std::string name = stripPngExt(rel.substr(3));
-                png = GameAssets::GetUiSpritePng(name.c_str());
-            } else if (relLower.compare(0, 6, "frame/") == 0) {
-                const std::string name = stripPngExt(rel.substr(6));
-                png = GameAssets::GetFramePng(name.c_str());
-            } else if (relLower.compare(0, 10, "blueprint/") == 0) {
-                const std::string name = stripPngExt(rel.substr(10));
-                png = GameAssets::GetBlueprintPng(name.c_str());
-            } else if (relLower.compare(0, 6, "audio/") == 0) {
-                const std::string name = stripPngExt(rel.substr(6));
-                audio = GameAssets::GetAudioAsset(name.c_str());
+        std::vector<uint8_t> bytes;
+        std::string mime;
+        static constexpr const char* kPrefixes[] = {
+            "https://swmp.app/assets/",
+            "https://swmp.assets/",
+        };
+        for (const char* pfx : kPrefixes) {
+            const size_t pfxLen = std::strlen(pfx);
+            if (uri.compare(0, pfxLen, pfx) == 0) {
+                ResolveAssetByRelPath(uri.substr(pfxLen), bytes, mime);
+                break;
             }
         }
 
         ICoreWebView2WebResourceResponse* resp = nullptr;
-        if (audio && !audio->bytes.empty()) {
-            IStream* stream = SHCreateMemStream(audio->bytes.data(), static_cast<UINT>(audio->bytes.size()));
+        if (!bytes.empty() && !mime.empty()) {
+            IStream* stream = SHCreateMemStream(bytes.data(), static_cast<UINT>(bytes.size()));
             if (stream) {
-                const std::wstring hdrs = L"Content-Type: " + Utf8ToWide(audio->mimeType) +
+                const std::wstring hdrs = L"Content-Type: " + Utf8ToWide(mime) +
                                           L"\r\nCache-Control: max-age=3600\r\nAccess-Control-Allow-Origin: *";
                 g_wvEnv->CreateWebResourceResponse(stream, 200, L"OK", hdrs.c_str(), &resp);
-                stream->Release();
-            }
-        } else if (png && !png->empty()) {
-            IStream* stream = SHCreateMemStream(png->data(), static_cast<UINT>(png->size()));
-            if (stream) {
-                g_wvEnv->CreateWebResourceResponse(
-                    stream, 200, L"OK",
-                    L"Content-Type: image/png\r\nCache-Control: max-age=3600\r\nAccess-Control-Allow-Origin: *",
-                    &resp);
                 stream->Release();
             }
         }
@@ -1799,9 +1946,211 @@ private:
     LONG m_ref;
 };
 
+void CleanupWebView2();
+void StartBrowserMode(HWND hwnd);
+
+void UpdateBrowserControlLabels() {
+    if (!g_browserMode || !g_hwnd) return;
+    if (g_hwndStatusLbl) {
+        std::wstring st;
+        if (g_gameProc) {
+            st = Localization::Tr("browser.status_ingame", L"Star Wolves is running. Keep this window open until the match ends.");
+        } else {
+            st = Localization::Tr("browser.status_ready", L"Launcher UI is active in your web browser (Wine / Compatibility mode).");
+        }
+        SetWindowTextW(g_hwndStatusLbl, st.c_str());
+    }
+    if (g_hwndGameLbl) {
+        std::string exeCopy;
+        {
+            std::lock_guard<std::mutex> lock(g_netMutex);
+            exeCopy = g_opts.gameExe;
+        }
+        std::wstring txt;
+        if (FileExistsPath(exeCopy)) {
+            txt = L"StarWolves.exe: " + Utf8ToWide(exeCopy);
+        } else {
+            txt = Localization::Tr("browser.game_missing", L"StarWolves.exe: NOT FOUND - click 'Browse StarWolves.exe...'");
+        }
+        SetWindowTextW(g_hwndGameLbl, txt.c_str());
+    }
+}
+
+void CopyTextToClipboard(HWND hwnd, const std::string& text) {
+    if (text.empty()) return;
+    if (!OpenClipboard(hwnd)) return;
+    EmptyClipboard();
+    HGLOBAL hg = GlobalAlloc(GMEM_MOVEABLE, text.size() + 1);
+    if (hg) {
+        void* p = GlobalLock(hg);
+        if (p) {
+            std::memcpy(p, text.c_str(), text.size() + 1);
+            GlobalUnlock(hg);
+            SetClipboardData(CF_TEXT, hg);
+        } else {
+            GlobalFree(hg);
+        }
+    }
+    CloseClipboard();
+}
+
+bool TryLoadWebView2Loader() {
+    if (g_createWv2Env) return true;
+    const std::string localDll = GetExeDir() + "WebView2Loader.dll";
+    const std::wstring localDllW = Utf8ToWide(localDll);
+    HMODULE mod = LoadLibraryW(localDllW.c_str());
+    if (!mod) {
+        mod = LoadLibraryW(L"WebView2Loader.dll");
+    }
+    if (!mod) {
+        MP_LOG_INFO("[UI] WebView2Loader.dll not available; using browser UI fallback.");
+        return false;
+    }
+    auto fn = reinterpret_cast<CreateWV2EnvFn>(GetProcAddress(mod, "CreateCoreWebView2EnvironmentWithOptions"));
+    if (!fn) {
+        FreeLibrary(mod);
+        MP_LOG_INFO("[UI] CreateCoreWebView2EnvironmentWithOptions missing; using browser UI fallback.");
+        return false;
+    }
+    g_wv2LoaderMod = mod;
+    g_createWv2Env = fn;
+    return true;
+}
+
+void StartBrowserMode(HWND hwnd) {
+    if (g_browserMode) return;
+    g_browserMode = true;
+    CleanupWebView2();
+
+    // Ensure window uses standard framed dialog-like chrome (in case WebView2 failed async after WS_POPUP creation)
+    const LONG_PTR curStyle = GetWindowLongPtrW(hwnd, GWL_STYLE);
+    constexpr LONG_PTR kBrowserStyle = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_VISIBLE;
+    if ((curStyle & WS_POPUP) != 0 || (curStyle & WS_CAPTION) == 0) {
+        SetWindowLongPtrW(hwnd, GWL_STYLE, kBrowserStyle);
+        RECT work{};
+        SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
+        const int bw = 580;
+        const int bh = 250;
+        const int bx = work.left + std::max(0, static_cast<int>(work.right - work.left - bw) / 2);
+        const int by = work.top + std::max(0, static_cast<int>(work.bottom - work.top - bh) / 2);
+        SetWindowPos(hwnd, nullptr, bx, by, bw, bh, SWP_FRAMECHANGED | SWP_NOZORDER | SWP_SHOWWINDOW);
+    }
+
+    LocalWebHandlers handlers{};
+    handlers.onAsset = [](const std::string& rel) -> HttpResponse {
+        std::vector<uint8_t> bytes;
+        std::string mime;
+        if (!ResolveAssetByRelPath(rel, bytes, mime) || bytes.empty()) {
+            return { 404, "Not Found", "text/plain", {}, "" };
+        }
+        HttpResponse r;
+        r.status = 200;
+        r.statusText = "OK";
+        r.contentType = std::move(mime);
+        r.extraHeaders = "Cache-Control: max-age=3600\r\n";
+        r.body = std::move(bytes);
+        return r;
+    };
+    handlers.onCatalog = []() -> std::string {
+        return BuildCatalogJson();
+    };
+    handlers.onState = [](uint64_t clientRev, uint64_t clientCatRev, bool& outChanged) -> std::string {
+        uint64_t netRev = 0;
+        {
+            std::lock_guard<std::mutex> lock(g_netMutex);
+            netRev = g_netRev;
+        }
+        uint64_t logRev = 0;
+        Logger::GetRecentLines(&logRev);
+        const uint64_t catRev = g_catalogRev.load();
+        const uint64_t combinedRev = netRev * 1000003ULL + logRev * 1009ULL + catRev;
+        if (clientRev != 0 && combinedRev == clientRev && catRev == clientCatRev) {
+            outChanged = false;
+            return {};
+        }
+        outChanged = true;
+        return BuildStateJson();
+    };
+    handlers.onCommand = [hwnd](const std::string& jsonBody) -> std::string {
+        if (g_shuttingDown.load()) return "{\"ok\":false}";
+        auto req = std::make_shared<PendingHttpCmd>();
+        req->json = jsonBody;
+        {
+            std::lock_guard<std::mutex> lock(g_httpCmdMutex);
+            g_httpCmdQueue.push_back(req);
+        }
+        PostMessageW(hwnd, kMsgHttpCmd, 0, 0);
+        std::unique_lock<std::mutex> ulock(g_httpCmdMutex);
+        g_httpCmdCv.wait_for(ulock, std::chrono::seconds(10), [&]() {
+            return req->done || g_shuttingDown.load();
+        });
+        return req->done ? req->response : BuildStateJson();
+    };
+
+    const std::string uiDir = GetExeDir() + "ui";
+    if (!g_webServer.Start(uiDir, std::move(handlers))) {
+        MP_LOG_ERROR("[WEB] Failed to start local browser UI server!");
+    }
+
+    if (!g_browserFont) {
+        g_browserFont = CreateFontW(-14, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+                                    DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                                    CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
+    }
+    HINSTANCE hInst = GetModuleHandleW(nullptr);
+    const std::wstring urlW = Utf8ToWide(g_webServer.GetUrl());
+
+    g_hwndStatusLbl = CreateWindowExW(
+        0, L"STATIC", L"", WS_CHILD | WS_VISIBLE | SS_LEFT,
+        20, 16, 525, 36, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kCtrlStatusLbl)), hInst, nullptr);
+
+    g_hwndUrlEdit = CreateWindowExW(
+        WS_EX_CLIENTEDGE, L"EDIT", urlW.c_str(), WS_CHILD | WS_VISIBLE | ES_READONLY | ES_AUTOHSCROLL,
+        20, 58, 525, 26, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kCtrlUrlEdit)), hInst, nullptr);
+
+    HWND bOpen = CreateWindowExW(
+        0, L"BUTTON", Localization::Tr("browser.btn_open", L"Open in Browser").c_str(),
+        WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON,
+        20, 94, 160, 30, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kCtrlOpenBrowser)), hInst, nullptr);
+
+    HWND bCopy = CreateWindowExW(
+        0, L"BUTTON", Localization::Tr("browser.btn_copy", L"Copy URL").c_str(),
+        WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
+        190, 94, 115, 30, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kCtrlCopyUrl)), hInst, nullptr);
+
+    HWND bBrowse = CreateWindowExW(
+        0, L"BUTTON", Localization::Tr("browser.btn_browse", L"Browse StarWolves.exe...").c_str(),
+        WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
+        315, 94, 165, 30, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kCtrlBrowseGame)), hInst, nullptr);
+
+    HWND bQuit = CreateWindowExW(
+        0, L"BUTTON", Localization::Tr("browser.btn_quit", L"Quit").c_str(),
+        WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
+        488, 94, 57, 30, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kCtrlQuitApp)), hInst, nullptr);
+
+    g_hwndGameLbl = CreateWindowExW(
+        0, L"STATIC", L"", WS_CHILD | WS_VISIBLE | SS_PATHELLIPSIS | SS_LEFT,
+        20, 140, 525, 42, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kCtrlGameLbl)), hInst, nullptr);
+
+    if (g_browserFont) {
+        for (HWND c : { g_hwndStatusLbl, g_hwndUrlEdit, bOpen, bCopy, bBrowse, bQuit, g_hwndGameLbl }) {
+            if (c) SendMessageW(c, WM_SETFONT, reinterpret_cast<WPARAM>(g_browserFont), TRUE);
+        }
+    }
+
+    UpdateBrowserControlLabels();
+
+    if (!g_opts.noOpenBrowser && g_webServer.IsRunning()) {
+        const std::string url = g_webServer.GetUrl();
+        ShellExecuteA(hwnd, "open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    }
+}
+
 HRESULT STDMETHODCALLTYPE EnvCreatedHandler::Invoke(HRESULT result, ICoreWebView2Environment* env) {
     if (FAILED(result) || !env) {
-        MP_LOG_ERROR("[UI] WebView2 environment creation failed (0x%08X)", static_cast<unsigned>(result));
+        MP_LOG_ERROR("[UI] WebView2 environment creation failed (0x%08X) - switching to browser mode",
+                     static_cast<unsigned>(result));
+        StartBrowserMode(m_hwnd);
         return S_OK;
     }
     g_wvEnv = env;
@@ -1811,14 +2160,18 @@ HRESULT STDMETHODCALLTYPE EnvCreatedHandler::Invoke(HRESULT result, ICoreWebView
     const HRESULT hr = env->CreateCoreWebView2Controller(m_hwnd, ctrlHandler);
     ctrlHandler->Release();
     if (FAILED(hr)) {
-        MP_LOG_ERROR("[UI] CreateCoreWebView2Controller failed (0x%08X)", static_cast<unsigned>(hr));
+        MP_LOG_ERROR("[UI] CreateCoreWebView2Controller failed (0x%08X) - switching to browser mode",
+                     static_cast<unsigned>(hr));
+        StartBrowserMode(m_hwnd);
     }
     return S_OK;
 }
 
 HRESULT STDMETHODCALLTYPE CtrlCreatedHandler::Invoke(HRESULT result, ICoreWebView2Controller* controller) {
     if (FAILED(result) || !controller) {
-        MP_LOG_ERROR("[UI] WebView2 controller creation failed (0x%08X)", static_cast<unsigned>(result));
+        MP_LOG_ERROR("[UI] WebView2 controller creation failed (0x%08X) - switching to browser mode",
+                     static_cast<unsigned>(result));
+        StartBrowserMode(m_hwnd);
         return S_OK;
     }
 
@@ -1838,7 +2191,8 @@ HRESULT STDMETHODCALLTYPE CtrlCreatedHandler::Invoke(HRESULT result, ICoreWebVie
     g_wvCtrl->put_IsVisible(TRUE);
 
     if (FAILED(g_wvCtrl->get_CoreWebView2(&g_wv)) || !g_wv) {
-        MP_LOG_ERROR("[UI] get_CoreWebView2 failed");
+        MP_LOG_ERROR("[UI] get_CoreWebView2 failed - switching to browser mode");
+        StartBrowserMode(m_hwnd);
         return S_OK;
     }
 
@@ -1866,6 +2220,7 @@ HRESULT STDMETHODCALLTYPE CtrlCreatedHandler::Invoke(HRESULT result, ICoreWebVie
     g_wv->add_WebMessageReceived(msgHandler, &g_webMsgToken);
     msgHandler->Release();
 
+    g_wv->AddWebResourceRequestedFilter(L"https://swmp.app/assets/*", COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL);
     g_wv->AddWebResourceRequestedFilter(L"https://swmp.assets/*", COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL);
     auto* resHandler = new WebResourceHandler();
     g_wv->add_WebResourceRequested(resHandler, &g_webResToken);
@@ -1877,6 +2232,10 @@ HRESULT STDMETHODCALLTYPE CtrlCreatedHandler::Invoke(HRESULT result, ICoreWebVie
 }
 
 void InitWebView2(HWND hwnd) {
+    if (g_opts.forceBrowser || IsRunningUnderWine() || !TryLoadWebView2Loader()) {
+        StartBrowserMode(hwnd);
+        return;
+    }
     SetEnvironmentVariableW(L"WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", L"--autoplay-policy=no-user-gesture-required");
     char tmpDir[MAX_PATH] = {};
     GetTempPathA(MAX_PATH, tmpDir);
@@ -1884,10 +2243,12 @@ void InitWebView2(HWND hwnd) {
     const std::wstring udf = Utf8ToWide(std::string(tmpDir) + "StarWolvesMP_WV2_" + tag);
 
     auto* envHandler = new EnvCreatedHandler(hwnd);
-    const HRESULT hr = CreateCoreWebView2EnvironmentWithOptions(nullptr, udf.c_str(), nullptr, envHandler);
+    const HRESULT hr = g_createWv2Env(nullptr, udf.c_str(), nullptr, envHandler);
     envHandler->Release();
     if (FAILED(hr)) {
-        MP_LOG_ERROR("[UI] CreateCoreWebView2EnvironmentWithOptions failed (0x%08X)", static_cast<unsigned>(hr));
+        MP_LOG_ERROR("[UI] CreateCoreWebView2EnvironmentWithOptions failed (0x%08X) - switching to browser mode",
+                     static_cast<unsigned>(hr));
+        StartBrowserMode(hwnd);
     }
 }
 
@@ -1915,11 +2276,12 @@ void CleanupWebView2() {
 LRESULT CALLBACK ClientWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     switch (msg) {
     case WM_CREATE: {
+        g_hwnd = hwnd;
         BOOL dark = TRUE;
         DwmSetWindowAttribute(hwnd, 20, &dark, sizeof(dark));
         DWORD cornerPref = 2; // DWMWCP_ROUND on Windows 11
         DwmSetWindowAttribute(hwnd, 33, &cornerPref, sizeof(cornerPref));
-        g_brMain = CreateSolidBrush(RGB(7, 12, 22));
+        g_brMain = CreateSolidBrush(RGB(12, 20, 34));
         SetTimer(hwnd, kUiTimerId, 100, nullptr);
         InitWebView2(hwnd);
         return 0;
@@ -1932,6 +2294,14 @@ LRESULT CALLBACK ClientWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam
         return 1;
     }
 
+    case WM_CTLCOLORSTATIC: {
+        HDC hdc = reinterpret_cast<HDC>(wParam);
+        SetTextColor(hdc, RGB(212, 236, 245));
+        SetBkColor(hdc, RGB(12, 20, 34));
+        if (g_brMain) return reinterpret_cast<LRESULT>(g_brMain);
+        break;
+    }
+
     case WM_SIZE:
         if (g_wvCtrl) {
             RECT rc{};
@@ -1939,6 +2309,61 @@ LRESULT CALLBACK ClientWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam
             g_wvCtrl->put_Bounds(rc);
         }
         return 0;
+
+    case kMsgHttpCmd: {
+        std::deque<std::shared_ptr<PendingHttpCmd>> batch;
+        {
+            std::lock_guard<std::mutex> lock(g_httpCmdMutex);
+            batch.swap(g_httpCmdQueue);
+        }
+        for (auto& req : batch) {
+            if (!req) continue;
+            try {
+                HandleWebMessage(hwnd, req->json);
+            } catch (const std::exception& ex) {
+                MP_LOG_ERROR("[UI] HTTP HandleWebMessage exception: %s", ex.what());
+            } catch (...) {
+                MP_LOG_ERROR("[UI] HTTP HandleWebMessage unknown exception");
+            }
+            req->response = BuildStateJson();
+            {
+                std::lock_guard<std::mutex> lock(g_httpCmdMutex);
+                req->done = true;
+            }
+            g_httpCmdCv.notify_all();
+        }
+        return 0;
+    }
+
+    case WM_COMMAND: {
+        const int id = LOWORD(wParam);
+        if (id == kCtrlOpenBrowser && g_webServer.IsRunning()) {
+            const std::string url = g_webServer.GetUrl();
+            ShellExecuteA(hwnd, "open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+            return 0;
+        }
+        if (id == kCtrlCopyUrl && g_webServer.IsRunning()) {
+            CopyTextToClipboard(hwnd, g_webServer.GetUrl());
+            return 0;
+        }
+        if (id == kCtrlBrowseGame) {
+            std::string curExe;
+            {
+                std::lock_guard<std::mutex> lock(g_netMutex);
+                curExe = g_opts.gameExe;
+            }
+            const std::string chosen = BrowseForStarWolvesExe(hwnd, curExe);
+            if (!chosen.empty()) {
+                ApplyNewGameExePath(hwnd, chosen, true);
+            }
+            return 0;
+        }
+        if (id == kCtrlQuitApp) {
+            PostMessageW(hwnd, WM_CLOSE, 0, 0);
+            return 0;
+        }
+        break;
+    }
 
     case WM_TIMER:
         if (wParam == kUiTimerId) {
@@ -1972,20 +2397,28 @@ LRESULT CALLBACK ClientWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam
         return 0;
 
     case WM_CLOSE:
+        MP_LOG_INFO("[UI] WM_CLOSE received");
         if (g_gameProc) {
-            ShowWindow(hwnd, SW_HIDE);
+            ShowWindow(hwnd, g_browserMode ? SW_MINIMIZE : SW_HIDE);
             return 0;
         }
         DestroyWindow(hwnd);
         return 0;
 
     case WM_DESTROY:
+        MP_LOG_INFO("[UI] WM_DESTROY starting cleanup");
+        g_shuttingDown.store(true);
+        g_httpCmdCv.notify_all();
         KillTimer(hwnd, kUiTimerId);
         RemoveTrayIcon(hwnd);
+        g_webServer.Stop();
         CleanupWebView2();
+        if (g_wv2LoaderMod) { FreeLibrary(g_wv2LoaderMod); g_wv2LoaderMod = nullptr; g_createWv2Env = nullptr; }
+        if (g_browserFont) { DeleteObject(g_browserFont); g_browserFont = nullptr; }
         if (g_brMain) { DeleteObject(g_brMain); g_brMain = nullptr; }
         g_hwnd = nullptr;
         PostQuitMessage(0);
+        MP_LOG_INFO("[UI] WM_DESTROY complete");
         return 0;
     }
     return DefWindowProcW(hwnd, msg, wParam, lParam);
@@ -1998,7 +2431,15 @@ int RunClientWindowApp(const ClientLaunchOptions& opts) {
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
 
     g_opts = opts;
+    g_shuttingDown.store(false);
+    g_browserMode = false;
+    g_modDataInstalled = false;
     Logger::Init(GetModuleHandleA(nullptr), LogLevel::Info);
+
+    if (FileExistsPath(g_opts.gameExe)) {
+        const ModInstallResult mr = InstallModDataToGameDir(GetExeDir(), g_opts.gameExe);
+        g_modDataInstalled = mr.sourceFound && (mr.failed == 0);
+    }
 
     GameAssets::Init(opts.gameExe);
     const std::string prefLang = GameAssets::HasPolishLocOnDisk() ? "pl" : "en";
@@ -2027,9 +2468,12 @@ int RunClientWindowApp(const ClientLaunchOptions& opts) {
         }
     }
 
-    MP_LOG_INFO("=== StarWolvesMP Client Ready (Lang=%s, Assets=%s) ===",
+    const bool startInBrowser = g_opts.forceBrowser || IsRunningUnderWine() || !TryLoadWebView2Loader();
+    MP_LOG_INFO("=== StarWolvesMP Client Ready (Lang=%s, Assets=%s, UI=%s, Wine=%s) ===",
                 Localization::GetCurrentLanguage().code.c_str(),
-                GameAssets::IsDataLoaded() ? "OK" : "NONE");
+                GameAssets::IsDataLoaded() ? "OK" : "NONE",
+                startInBrowser ? "Browser" : "WebView2",
+                IsRunningUnderWine() ? "YES" : "NO");
 
     g_netThreadRun.store(true, std::memory_order_release);
     g_netThread = CreateThread(nullptr, 0, PreGameNetThreadProc, nullptr, 0, nullptr);
@@ -2047,12 +2491,14 @@ int RunClientWindowApp(const ClientLaunchOptions& opts) {
     SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
     const int availW = std::max(800, static_cast<int>(work.right - work.left) - 16);
     const int availH = std::max(600, static_cast<int>(work.bottom - work.top) - 16);
-    const int winW = std::min(kClientW, availW);
-    const int winH = std::min(kClientH, availH);
+    const int winW = startInBrowser ? 580 : std::min(kClientW, availW);
+    const int winH = startInBrowser ? 250 : std::min(kClientH, availH);
     const int winX = std::clamp(opts.winX, static_cast<int>(work.left), static_cast<int>(work.right) - winW);
     const int winY = std::clamp(opts.winY, static_cast<int>(work.top), static_cast<int>(work.bottom) - winH);
 
-    constexpr DWORD kStyle = WS_POPUP | WS_MINIMIZEBOX | WS_SYSMENU | WS_CLIPCHILDREN | WS_VISIBLE;
+    const DWORD kStyle = startInBrowser
+        ? (WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_VISIBLE)
+        : (WS_POPUP | WS_MINIMIZEBOX | WS_SYSMENU | WS_CLIPCHILDREN | WS_VISIBLE);
     const std::wstring title = Localization::TrFmt("app.title", { Utf8ToWide(opts.playerName) });
     g_hwnd = CreateWindowExW(
         WS_EX_APPWINDOW,

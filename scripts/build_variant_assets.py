@@ -1,20 +1,43 @@
+import argparse
 import colorsys
 from collections import deque
 import io
 import os
 import re
+import string
 import struct
 import xml.etree.ElementTree as ET
 import zipfile
 import numpy as np
 from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageOps
 
-GAME_DATA_DIR = r"g:\SteamLibrary\steamapps\common\Star Wolves\DATA"
-DATA_DAT_PATH = os.path.join(GAME_DATA_DIR, "Data.dat")
-ASSETS_VARIANTS_DIR = r"d:\StarWolvesMP\assets\variants"
-SCRATCH_PREVIEW_PATH = (
-    r"C:\Users\dawid\.gemini\antigravity\brain\20cddbfe-fd96-421d-993f-c6a8c2ef29cc\scratch\variant_preview.png"
-)
+REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+ASSETS_VARIANTS_DIR = os.path.join(REPO_ROOT, "assets", "variants")
+PREVIEW_DIR = os.path.join(REPO_ROOT, "build", "previews")
+SCRATCH_PREVIEW_PATH = os.path.join(PREVIEW_DIR, "variant_preview.png")
+MOTHERSHIP_PREVIEW_PATH = os.path.join(PREVIEW_DIR, "mothership_factions_preview.png")
+MOTHERSHIP_EMBLEMS_PREVIEW_PATH = os.path.join(PREVIEW_DIR, "mothership_emblems_preview.png")
+
+
+def detect_default_game_data_dir() -> str:
+    env_dir = os.environ.get("SW_GAME_DATA", "").strip()
+    if env_dir and os.path.isfile(os.path.join(env_dir, "Data.dat")):
+        return env_dir
+    for drv in string.ascii_uppercase:
+        for rel in (
+            os.path.join("SteamLibrary", "steamapps", "common", "Star Wolves", "DATA"),
+            os.path.join("Program Files (x86)", "Steam", "steamapps", "common", "Star Wolves", "DATA"),
+            os.path.join("Program Files", "Steam", "steamapps", "common", "Star Wolves", "DATA"),
+            os.path.join("GOG Games", "Star Wolves", "DATA"),
+        ):
+            cand = f"{drv}:\\{rel}"
+            if os.path.isfile(os.path.join(cand, "Data.dat")):
+                return cand
+    return ""
+
+
+GAME_DATA_DIR = detect_default_game_data_dir()
+DATA_DAT_PATH = os.path.join(GAME_DATA_DIR, "Data.dat") if GAME_DATA_DIR else ""
 
 HERO_MAP = [
     ("Hero",    "Data/TEXTURE/Interface/Pilot/128/Hero-1-.dds"),
@@ -32,12 +55,6 @@ MOTHERSHIP_TEX_ID1 = "Data/TEXTURE/mship_diffuse_id1.dds"
 MOTHERSHIP_TEX_ID2 = "Data/TEXTURE/mship_diffuse_id2.dds"
 MOTHERSHIP_ADDGEAR_IMD = "Data/OBJECT/mship_addgear02.IMD"
 MOTHERSHIP_ADDGEAR_TEX = "Data/TEXTURE/mship_addgear02.dds"
-MOTHERSHIP_PREVIEW_PATH = (
-    r"C:\Users\dawid\.gemini\antigravity\brain\20cddbfe-fd96-421d-993f-c6a8c2ef29cc\scratch\mothership_factions_preview.png"
-)
-MOTHERSHIP_EMBLEMS_PREVIEW_PATH = (
-    r"C:\Users\dawid\.gemini\antigravity\brain\20cddbfe-fd96-421d-993f-c6a8c2ef29cc\scratch\mothership_emblems_preview.png"
-)
 
 # Verified UV decal zones (x0, y0, x1, y1, flip_h, flip_v, rot_deg, opacity) from mothership.IMD geometry
 ID2_DECAL_ZONES = [
@@ -825,11 +842,25 @@ def generate_loose_pilots_xml(raw_xml: bytes) -> None:
 
 
 def main() -> None:
+    global GAME_DATA_DIR, DATA_DAT_PATH
+    parser = argparse.ArgumentParser(description="Generate StarWolvesMP variant assets and mod_data files.")
+    parser.add_argument("--game-data", default=GAME_DATA_DIR, help="Path to Star Wolves DATA directory containing Data.dat")
+    parser.add_argument("--out-data", default=os.path.join(REPO_ROOT, "mod_data"), help="Output DATA directory for generated mod files")
+    args = parser.parse_args()
+
+    if args.game_data:
+        GAME_DATA_DIR = args.game_data
+        DATA_DAT_PATH = os.path.join(GAME_DATA_DIR, "Data.dat")
+    if not DATA_DAT_PATH or not os.path.isfile(DATA_DAT_PATH):
+        raise FileNotFoundError("Could not locate Data.dat. Pass --game-data <Star Wolves/DATA> or set SW_GAME_DATA.")
+    out_data_dir = args.out_data
+    GAME_DATA_DIR = out_data_dir
+
     os.makedirs(ASSETS_VARIANTS_DIR, exist_ok=True)
-    pilot_tex_base = os.path.join(GAME_DATA_DIR, "TEXTURE", "Interface", "Pilot")
-    carcass_tex_base = os.path.join(GAME_DATA_DIR, "TEXTURE", "Interface", "Carcass")
-    tex_root = os.path.join(GAME_DATA_DIR, "TEXTURE")
-    obj_root = os.path.join(GAME_DATA_DIR, "OBJECT")
+    pilot_tex_base = os.path.join(out_data_dir, "TEXTURE", "Interface", "Pilot")
+    carcass_tex_base = os.path.join(out_data_dir, "TEXTURE", "Interface", "Carcass")
+    tex_root = os.path.join(out_data_dir, "TEXTURE")
+    obj_root = os.path.join(out_data_dir, "OBJECT")
     os.makedirs(tex_root, exist_ok=True)
     os.makedirs(obj_root, exist_ok=True)
 

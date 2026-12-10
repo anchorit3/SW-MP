@@ -15,6 +15,8 @@ struct ClientLaunchOptions {
     int         winX       = 40;
     int         winY       = 40;
     uint32_t    autoDelayMs = 1200;
+    bool        forceBrowser = false;
+    bool        noOpenBrowser = false;
 };
 
 int RunClientWindowApp(const ClientLaunchOptions& opts);

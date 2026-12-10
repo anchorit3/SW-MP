@@ -71,7 +71,7 @@ input, select, button {
 .sw-backdrop {
   position: absolute;
   inset: -14px;
-  background-image: url("https://swmp.assets/ui/bg-hangar.png");
+  background-image: url("/assets/ui/bg-hangar.png");
   background-size: cover;
   background-position: center;
   opacity: 0.34;
@@ -82,7 +82,7 @@ input, select, button {
   transition: opacity 0.35s ease;
 }
 .sw-backdrop.lobby-mode {
-  background-image: url("https://swmp.assets/ui/bg-corridor.png");
+  background-image: url("/assets/ui/bg-corridor.png");
 }
 @keyframes bgDrift {
   0%   { transform: scale(1.01) translate(0px, 0px); }
@@ -425,6 +425,19 @@ input, select, button {
 }
 
 .win-controls { display: flex; gap: 4px; margin-left: 3px; }
+body.browser-mode .win-controls { display: none; }
+body.browser-mode .top-bar { cursor: default; }
+.pill-toggle.warn {
+  border-color: var(--sw-red);
+  color: #ffb4ad;
+  background: rgba(84, 18, 16, 0.85);
+}
+.btn-modern.compact {
+  padding: 2px 9px;
+  font-size: 10px;
+  min-height: 22px;
+}
+.info-pill.clickable { cursor: pointer; }
 .win-btn {
   position: relative;
   isolation: isolate;

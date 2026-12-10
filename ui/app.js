@@ -1,11 +1,9 @@
 (() => {
   'use strict';
 
-  const post = (obj) => {
-    if (window.chrome && window.chrome.webview) {
-      window.chrome.webview.postMessage(obj);
-    }
-  };
+  const isWebView2 = !!(window.chrome && window.chrome.webview);
+  let assetVer = 1;
+  const assetUrl = (rel) => `/assets/${rel}${assetVer > 1 ? `?v=${assetVer}` : ''}`;
 
   let catalog = null;
   let state = null;
@@ -15,6 +13,28 @@
   let netFieldsInitialized = false;
   let offlinePreview = false;
   let flashSlotKey = null;
+  let lastPolledRev = 0;
+  let lastCatalogRev = 0;
+  let statePollInFlight = false;
+
+  const post = (obj) => {
+    if (isWebView2) {
+      window.chrome.webview.postMessage(obj);
+      return;
+    }
+    fetch('/api/cmd', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(obj),
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((msg) => {
+        if (msg && msg.type === 'state') {
+          applyIncomingState(msg);
+        }
+      })
+      .catch(() => {});
+  };
 
   // Transition trackers for LoL-style audio cues & waiting timer
   let prevNetState = -1;
@@ -81,7 +101,7 @@
     if (!pilot) return '';
     const useAlt = !!variant && !!pilot.hasAlt && !!pilot.altXmlName;
     const xml = useAlt ? pilot.altXmlName : pilot.xmlName;
-    return `https://swmp.assets/pilot/${xml}.png`;
+    return assetUrl(`pilot/${xml}.png`);
   };
 
   const baseVariantSpec = (fleet) => {
@@ -131,7 +151,7 @@
       if (!ac) return;
       for (const id of sfxIds) {
         try {
-          const resp = await fetch(`https://swmp.assets/audio/${id}`);
+          const resp = await fetch(assetUrl(`audio/${id}`));
           if (!resp.ok) continue;
           const arr = await resp.arrayBuffer();
           const buf = await ac.decodeAudioData(arr);
@@ -173,7 +193,7 @@
           playTrack(trackIdx);
         });
       }
-      bgmEl.src = `https://swmp.assets/audio/${tracks[idx % tracks.length]}`;
+      bgmEl.src = assetUrl(`audio/${tracks[idx % tracks.length]}`);
       if (musicEnabled && !pausedByGame) {
         bgmEl.play().catch(() => {});
       }
@@ -309,6 +329,8 @@
     $('picker-close').textContent = tr('hangar.picker_close', 'CLOSE');
     $('lbl-squad-paint').textContent = tr('hangar.squad_paint', 'Squadron:');
     $('btn-lang').textContent = (catalog.activeLang || 'pl').toUpperCase();
+    $('btn-browse-game').textContent = tr('btn.browse_game', 'BROWSE...');
+    $('btn-locate-game').textContent = tr('btn.locate_game', 'LOCATE EXE');
     updateAudioButtons();
 
     const selSquadSkin = $('sel-squad-skin');
@@ -521,6 +543,12 @@
     fill.style.width = `${pct}%`;
     fill.classList.toggle('over', over);
 
+    const locBtn = $('btn-locate-game');
+    if (locBtn) {
+      locBtn.classList.toggle('hidden', !!state.gameExeReady);
+      locBtn.title = state.gameExe || tr('lobby.game_path_hint', 'Click to locate StarWolves.exe');
+    }
+
     // Ready Lock-In styling on Hangar controls
     const locked = !!state.localReady;
     $('squad-panel').classList.toggle('fleet-locked', locked);
@@ -576,8 +604,8 @@
       <div class="unit-card sfx-hover ${selectedSlot === 0 ? 'selected' : ''}" data-slot="0">
         <div class="grp-bar grp-0"></div>
         <div class="fr82-mini">
-          ${imgHtml(`https://swmp.assets/hull/${baseVar.xmlName}.png`, 'item-img', baseHullName)}
-          ${imgHtml('https://swmp.assets/frame/fighter.png', 'frame-overlay')}
+          ${imgHtml(assetUrl(`hull/${baseVar.xmlName}.png`), 'item-img', baseHullName)}
+          ${imgHtml(assetUrl('frame/fighter.png'), 'frame-overlay')}
         </div>
         <div class="pilot-mini">
           ${basePilot ? imgHtml(pilotIconUrl(basePilot, fleet.base.pilotVariant), '', basePilot.name) : ''}
@@ -608,8 +636,8 @@
           <div class="unit-card sfx-hover ${sel}" data-slot="${slot}">
             <div class="grp-bar grp-${slot}"></div>
             <div class="fr82-mini">
-              ${hull ? imgHtml(`https://swmp.assets/hull/${skin.xmlName}.png`, 'item-img', hull.name) : ''}
-              ${imgHtml('https://swmp.assets/frame/fighter.png', 'frame-overlay')}
+              ${hull ? imgHtml(assetUrl(`hull/${skin.xmlName}.png`), 'item-img', hull.name) : ''}
+              ${imgHtml(assetUrl('frame/fighter.png'), 'frame-overlay')}
             </div>
             <div class="pilot-mini">
               ${pilot ? imgHtml(pilotIconUrl(pilot, ps.pilotVariant), '', pilot.name) : ''}
@@ -691,8 +719,8 @@
           ${pilot ? imgHtml(pilotIconUrl(pilot, pilotVar), '', pilot.name) : ''}
         </div>
         <div class="hull-thumb-btn sfx-hover" id="btn-pick-hull" title="${isBase ? tr('hangar.picker_base_variant', 'BASE VARIANT') : tr('hangar.btn_change_hull', 'CHANGE HULL')}">
-          ${hull ? imgHtml(`https://swmp.assets/hull/${hullThumbXml}.png`, 'item-img', titleStr) : ''}
-          ${imgHtml('https://swmp.assets/frame/fighter.png', 'frame-overlay')}
+          ${hull ? imgHtml(assetUrl(`hull/${hullThumbXml}.png`), 'item-img', titleStr) : ''}
+          ${imgHtml(assetUrl('frame/fighter.png'), 'frame-overlay')}
         </div>
         <div class="tele-info">
           <div class="tele-title">${titleStr}</div>
@@ -832,9 +860,9 @@
              data-cat="${catKey}" data-ship="${selectedSlot}" data-mslot="${sl.catIdx}" data-cur="${valIdx}"
              title="${modLabel}${!isEmpty ? ` (${fmtCr(mod.cost)} ${cr})` : ''}">
           ${!isEmpty && mod.xmlName
-            ? imgHtml(`https://swmp.assets/module/${mod.xmlName}.png`, 'slot-icon', modLabel)
+            ? imgHtml(assetUrl(`module/${mod.xmlName}.png`), 'slot-icon', modLabel)
             : `<span class="slot-plus" style="color:${catColor}">+</span>`}
-          ${imgHtml(`https://swmp.assets/frame/${frameId}.png`, 'slot-frame')}
+          ${imgHtml(assetUrl(`frame/${frameId}.png`), 'slot-frame')}
           <div class="bp-label ${posCls}" style="color:${catColor};border-color:${catColor}66">
             ${modLabel}${priceSpan}
           </div>
@@ -846,7 +874,7 @@
     stageEl.innerHTML = `
       <div class="blueprint-canvas">
         <div class="bp-radar-sweep"></div>
-        ${hull ? imgHtml(`https://swmp.assets/blueprint/${hull.xmlName}.png`, 'blueprint-wireframe', hull.name) : ''}
+        ${hull ? imgHtml(assetUrl(`blueprint/${hull.xmlName}.png`), 'blueprint-wireframe', hull.name) : ''}
         ${slotHtml}
       </div>
     `;
@@ -941,8 +969,8 @@
         .map((v) => `
           <div class="pick-card sfx-hover ${v.idx === curVal ? 'current' : ''}" data-action="baseVariant" data-idx="${v.idx}">
             <div class="pick-frame-box">
-              ${imgHtml(`https://swmp.assets/hull/${v.xmlName}.png`, 'item-img', v.name)}
-              ${imgHtml('https://swmp.assets/frame/fighter.png', 'frame-overlay')}
+              ${imgHtml(assetUrl(`hull/${v.xmlName}.png`), 'item-img', v.name)}
+              ${imgHtml(assetUrl('frame/fighter.png'), 'frame-overlay')}
             </div>
             <div class="pick-name">${v.name}</div>
             <div class="pick-meta">HP 2000 • SH 200 • W:4 • S:5</div>
@@ -965,8 +993,8 @@
         .map((s) => `
           <div class="pick-card sfx-hover ${s.idx === curVal ? 'current' : ''}" data-action="fighterSkin" data-idx="${s.idx}">
             <div class="pick-frame-box">
-              ${imgHtml(`https://swmp.assets/hull/${s.xmlName}.png`, 'item-img', s.name)}
-              ${imgHtml('https://swmp.assets/frame/fighter.png', 'frame-overlay')}
+              ${imgHtml(assetUrl(`hull/${s.xmlName}.png`), 'item-img', s.name)}
+              ${imgHtml(assetUrl('frame/fighter.png'), 'frame-overlay')}
             </div>
             <div class="pick-name">${s.name}</div>
             <div class="pick-meta">${hull.name}</div>
@@ -993,8 +1021,8 @@
           return `
             <div class="pick-card sfx-hover ${h.idx === curVal ? 'current' : ''}" data-action="hull" data-idx="${h.idx}">
               <div class="pick-frame-box">
-                ${imgHtml(`https://swmp.assets/hull/${previewXml}.png`, 'item-img', h.name)}
-                ${imgHtml('https://swmp.assets/frame/fighter.png', 'frame-overlay')}
+                ${imgHtml(assetUrl(`hull/${previewXml}.png`), 'item-img', h.name)}
+                ${imgHtml(assetUrl('frame/fighter.png'), 'frame-overlay')}
               </div>
               <div class="pick-name">${h.name}</div>
               <div class="pick-meta">HP ${h.hp} • SH ${h.shield} • CD:${h.bigGuns} MD:${h.smallGuns} R:${h.rockets} S:${h.systems}</div>
@@ -1034,8 +1062,8 @@
             <div class="pick-card sfx-hover ${m.idx === curVal ? 'current' : ''} ${unaffordable ? 'unaffordable' : ''}"
                  data-action="${action}" data-cat="${catKey}" data-ship="${shipSlot}" data-mslot="${mSlot}" data-idx="${m.idx}">
               <div class="pick-frame-box">
-                ${!isEmpty ? imgHtml(`https://swmp.assets/module/${m.xmlName}.png`, 'item-img', m.name) : `<span class="slot-plus" style="color:${col}">&#x2205;</span>`}
-                ${imgHtml(`https://swmp.assets/frame/${isEmpty ? 'empty' : frameId}.png`, 'frame-overlay')}
+                ${!isEmpty ? imgHtml(assetUrl(`module/${m.xmlName}.png`), 'item-img', m.name) : `<span class="slot-plus" style="color:${col}">&#x2205;</span>`}
+                ${imgHtml(assetUrl(`frame/${isEmpty ? 'empty' : frameId}.png`), 'frame-overlay')}
               </div>
               <div class="pick-name" style="color:${isEmpty ? '#60C0C0' : col}">${isEmpty ? tr('hangar.picker_empty', '[Empty]') : m.name}</div>
               <div class="pick-cost">${isEmpty ? '0 ' + crUnit() : fmtCr(m.cost) + ' ' + crUnit()}</div>
@@ -1050,6 +1078,7 @@
 
     const binPill = $('pill-game-bin');
     binPill.textContent = state.gameExeReady ? tr('lobby.game_ready', 'StarWolves.exe [READY]') : tr('lobby.game_missing', 'StarWolves.exe [MISSING]');
+    binPill.title = state.gameExe || tr('lobby.game_path_hint', 'Click to locate StarWolves.exe');
     binPill.classList.toggle('bad', !state.gameExeReady);
 
     const postEl = $('post-banner');
@@ -1089,8 +1118,8 @@
       <div class="unit-card">
         <div class="grp-bar grp-0"></div>
         <div class="fr82-mini">
-          ${imgHtml(`https://swmp.assets/hull/${pBaseVar.xmlName}.png`, 'item-img')}
-          ${imgHtml('https://swmp.assets/frame/fighter.png', 'frame-overlay')}
+          ${imgHtml(assetUrl(`hull/${pBaseVar.xmlName}.png`), 'item-img')}
+          ${imgHtml(assetUrl('frame/fighter.png'), 'frame-overlay')}
         </div>
         <div class="pilot-mini">${bp ? imgHtml(pilotIconUrl(bp, pf.base.pilotVariant)) : ''}</div>
         <div class="unit-meta">
@@ -1109,8 +1138,8 @@
         <div class="unit-card">
           <div class="grp-bar grp-${i + 1}"></div>
           <div class="fr82-mini">
-            ${h ? imgHtml(`https://swmp.assets/hull/${sk.xmlName}.png`, 'item-img') : ''}
-            ${imgHtml('https://swmp.assets/frame/fighter.png', 'frame-overlay')}
+            ${h ? imgHtml(assetUrl(`hull/${sk.xmlName}.png`), 'item-img') : ''}
+            ${imgHtml(assetUrl('frame/fighter.png'), 'frame-overlay')}
           </div>
           <div class="pilot-mini">${p ? imgHtml(pilotIconUrl(p, ps.pilotVariant)) : ''}</div>
           <div class="unit-meta">
@@ -1320,6 +1349,14 @@
       post({ cmd: 'setLang', code: next.code });
     };
 
+    const triggerBrowseGame = () => {
+      AudioEngine.playSfx('sfx_click');
+      post({ cmd: 'browseGame' });
+    };
+    $('btn-browse-game').onclick = triggerBrowseGame;
+    $('btn-locate-game').onclick = triggerBrowseGame;
+    $('pill-game-bin').onclick = triggerBrowseGame;
+
     $('sel-mode').onchange = (e) => {
       AudioEngine.playSfx('sfx_select');
       post({ cmd: 'setMode', mode: parseInt(e.target.value, 10) || 0 });
@@ -1391,22 +1428,69 @@
     });
   }
 
-  if (window.chrome && window.chrome.webview) {
+  function applyIncomingState(msg) {
+    if (!msg || typeof msg !== 'object') return;
+    if (msg.rev) lastPolledRev = msg.rev;
+    if (msg.catalogRev && lastCatalogRev && msg.catalogRev !== lastCatalogRev) {
+      assetVer++;
+      if (!isWebView2) {
+        fetchCatalogHttp();
+      }
+    }
+    if (msg.catalogRev) lastCatalogRev = msg.catalogRev;
+    state = msg;
+    if (catalog) renderAll();
+  }
+
+  async function fetchCatalogHttp() {
+    try {
+      const resp = await fetch(`/api/catalog?v=${Date.now()}`);
+      if (!resp.ok) return;
+      const msg = await resp.json();
+      if (msg && msg.type === 'catalog') {
+        catalog = msg;
+        applyStaticLabels();
+        if (state) renderAll();
+      }
+    } catch (_) {}
+  }
+
+  async function pollStateHttp() {
+    if (statePollInFlight) return;
+    statePollInFlight = true;
+    try {
+      const resp = await fetch(`/api/state?rev=${lastPolledRev}&catRev=${lastCatalogRev}`);
+      if (resp.status === 200) {
+        const msg = await resp.json();
+        applyIncomingState(msg);
+      }
+    } catch (_) {}
+    statePollInFlight = false;
+  }
+
+  if (isWebView2) {
     window.chrome.webview.addEventListener('message', (ev) => {
       const msg = ev.data;
       if (!msg || typeof msg !== 'object') return;
       if (msg.type === 'catalog') {
+        if (catalog) assetVer++;
         catalog = msg;
         applyStaticLabels();
         if (state) renderAll();
       } else if (msg.type === 'state') {
-        state = msg;
-        if (catalog) renderAll();
+        applyIncomingState(msg);
       }
     });
+  } else {
+    document.body.classList.add('browser-mode');
   }
 
   startFxCanvas();
   bindUiEvents();
-  post({ cmd: 'ready' });
+  if (isWebView2) {
+    post({ cmd: 'ready' });
+  } else {
+    fetchCatalogHttp().then(() => pollStateHttp());
+    setInterval(pollStateHttp, 150);
+  }
 })();

@@ -139,6 +139,8 @@ endif()
 add_executable(sw_mp_launcher WIN32
     src/launcher/LauncherMain.cpp
     src/launcher/ClientWindow.cpp
+    src/launcher/GameLocator.cpp
+    src/launcher/LocalWebServer.cpp
     src/launcher/Localization.cpp
     src/launcher/GameAssets.cpp
     src/game/HangarCatalog.cpp
@@ -164,12 +166,12 @@ endif()
 target_link_libraries(sw_mp_launcher PRIVATE
     enet_static
     miniz
-    "${WEBVIEW2_DIR}/build/native/x86/WebView2Loader.dll.lib"
     ws2_32
     winmm
     user32
     gdi32
     comctl32
+    comdlg32
     dwmapi
     uxtheme
     shell32
@@ -190,6 +192,9 @@ add_custom_command(TARGET sw_mp_launcher POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_directory
         "${CMAKE_CURRENT_SOURCE_DIR}/assets"
         "$<TARGET_FILE_DIR:sw_mp_launcher>/assets"
+    COMMAND ${CMAKE_COMMAND} -E copy_directory
+        "${CMAKE_CURRENT_SOURCE_DIR}/mod_data"
+        "$<TARGET_FILE_DIR:sw_mp_launcher>/mod_data"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
         "${WEBVIEW2_DIR}/build/native/x86/WebView2Loader.dll"
         "$<TARGET_FILE_DIR:sw_mp_launcher>/WebView2Loader.dll"

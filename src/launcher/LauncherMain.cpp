@@ -1,4 +1,5 @@
 #include "ClientWindow.h"
+#include "GameLocator.h"
 
 #include <Windows.h>
 #include <shellapi.h>
@@ -29,9 +30,10 @@ std::string WideToUtf8(const wchar_t* ws) {
 } // namespace
 
 int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
+    const std::string exeDir = GetExeDir();
     swmp::ClientLaunchOptions opts;
-    opts.gameExe = "g:\\SteamLibrary\\steamapps\\common\\Star Wolves\\StarWolves.exe";
-    opts.dllPath = GetExeDir() + "sw_mp.dll";
+    opts.dllPath = swmp::NormalizeAbsolutePath(exeDir + "sw_mp.dll");
+    std::string cliGameExe;
 
     int argc = 0;
     LPWSTR* argvW = CommandLineToArgvW(GetCommandLineW(), &argc);
@@ -53,9 +55,16 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
         };
 
         if (arg == "--game") {
-            nextArg(opts.gameExe);
+            nextArg(cliGameExe);
         } else if (arg == "--dll") {
-            nextArg(opts.dllPath);
+            std::string dllArg;
+            if (nextArg(dllArg)) {
+                opts.dllPath = swmp::NormalizeAbsolutePath(dllArg);
+            }
+        } else if (arg == "--browser") {
+            opts.forceBrowser = true;
+        } else if (arg == "--no-open") {
+            opts.noOpenBrowser = true;
         } else if (arg == "--role") {
             nextArg(opts.autoRole);
         } else if (arg == "--name") {
@@ -83,6 +92,8 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
             }
         }
     }
+
+    opts.gameExe = swmp::DetectStarWolvesExe(cliGameExe, exeDir);
 
     return swmp::RunClientWindowApp(opts);
 }
