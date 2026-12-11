@@ -11,6 +11,7 @@ namespace {
 HMODULE g_module = nullptr;
 HANDLE  g_bootstrapThread = nullptr;
 bool    g_headlessMode = false;
+bool    g_menuMode = false;
 std::atomic<bool> g_initialized{false};
 
 bool ReadHeadlessEnvFlag() {
@@ -30,7 +31,13 @@ DWORD WINAPI BootstrapThreadProc(LPVOID) {
     } else {
         MP_LOG_ERROR("Engine hooks failed; running network/lobby only");
     }
-    if (!g_headlessMode) {
+    char autoBoot[8] = {};
+    const bool menuMode = GetEnvironmentVariableA("SW_MP_AUTOBOOT", autoBoot, sizeof(autoBoot)) > 0 &&
+                          std::strcmp(autoBoot, "0") == 0;
+    g_menuMode = menuMode;
+    if (menuMode) {
+        MP_LOG_INFO("[BOOT] Menu mode: in-game lobby only (no Win32 lobby window)");
+    } else if (!g_headlessMode) {
         swmp::LobbyWindow::Start();
     } else {
         MP_LOG_INFO("[BOOT] Headless Match Mode active (no external lobby windows)");
@@ -55,7 +62,7 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD reason, LPVOID) {
             g_bootstrapThread = nullptr;
         }
         if (g_initialized.exchange(false, std::memory_order_acq_rel)) {
-            if (!g_headlessMode) {
+            if (!g_headlessMode && !g_menuMode) {
                 swmp::LobbyWindow::Stop();
             }
             swmp::MpSession::Shutdown();

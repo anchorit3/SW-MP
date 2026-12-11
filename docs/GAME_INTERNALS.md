@@ -58,3 +58,10 @@ INI sections, one per widget. Key points seen in `MainMenu2.scr`:
 
 ## 7. Widgets available for a custom screen
 Classes used across `GUI/*.scr`: `GUIPanel`, `GUIButton`, `GUIText`, `GUIWindow`, `GUIAdvText`, `GUICheckBox`, `GUIProgressBar`, `GUIMenu`, `GUIScrollPanel`, `GUIRadioButton`, `GUIPopupMenu`, `GUIEdit` (text input with `MaxLength`, `InputMask`, `InvertMask`; see `UserProfileWindow.scr` `[pEdit]`), `GUIScreenLog`, `GUIConsole`. This covers a lobby: name/IP edits, host/join/ready buttons, a scroll panel for the player list. Screens are native C++ classes created by id; see `RE_MAP.md` → "UI screens". A new `.scr` alone is not enough, a screen class must load it.
+
+## 8. Custom screen recipe (what `SwMpLobby.scr` + `MpHooks.cpp` do)
+1. Ship `DATA\GUI\<Name>.scr` (loose, via `mod_data/GUI/`) with a `[<Name>]` `GUIWindow` section.
+2. Hook the screen factory (`0x4787B0`) for a spare id, build a Credits-sized object and give it a copy of the base screen vtable whose slot 34 loads the `.scr` (see `RE_MAP.md` "UI screens").
+3. After the load, bind widgets by name, set text with EngString, attach click handlers to `GUIMenu` items (`item+0x7C`), and for several `GUIEdit`s emulate focus (see `RE_MAP.md` "GUI widgets").
+4. Open it from a menu item handler with `UIScreenStack::PushScreen(gameInterface+0x8C, id, 0)`.
+Test with `scripts/run_linux.sh --menu` (launcher `--menu` injects the DLL and boots to the main menu; starting the game from Steam does not load the mod).

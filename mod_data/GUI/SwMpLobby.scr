@@ -70,10 +70,22 @@ height=500
 
 texture=info_fon
 
-child=3
+child=15
 object1=pTitle
-object2=pStatus
-object3=pButtonBack
+object2=pLblName
+object3=pPanelName
+object4=pLblIp
+object5=pPanelIp
+object6=pLblPort
+object7=pPanelPort
+object8=pStatIdle
+object9=pStatHosting
+object10=pStatConnecting
+object11=pStatConnected
+object12=pMenuLobby
+object13=pHr
+object14=pHint
+object15=pHintBack
 
 [pTitle]
 class=GUIText
@@ -90,41 +102,249 @@ fontcolor=IntStd
 fontsize=10
 fontname=int00
 
-[pStatus]
+;--- labels ---
+[pLblName]
 class=GUIText
+left=60
+top=84
+caption=Player name
+fontcolor=IntGreen
+fontsize=10
+fontname=int00
 
+[pLblIp]
+class=GUIText
+left=60
+top=124
+caption=Host IP address
+fontcolor=IntGreen
+fontsize=10
+fontname=int00
+
+[pLblPort]
+class=GUIText
+left=60
+top=164
+caption=Port
+fontcolor=IntGreen
+fontsize=10
+fontname=int00
+
+;--- edit fields ---
+[pPanelName]
+class=GUIPanel
+left=240
+top=80
+width=300
+height=25
+texture=edit_image
+stretch=1
+child=1
+object1=pEditName
+
+[pEditName]
+class=GUIEdit
+left=10
+top=2
+MaxLength=20
+InputMask=\/:*?"<>|
+InvertMask=TRUE
+fontcolor=IntStd
+fontsize=10
+fontname=int01
+textdy=3
+
+[pPanelIp]
+class=GUIPanel
+left=240
+top=120
+width=300
+height=25
+texture=edit_image
+stretch=1
+child=1
+object1=pEditIp
+
+[pEditIp]
+class=GUIEdit
+left=10
+top=2
+MaxLength=39
+InputMask=\/:*?"<>|
+InvertMask=TRUE
+fontcolor=IntStd
+fontsize=10
+fontname=int01
+textdy=3
+
+[pPanelPort]
+class=GUIPanel
+left=240
+top=160
+width=120
+height=25
+texture=edit_image
+stretch=1
+child=1
+object1=pEditPort
+
+[pEditPort]
+class=GUIEdit
+left=10
+top=2
+MaxLength=5
+InputMask=\/:*?"<>|
+InvertMask=TRUE
+fontcolor=IntStd
+fontsize=10
+fontname=int01
+textdy=3
+
+;--- connection status (sw_mp.dll toggles visibility) ---
+[pStatIdle]
+class=GUIText
 left=0
-top=200
-
+top=205
 align=ALH_CENTER
 aligment=ALH_CENTER
+caption=Status: not connected. Host a game or join a friend.
+fontcolor=IntStd
+fontsize=10
+fontname=int01
+visible=1
 
-caption=In-game lobby (work in progress)
+[pStatHosting]
+class=GUIText
+left=0
+top=205
+align=ALH_CENTER
+aligment=ALH_CENTER
+caption=Status: hosting, waiting for the other player...
+fontcolor=IntGreen
+fontsize=10
+fontname=int01
+visible=0
 
+[pStatConnecting]
+class=GUIText
+left=0
+top=205
+align=ALH_CENTER
+aligment=ALH_CENTER
+caption=Status: connecting to host...
+fontcolor=IntGreen
+fontsize=10
+fontname=int01
+visible=0
+
+[pStatConnected]
+class=GUIText
+left=0
+top=205
+align=ALH_CENTER
+aligment=ALH_CENTER
+caption=Status: connected!
+fontcolor=White
+fontsize=10
+fontname=int01
+visible=0
+
+[pHr]
+class=GUIPanel
+left=100
+top=235
+width=400
+height=5
+child=2
+object1=pHrL
+object2=pHrR
+
+[pHrL]
+class=GUIPanel
+left=0
+top=0
+width=200
+height=5
+texture=DesignLineLeft
+stretch=1
+
+[pHrR]
+class=GUIPanel
+left=200
+top=0
+width=200
+height=5
+texture=DesignLineRight
+stretch=1
+
+;--- actions (same GUIMenu look as the main menu) ---
+[pMenuLobby]
+class=GUIMenu
+
+left=200
+top=255
+width=300
+height=200
+
+fontcolor=IntStd
+fontsize=10
+fontname=int00
+
+hilight_fcolor=White
+down_texture=item_select_bg
+hilight_texture=item_select_bg
+
+stretch=1
+
+down_fcolor=White
+gray_fcolor=Gray
+check_fcolor=White
+
+showhint=1
+
+textdx=30
+
+item_count=4
+
+item_height=40
+item_spacing=5
+item_aligment=ALH_LEFT ALV_TOP
+
+item0_caption=Host game
+item0_hint=Wait for a friend to connect to you
+item0_enabled=1
+
+item1_caption=Join game
+item1_hint=Connect to the IP address above
+item1_enabled=1
+
+item2_caption=Disconnect
+item2_hint=Close the current connection
+item2_enabled=1
+
+item3_caption=Back
+item3_hint=Return to the main menu
+item3_enabled=1
+item3_action=A_RETURN
+
+[pHint]
+class=GUIText
+left=0
+top=455
+align=ALH_CENTER
+aligment=ALH_CENTER
+caption=Click a field to type. Both players need the same port open.
 fontcolor=IntGreen
 fontsize=10
 fontname=int01
 
-[pButtonBack]
-class=GUIButton
-
-left=283
-top=450
-width=34
-height=34
-
-texture=ButOk
-color=ButtonNormal
-
-hilight_texture=ButOk
-hilight_color=White
-
-down_texture=ButOk
-down_color=White
-
-gray_color=ButtonDisabled
-
-showhint=1
-hint=#UI_CloseHint
-
-action=A_RETURN
+[pHintBack]
+class=GUIText
+left=0
+top=475
+align=ALH_CENTER
+aligment=ALH_CENTER
+caption=Esc = back
+fontcolor=IntGreen
+fontsize=10
+fontname=int01

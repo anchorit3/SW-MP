@@ -957,6 +957,262 @@ FnMainMenuShow  g_origMainMenuShow  = nullptr;
 void*           g_lobbyVtbl[kScreenVtblSlots] = {};
 bool            g_lobbyVtblReady    = false;
 
+// ---- Lobby widgets (name/IP/port edits, Host/Join/Disconnect menu, status) ----
+constexpr uintptr_t kAddrFindWidget  = 0x004669A0; // GUIWindow::Find(const char* name, int recursive)
+constexpr uintptr_t kAddrEngStrAssign = 0x0040A510; // EngString::operator=(const EngString&)
+constexpr uint32_t  kEditTextOff     = 0x16C;      // GUIEdit: EngString text; char* at +0x1C of it
+constexpr uint32_t  kWidgetClickOff  = 0x7C;       // widget click handler: void __cdecl(void* ownerScreen)
+constexpr uint32_t  kWidgetHoverOff  = 0x8C;
+constexpr uint32_t  kWidgetVtblSetVisible = 11;    // vtbl+0x2C
+
+struct LobbyUi {
+    void* editName = nullptr;
+    void* editIp   = nullptr;
+    void* editPort = nullptr;
+    void* status[4] = {};   // idle, hosting, connecting, connected
+    void* panelName = nullptr;
+    void* panelIp   = nullptr;
+    void* panelPort = nullptr;
+    int   focusIdx  = 0;
+    int   shownStatus = -1;
+};
+LobbyUi g_lobbyUi;
+
+void* LobbyFindWidget(void* window, const char* name) {
+    return reinterpret_cast<void* (__thiscall*)(void*, const char*, int)>(kAddrFindWidget)(window, name, 1);
+}
+
+// Reads the GUIEdit text into out (always NUL terminated).
+void LobbyEditGet(void* edit, char* out, size_t cap) {
+    if (cap == 0) return;
+    out[0] = '\0';
+    if (!edit) return;
+    __try {
+        const char* s = *reinterpret_cast<const char* const*>(reinterpret_cast<const uint8_t*>(edit) + kEditTextOff + 0x1C);
+        if (s) {
+            std::strncpy(out, s, cap - 1);
+            out[cap - 1] = '\0';
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        out[0] = '\0';
+    }
+}
+
+void LobbyEditSet(void* edit, const char* text) {
+    if (!edit) return;
+    alignas(16) uint8_t tmp[0x100] = {};
+    __try {
+        reinterpret_cast<void* (__thiscall*)(void*, const char*)>(kAddrEngStrCtor)(tmp, text);
+        reinterpret_cast<void* (__thiscall*)(void*, const void*)>(kAddrEngStrAssign)(
+            reinterpret_cast<uint8_t*>(edit) + kEditTextOff, tmp);
+        reinterpret_cast<void (__thiscall*)(void*)>(kAddrEngStrDtor)(tmp);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+}
+
+// GUIEdit vtbl+0x50: enable/disable input (UserProfile screen calls it with 1 / 0).
+void LobbyEditEnable(void* edit, bool enable) {
+    if (!edit) return;
+    __try {
+        void** vtbl = *reinterpret_cast<void***>(edit);
+        reinterpret_cast<void (__thiscall*)(void*, int)>(vtbl[20])(edit, enable ? 1 : 0);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+}
+
+void LobbySetVisible(void* widget, bool visible) {
+    if (!widget) return;
+    __try {
+        void** vtbl = *reinterpret_cast<void***>(widget);
+        reinterpret_cast<void (__thiscall*)(void*, int)>(vtbl[kWidgetVtblSetVisible])(widget, visible ? 1 : 0);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+}
+
+// ---- Edit focus emulation: the engine broadcasts key input to every enabled GUIEdit,
+// so only the clicked field may have KeyInputEnabled (+0x144) set. Panel colours copy
+// the stock profile screen (focused 0xFFC0E0E0, idle 0xFF408080).
+constexpr uintptr_t kAddrColorCtor    = 0x004075F0; // Color::Color(uint32 argb)
+constexpr uintptr_t kAddrPanelSetColor = 0x0046C740; // ColorHolder::Set(const Color*), holder at panel+0x168
+
+void LobbySetPanelColor(void* panel, uint32_t argb) {
+    if (!panel) return;
+    __try {
+        alignas(16) uint8_t color[32] = {};
+        reinterpret_cast<void* (__thiscall*)(void*, uint32_t)>(kAddrColorCtor)(color, argb);
+        void* holder = *reinterpret_cast<void**>(reinterpret_cast<uint8_t*>(panel) + 0x168);
+        if (holder) reinterpret_cast<void (__thiscall*)(void*, const void*)>(kAddrPanelSetColor)(holder, color);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+}
+
+void LobbyFocusEdit(int idx) {
+    void* edits[3]  = {g_lobbyUi.editName, g_lobbyUi.editIp, g_lobbyUi.editPort};
+    void* panels[3] = {g_lobbyUi.panelName, g_lobbyUi.panelIp, g_lobbyUi.panelPort};
+    for (int i = 0; i < 3; ++i) {
+        if (!edits[i]) continue;
+        __try {
+            *reinterpret_cast<int32_t*>(reinterpret_cast<uint8_t*>(edits[i]) + 0x144) = (i == idx) ? 1 : 0;
+            if (i == idx) { // caret to end of text (text length lives at +0x174, caret at +0x27C)
+                const int len = *reinterpret_cast<int32_t*>(reinterpret_cast<uint8_t*>(edits[i]) + 0x174) - 1;
+                *reinterpret_cast<int32_t*>(reinterpret_cast<uint8_t*>(edits[i]) + 0x27C) = len > 0 ? len : 0;
+            }
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+        }
+        LobbySetPanelColor(panels[i], i == idx ? 0xFFC0E0E0u : 0xFF408080u);
+    }
+    g_lobbyUi.focusIdx = idx;
+}
+
+int LobbyEditIndex(void* p) {
+    if (p == g_lobbyUi.editName) return 0;
+    if (p == g_lobbyUi.editIp)   return 1;
+    if (p == g_lobbyUi.editPort) return 2;
+    return -1;
+}
+
+uint16_t LobbyReadPort() {
+    char buf[16] = {};
+    LobbyEditGet(g_lobbyUi.editPort, buf, sizeof(buf));
+    return static_cast<uint16_t>(std::clamp(std::atoi(buf), 1024, 65535));
+}
+
+void __cdecl Lobby_OnHost(void*) {
+    char name[64] = {};
+    LobbyEditGet(g_lobbyUi.editName, name, sizeof(name));
+    MP_LOG_INFO("[LOBBY] Host clicked (name='%s')", name);
+    MpSession::RequestHost(name[0] ? name : "Player", LobbyReadPort());
+}
+
+void __cdecl Lobby_OnJoin(void*) {
+    char name[64] = {};
+    char ip[64] = {};
+    LobbyEditGet(g_lobbyUi.editName, name, sizeof(name));
+    LobbyEditGet(g_lobbyUi.editIp, ip, sizeof(ip));
+    MP_LOG_INFO("[LOBBY] Join clicked (name='%s' ip='%s')", name, ip);
+    MpSession::RequestConnect(name[0] ? name : "Player", ip[0] ? ip : "127.0.0.1", LobbyReadPort());
+}
+
+void __cdecl Lobby_OnDisconnect(void*) {
+    MP_LOG_INFO("[LOBBY] Disconnect clicked");
+    MpSession::RequestDisconnect();
+}
+
+void LobbyRefreshStatus() {
+    const SessionSnapshot snap = MpSession::GetSnapshot();
+    int which = 0;
+    if (snap.isActive) {
+        which = snap.isConnected ? 3 : (snap.isHost ? 1 : 2);
+    }
+    if (which == g_lobbyUi.shownStatus) return;
+    for (int i = 0; i < 4; ++i) LobbySetVisible(g_lobbyUi.status[i], i == which);
+    g_lobbyUi.shownStatus = which;
+}
+
+// ---- Lobby click-to-focus (the engine broadcasts key input to every enabled GUIEdit) ----
+constexpr uintptr_t kAddrWidgetMsg = 0x00466C40; // GUIVisual::OnMessage(msg*)
+using FnWidgetMsg = int (__thiscall*)(void* self, const uint32_t* msg);
+FnWidgetMsg g_origWidgetMsg = nullptr;
+
+bool LobbyIsOurWidget(void* p) {
+    return p && (p == g_lobbyUi.editName || p == g_lobbyUi.editIp || p == g_lobbyUi.editPort);
+}
+
+// Mouse hit test copied from GUIVisual::OnMessage case 0x6005: point built from msg[0x3C/4],
+// then widget vtbl+0x7C(Point) returns nonzero when the point is inside the widget.
+bool LobbyMsgHitsWidget(void* widget, const uint32_t* msg) {
+    __try {
+        alignas(16) int pt[4] = {};
+        reinterpret_cast<void* (__thiscall*)(void*, uint32_t)>(0x00460FA0)(pt, msg[0x3C / 4]);
+        void** vtbl = *reinterpret_cast<void***>(widget);
+        return reinterpret_cast<int (__thiscall*)(void*, int, int)>(vtbl[0x7C / 4])(widget, pt[0], pt[1]) != 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+// Edits have no absolute rectangle, so a left click is hit-tested against their background panels.
+int __fastcall Hook_WidgetMsg(void* ecx, void*, const uint32_t* msg) {
+    if (msg && msg[0] == 0x6005 && LobbyIsOurWidget(ecx) && (GetAsyncKeyState(VK_LBUTTON) & 0x8000)) {
+        void* panels[3] = {g_lobbyUi.panelName, g_lobbyUi.panelIp, g_lobbyUi.panelPort};
+        for (int i = 0; i < 3; ++i) {
+            if (panels[i] && LobbyMsgHitsWidget(panels[i], msg)) {
+                if (i != g_lobbyUi.focusIdx) LobbyFocusEdit(i);
+                break;
+            }
+        }
+    }
+    return g_origWidgetMsg(ecx, msg);
+}
+
+// Tab cycles Name -> IP -> Port.
+void LobbyTabFocus() {
+    static bool prevTab = false;
+    const bool tab = (GetAsyncKeyState(VK_TAB) & 0x8000) != 0;
+    if (tab && !prevTab) LobbyFocusEdit((g_lobbyUi.focusIdx + 1) % 3);
+    prevTab = tab;
+}
+
+using FnScreenUpdate = void (__thiscall*)(void* self, float dt);
+void __fastcall Lobby_Update(void* self, void*, float dt) {
+    __try {
+        const void* const* base = reinterpret_cast<const void* const*>(kVtblScreenBase);
+        reinterpret_cast<FnScreenUpdate>(const_cast<void*>(base[2]))(self, dt);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+    LobbyRefreshStatus();
+    LobbyTabFocus();
+}
+
+void LobbyHookMenu(void* menu) {
+    if (!menu) return;
+    __try {
+        uint8_t* list = reinterpret_cast<uint8_t*>(menu) + 0x178;
+        void* handlers[3] = {reinterpret_cast<void*>(&Lobby_OnHost), reinterpret_cast<void*>(&Lobby_OnJoin),
+                             reinterpret_cast<void*>(&Lobby_OnDisconnect)};
+        const int count = *reinterpret_cast<int32_t*>(list + 8);
+        for (int i = 0; i < count; ++i) {
+            reinterpret_cast<void* (__thiscall*)(void*, int)>(kAddrListGet)(list, i);
+            void** slot = *reinterpret_cast<void***>(list + 0xC);
+            uint8_t* item = slot ? reinterpret_cast<uint8_t*>(*slot) : nullptr;
+            if (!item) continue;
+            if (i < 3) *reinterpret_cast<void**>(item + kWidgetClickOff) = handlers[i];
+            *reinterpret_cast<void**>(item + kWidgetHoverOff) = reinterpret_cast<void*>(kAddrMenuHoverCb);
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+}
+
+// Called after the .scr is loaded and attached: cache widgets, hook clicks, set defaults.
+void LobbyBindWidgets(void* window) {
+    g_lobbyUi = LobbyUi{};
+    g_lobbyUi.editName = LobbyFindWidget(window, "pEditName");
+    g_lobbyUi.editIp   = LobbyFindWidget(window, "pEditIp");
+    g_lobbyUi.editPort = LobbyFindWidget(window, "pEditPort");
+    g_lobbyUi.panelName = LobbyFindWidget(window, "pPanelName");
+    g_lobbyUi.panelIp   = LobbyFindWidget(window, "pPanelIp");
+    g_lobbyUi.panelPort = LobbyFindWidget(window, "pPanelPort");
+    static const char* kStatusNames[4] = {"pStatIdle", "pStatHosting", "pStatConnecting", "pStatConnected"};
+    for (int i = 0; i < 4; ++i) g_lobbyUi.status[i] = LobbyFindWidget(window, kStatusNames[i]);
+
+    void* menu = LobbyFindWidget(window, "pMenuLobby");
+    LobbyHookMenu(menu);
+
+    const SessionSnapshot snap = MpSession::GetSnapshot();
+    char portBuf[16] = {};
+    std::snprintf(portBuf, sizeof(portBuf), "%u", static_cast<unsigned>(snap.port));
+    LobbyEditSet(g_lobbyUi.editName, snap.playerName.empty() ? "Player" : snap.playerName.c_str());
+    LobbyEditSet(g_lobbyUi.editIp, snap.targetIp.empty() ? "127.0.0.1" : snap.targetIp.c_str());
+    LobbyEditSet(g_lobbyUi.editPort, portBuf);
+    LobbyEditEnable(g_lobbyUi.editName, true);
+    LobbyEditEnable(g_lobbyUi.editIp, true);
+    LobbyEditEnable(g_lobbyUi.editPort, true);
+    LobbyFocusEdit(0);
+    LobbyRefreshStatus();
+    MP_LOG_INFO("[LOBBY] Widgets bound (name=%p ip=%p port=%p menu=%p)",
+                g_lobbyUi.editName, g_lobbyUi.editIp, g_lobbyUi.editPort, menu);
+}
+
 // Screen::LoadWindow slot: mirrors CreditsWindow's loader (0x4FC9E0) for our .scr.
 int __fastcall SwMpLobby_Load(void* self, void*) {
     alignas(16) uint8_t nameA[0x100] = {};
@@ -990,6 +1246,7 @@ int __fastcall SwMpLobby_Load(void* self, void*) {
         *reinterpret_cast<void**>(reinterpret_cast<uint8_t*>(self) + 0x1C) = window;
         void** wvtbl = *reinterpret_cast<void***>(window);
         reinterpret_cast<FnAttach>(wvtbl[8])(window, self); // window->vtbl+0x20(owner)
+        LobbyBindWidgets(window);
         MP_LOG_INFO("[LOBBY] Screen loaded");
         return 1;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -1006,6 +1263,7 @@ bool EnsureLobbyVtbl() {
         return false;
     }
     g_lobbyVtbl[kScreenLoaderSlot] = reinterpret_cast<void*>(&SwMpLobby_Load);
+    g_lobbyVtbl[2] = reinterpret_cast<void*>(&Lobby_Update); // per-frame status refresh
     g_lobbyVtblReady = true;
     return true;
 }
@@ -2241,6 +2499,7 @@ bool MpHooks::Install() {
     ok &= hookFn(kAddrPushScreen,      reinterpret_cast<void*>(&Hook_PushScreen),         reinterpret_cast<void**>(&g_origPushScreen),      "UIScreenStack::PushScreen");
     ok &= hookFn(kAddrSetState,        reinterpret_cast<void*>(&Hook_SetState),           reinterpret_cast<void**>(&g_origSetState),        "GameStateMachine::SetState");
     ok &= hookFn(kAddrScreenFactory,   reinterpret_cast<void*>(&Hook_ScreenFactory),      reinterpret_cast<void**>(&g_origScreenFactory),   "ScreenList::Create");
+    hookFn(kAddrWidgetMsg, reinterpret_cast<void*>(&Hook_WidgetMsg), reinterpret_cast<void**>(&g_origWidgetMsg), "GUIVisual::OnMessage (lobby click focus)");
     ok &= hookFn(kAddrMainMenuShow,    reinterpret_cast<void*>(&Hook_MainMenuShow),       reinterpret_cast<void**>(&g_origMainMenuShow),    "GameMainMenu2::Show");
     ok &= hookFn(kAddrMainTick,        reinterpret_cast<void*>(&Hook_MainTick),           reinterpret_cast<void**>(&g_origMainTick),        "GameApp::MainTick");
     ok &= hookFn(kAddrCarcassApplyDmg, reinterpret_cast<void*>(&Hook_CarcassApplyDamage), reinterpret_cast<void**>(&g_origCarcassApplyDmg), "Carcass::ApplyDamage");
