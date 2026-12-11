@@ -654,8 +654,8 @@ void ExecuteGameLaunch(HWND hwnd) {
     const DWORD pid = GetCurrentProcessId();
     char handoffPath[MAX_PATH] = {};
     char resultPath[MAX_PATH]  = {};
-    std::snprintf(handoffPath, sizeof(handoffPath), "%ssw_mp_handoff_%lu_%u.bin", tempDir, pid, seq);
-    std::snprintf(resultPath, sizeof(resultPath),   "%ssw_mp_result_%lu_%u.bin",  tempDir, pid, seq);
+    std::snprintf(handoffPath, sizeof(handoffPath), "%ssw_mp_handoff_%lu_%lu_%u.bin", tempDir, pid, static_cast<unsigned long>(GetTickCount()), seq);
+    std::snprintf(resultPath, sizeof(resultPath),   "%ssw_mp_result_%lu_%lu_%u.bin",  tempDir, pid, static_cast<unsigned long>(GetTickCount()), seq);
     DeleteFileA(resultPath);
 
     MatchHandoffFile hf{};

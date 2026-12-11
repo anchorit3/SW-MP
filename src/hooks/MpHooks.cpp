@@ -3,7 +3,7 @@
 #include "../net/MpSession.h"
 
 #include <MinHook.h>
-#include <Windows.h>
+#include <windows.h>
 #include <intrin.h>
 #include <algorithm>
 #include <atomic>
@@ -594,7 +594,7 @@ bool TryReadShipTransformSEH(void* carcass, float outPos[3], float outQuat[4]) {
         const float* ori = fnOri(carcass);
         if (!pos || !ori) return false;
         outPos[0] = pos[0]; outPos[1] = pos[1]; outPos[2] = pos[2];
-        outQuat[0] = ori[0]; outQuat[1] = ori[1]; outQuat[2] = ori[2]; outQuat[3] = ori[3];
+        if (outQuat) { outQuat[0] = ori[0]; outQuat[1] = ori[1]; outQuat[2] = ori[2]; outQuat[3] = ori[3]; }
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
