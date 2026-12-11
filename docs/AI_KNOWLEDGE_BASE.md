@@ -21,7 +21,8 @@ Consolidated technical memory from reverse-engineering, implementation, debuggin
   - `OrderType` (1..6): `Move`, `Attack`, `Stop`, `Escort`, `Dock`, `Undock`.
   - `ShipSnapshot` flags include `bDocked` (bit 2) so Host maintains dock/undock truth.
 
-### 1.3 Peer Version Verification & One-Click Auto-Updater (`src/launcher/Updater.h/.cpp`)
+### 1.3 [Removed from this branch] Peer Version Verification & One-Click Auto-Updater (`src/launcher/Updater.h/.cpp`)
+> Historical. The launcher and its updater were deleted on `in-game-lobby`; see `main` history. Version mismatch handling has to be re-implemented in the in-game lobby.
 - **Peer Verification**:
   - `SW-MP` mismatch (or protocol mismatch) **blocks** `Ready` / `Launch Mission` and displays a red warning banner (`#update-bar`) with one-click **UPDATE SW-MP**.
   - `StarWolvesDX11` (`DX12+DXR`) mismatch is **informational** (badge + amber banner + optional **INSTALL DX12** / **UPDATE DX12**), allowing Linux/Proton players without DX12 to still co-op cleanly.
@@ -31,7 +32,8 @@ Consolidated technical memory from reverse-engineering, implementation, debuggin
   - SW-MP update renames locked running binaries to `*.old` (cleaned up on next startup via `CleanupOldUpdateFiles`), preserves `sw_mp.ini`, re-syncs `mod_data/`, and relaunches cleanly.
   - DX12 update/install extracts into `<gameDir>`, preserves existing `sw_dx11.ini`, and stamps `sw_dx12_version.txt`.
 
-### 1.2 Pre-Game Launcher, Hangar & Cross-Platform UI (`src/launcher/`)
+### 1.2 [Removed from this branch] Pre-Game Launcher, Hangar & Cross-Platform UI (`src/launcher/`)
+> Historical. Replaced by `src/starter/` plus the in-game lobby screen (`SwMpLobby.scr`, `docs/GAME_INTERNALS.md` section 8). The fleet rules below still apply to `src/game/HangarCatalog.cpp`.
 - **Hybrid UI Design**:
   - **Windows default**: Embeds Edge WebView2 (`swmp.app` virtual folder mapped to `ui/`, custom assets via `https://swmp.assets/*` intercepted by `WebResourceRequested`, IPC via `window.chrome.webview.postMessage`).
   - **Wine/Proton & Fallback Mode**: Detected via `IsRunningUnderWine()` (`GetProcAddress(GetModuleHandleA("ntdll.dll"), "wine_get_version") != nullptr`), `--browser` CLI flag, or if `LoadLibraryW("WebView2Loader.dll")` / `CreateCoreWebView2EnvironmentWithOptions` fails.
