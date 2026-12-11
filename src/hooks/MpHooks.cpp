@@ -974,7 +974,12 @@ struct LobbyUi {
     void* panelIp   = nullptr;
     void* panelPort = nullptr;
     int   focusIdx  = 0;
+    void* ready[4] = {};    // local*2+remote ready-state texts
     int   shownStatus = -1;
+    int   shownReady = -2;
+    bool  matchWasOn = false;
+    uint32_t seqAtOpen = 0;
+    bool  closing = false;
 };
 LobbyUi g_lobbyUi;
 
@@ -1098,15 +1103,43 @@ void __cdecl Lobby_OnDisconnect(void*) {
     MpSession::RequestDisconnect();
 }
 
+void __cdecl Lobby_OnReady(void*) {
+    const SessionSnapshot snap = MpSession::GetSnapshot();
+    if (!snap.isConnected) {
+        MP_LOG_INFO("[LOBBY] Ready ignored: not connected");
+        return;
+    }
+    MP_LOG_INFO("[LOBBY] Ready toggled -> %d", snap.localReady ? 0 : 1);
+    MpSession::RequestSetReady(!snap.localReady);
+}
+
+void __cdecl Lobby_OnStart(void*) {
+    const SessionSnapshot snap = MpSession::GetSnapshot();
+    if (!snap.isHost || !snap.isConnected || !snap.localReady || !snap.remoteReady) {
+        MP_LOG_INFO("[LOBBY] Start ignored (host=%d connected=%d ready=%d/%d)", snap.isHost, snap.isConnected,
+                    snap.localReady, snap.remoteReady);
+        return;
+    }
+    MP_LOG_INFO("[LOBBY] Start match (mode=%d)", static_cast<int>(snap.customMode));
+    MpSession::RequestLaunchCustomMatch(snap.customMode);
+}
+
 void LobbyRefreshStatus() {
     const SessionSnapshot snap = MpSession::GetSnapshot();
     int which = 0;
     if (snap.isActive) {
         which = snap.isConnected ? 3 : (snap.isHost ? 1 : 2);
     }
-    if (which == g_lobbyUi.shownStatus) return;
-    for (int i = 0; i < 4; ++i) LobbySetVisible(g_lobbyUi.status[i], i == which);
-    g_lobbyUi.shownStatus = which;
+    if (which != g_lobbyUi.shownStatus) {
+        for (int i = 0; i < 4; ++i) LobbySetVisible(g_lobbyUi.status[i], i == which);
+        g_lobbyUi.shownStatus = which;
+    }
+    const int ready = snap.isConnected ? ((snap.localReady ? 2 : 0) | (snap.remoteReady ? 1 : 0)) : -1;
+    if (ready != g_lobbyUi.shownReady) {
+        for (int i = 0; i < 4; ++i) LobbySetVisible(g_lobbyUi.ready[i], i == ready);
+        g_lobbyUi.shownReady = ready;
+        MP_LOG_INFO("[LOBBY] ready line -> %d", ready);
+    }
 }
 
 // ---- Lobby click-to-focus (the engine broadcasts key input to every enabled GUIEdit) ----
@@ -1168,15 +1201,16 @@ void LobbyHookMenu(void* menu) {
     if (!menu) return;
     __try {
         uint8_t* list = reinterpret_cast<uint8_t*>(menu) + 0x178;
-        void* handlers[3] = {reinterpret_cast<void*>(&Lobby_OnHost), reinterpret_cast<void*>(&Lobby_OnJoin),
-                             reinterpret_cast<void*>(&Lobby_OnDisconnect)};
+        void* handlers[5] = {reinterpret_cast<void*>(&Lobby_OnHost), reinterpret_cast<void*>(&Lobby_OnJoin),
+                             reinterpret_cast<void*>(&Lobby_OnDisconnect), reinterpret_cast<void*>(&Lobby_OnReady),
+                             reinterpret_cast<void*>(&Lobby_OnStart)};
         const int count = *reinterpret_cast<int32_t*>(list + 8);
         for (int i = 0; i < count; ++i) {
             reinterpret_cast<void* (__thiscall*)(void*, int)>(kAddrListGet)(list, i);
             void** slot = *reinterpret_cast<void***>(list + 0xC);
             uint8_t* item = slot ? reinterpret_cast<uint8_t*>(*slot) : nullptr;
             if (!item) continue;
-            if (i < 3) *reinterpret_cast<void**>(item + kWidgetClickOff) = handlers[i];
+            if (i < 5) *reinterpret_cast<void**>(item + kWidgetClickOff) = handlers[i];
             *reinterpret_cast<void**>(item + kWidgetHoverOff) = reinterpret_cast<void*>(kAddrMenuHoverCb);
         }
     } __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -1194,6 +1228,8 @@ void LobbyBindWidgets(void* window) {
     g_lobbyUi.panelPort = LobbyFindWidget(window, "pPanelPort");
     static const char* kStatusNames[4] = {"pStatIdle", "pStatHosting", "pStatConnecting", "pStatConnected"};
     for (int i = 0; i < 4; ++i) g_lobbyUi.status[i] = LobbyFindWidget(window, kStatusNames[i]);
+    static const char* kReadyNames[4] = {"pReady00", "pReady01", "pReady10", "pReady11"};
+    for (int i = 0; i < 4; ++i) g_lobbyUi.ready[i] = LobbyFindWidget(window, kReadyNames[i]);
 
     void* menu = LobbyFindWidget(window, "pMenuLobby");
     LobbyHookMenu(menu);
@@ -1207,6 +1243,8 @@ void LobbyBindWidgets(void* window) {
     LobbyEditEnable(g_lobbyUi.editName, true);
     LobbyEditEnable(g_lobbyUi.editIp, true);
     LobbyEditEnable(g_lobbyUi.editPort, true);
+    g_lobbyUi.matchWasOn = snap.arenaMode || snap.coopMode;
+    g_lobbyUi.seqAtOpen = snap.arenaSeq;
     LobbyFocusEdit(0);
     LobbyRefreshStatus();
     MP_LOG_INFO("[LOBBY] Widgets bound (name=%p ip=%p port=%p menu=%p)",
@@ -1534,6 +1572,10 @@ int __fastcall Hook_SetState(void* ecx, void*, int32_t state) {
         state = kStateMainMenu;
     }
     const int ret = g_origSetState(ecx, state);
+    if (state == kStateMainMenu && !g_autoBootEnabled) {
+        g_emptyArenaMapLoaded.store(false, std::memory_order_release);
+        g_pendingAutoLoadArena = false;
+    }
     if (state == kStateMainMenu && g_autoBootEnabled && !g_autoArenaTriggered &&
         !MpSession::IsHeadlessMatchEnded()) {
         g_pendingAutoLoadArena = true;
@@ -3918,6 +3960,23 @@ bool MpHooks::LoadEmptyArenaLevel() {
 
 bool MpHooks::IsEmptyArenaMapLoaded() {
     return g_emptyArenaMapLoaded.load(std::memory_order_acquire);
+}
+
+bool MpHooks::ArenaMapExpected() {
+    return g_emptyArenaMapLoaded.load(std::memory_order_acquire) || !g_autoBootEnabled;
+}
+
+bool MpHooks::MenuLaunchSpawnGate() {
+    if (g_autoBootEnabled) return true; // launcher flow: arena already loaded at boot
+    if (!g_emptyArenaMapLoaded.load(std::memory_order_acquire)) {
+        if (!g_pendingAutoLoadArena) {
+            MP_LOG_INFO("[BOOT] Menu launch: loading mp_arena before spawn");
+            g_pendingAutoLoadArena = true;
+            g_autoLoadWaitTicks = 0;
+        }
+        return false;
+    }
+    return IsArenaReadyForSpawn();
 }
 
 namespace {

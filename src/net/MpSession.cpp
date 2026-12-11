@@ -539,9 +539,9 @@ void ProcessAction(const Action& act) {
             ResetCombatStateLocked();
             g_pendingArenaSeq = g_arenaSeq;
             g_pendingArenaPreset = preset;
-            g_pendingArenaCenter[0] = MpHooks::IsEmptyArenaMapLoaded() ? 0.0f : 12000.0f;
-            g_pendingArenaCenter[1] = MpHooks::IsEmptyArenaMapLoaded() ? 0.0f : 500.0f;
-            g_pendingArenaCenter[2] = MpHooks::IsEmptyArenaMapLoaded()
+            g_pendingArenaCenter[0] = MpHooks::ArenaMapExpected() ? 0.0f : 12000.0f;
+            g_pendingArenaCenter[1] = MpHooks::ArenaMapExpected() ? 0.0f : 500.0f;
+            g_pendingArenaCenter[2] = MpHooks::ArenaMapExpected()
                 ? (static_cast<float>((g_arenaSeq - 1u) % 3u) * 350.0f - 350.0f)
                 : (12000.0f + static_cast<float>((g_arenaSeq - 1u) % 5u) * 600.0f);
             g_currentArenaCenter[0] = g_pendingArenaCenter[0];
@@ -594,9 +594,9 @@ void ProcessAction(const Action& act) {
             ResetCombatStateLocked();
             g_pendingCustomSeq = g_arenaSeq;
             g_pendingCustomPreset = preset;
-            g_pendingCustomCenter[0] = MpHooks::IsEmptyArenaMapLoaded() ? 0.0f : 12000.0f;
-            g_pendingCustomCenter[1] = MpHooks::IsEmptyArenaMapLoaded() ? 0.0f : 500.0f;
-            g_pendingCustomCenter[2] = MpHooks::IsEmptyArenaMapLoaded()
+            g_pendingCustomCenter[0] = MpHooks::ArenaMapExpected() ? 0.0f : 12000.0f;
+            g_pendingCustomCenter[1] = MpHooks::ArenaMapExpected() ? 0.0f : 500.0f;
+            g_pendingCustomCenter[2] = MpHooks::ArenaMapExpected()
                 ? (static_cast<float>((g_arenaSeq - 1u) % 3u) * 350.0f - 350.0f)
                 : (12000.0f + static_cast<float>((g_arenaSeq - 1u) % 5u) * 600.0f);
             g_currentArenaCenter[0] = g_pendingCustomCenter[0];
@@ -1639,7 +1639,7 @@ void MpSession::TickOnGameThread() {
             pauseMode = g_pendingGamePauseMode;
             g_hasPendingGamePause = false;
         }
-        if (g_hasPendingArenaSpawn) {
+        if (g_hasPendingArenaSpawn && (g_headlessMatch || MpHooks::MenuLaunchSpawnGate())) {
             spawnArena = true;
             spawnSeq = g_pendingArenaSeq;
             spawnPreset = g_pendingArenaPreset;
@@ -1648,7 +1648,7 @@ void MpSession::TickOnGameThread() {
             spawnCenter[2] = g_pendingArenaCenter[2];
             g_hasPendingArenaSpawn = false;
         }
-        if (g_hasPendingCustomSpawn) {
+        if (g_hasPendingCustomSpawn && (g_headlessMatch || MpHooks::MenuLaunchSpawnGate())) {
             spawnCustom = true;
             customSeq = g_pendingCustomSeq;
             customPreset = g_pendingCustomPreset;
