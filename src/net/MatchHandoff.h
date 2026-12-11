@@ -1,7 +1,7 @@
 #pragma once
 
 #include "Protocol.h"
-#include <Windows.h>
+#include <windows.h>
 #include <cstdint>
 #include <cstdio>
 

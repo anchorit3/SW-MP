@@ -5,7 +5,7 @@
 #include "../core/Logger.h"
 #include "../hooks/MpHooks.h"
 
-#include <Windows.h>
+#include <windows.h>
 #include <algorithm>
 #include <atomic>
 #include <cmath>

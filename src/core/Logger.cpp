@@ -1,6 +1,6 @@
 #include "Logger.h"
 
-#include <Windows.h>
+#include <windows.h>
 #include <cstdarg>
 #include <cstdio>
 #include <deque>

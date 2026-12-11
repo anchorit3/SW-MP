@@ -153,6 +153,11 @@ target_include_directories(sw_mp_launcher PRIVATE
     "${WEBVIEW2_DIR}/build/native/include"
 )
 
+if(MINGW)
+    # MinGW headers are lowercase on a case-sensitive FS; shims map <Windows.h> etc.
+    target_include_directories(sw_mp_launcher PRIVATE "${CMAKE_SOURCE_DIR}/src/mingw-compat")
+endif()
+
 target_compile_definitions(sw_mp_launcher PRIVATE
     NOMINMAX
     WIN32_LEAN_AND_MEAN

@@ -1,6 +1,6 @@
 #include "Localization.h"
 
-#include <Windows.h>
+#include <windows.h>
 #include <algorithm>
 #include <cstdio>
 #include <fstream>

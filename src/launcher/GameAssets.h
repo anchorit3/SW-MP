@@ -1,7 +1,7 @@
 #pragma once
 
 #include "../game/HangarCatalog.h"
-#include <Windows.h>
+#include <windows.h>
 #include <cstdint>
 #include <string>
 #include <vector>
