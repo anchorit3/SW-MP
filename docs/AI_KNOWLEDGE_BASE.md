@@ -15,10 +15,21 @@ Consolidated technical memory from reverse-engineering, implementation, debuggin
   - `1000..1999`: Fleet 1 (`1001` = Player 1 Mothership)
   - `2000..2999`: Fleet 2 (`2001` = Player 2 Mothership)
   - `3000..3999`: CO-OP Pirate Wave spawns
-- **ENet Protocol (`kProtocolVersion = 14`, UDP default port `27015`)**:
+- **ENet Protocol (`kProtocolVersion = 15`, UDP default port `27015`)**:
   - `MsgType` (1..20): `Hello`, `Chat`, `SetPause`, `SyncState`, `ShipSnapshot`, `PlayerOrder`, `SpawnArena`, `ShipDestroyed`, `WeaponShot`, `MissileLaunch`, `CoopWave`, `FleetConfig`, `HangarBudget`, `LaunchCustom`, `MatchReady`, `LootSpawn`, `LootPickupReq`, `LootCollected`, `UseSpecial`, `ShipLoadoutSync`.
+  - `MsgHello` carries `playerName`, `swMpVersion` (`kSwMpVersion` from `src/core/Version.h`), and `dx12Version` (`localDx12`).
   - `OrderType` (1..6): `Move`, `Attack`, `Stop`, `Escort`, `Dock`, `Undock`.
   - `ShipSnapshot` flags include `bDocked` (bit 2) so Host maintains dock/undock truth.
+
+### 1.3 Peer Version Verification & One-Click Auto-Updater (`src/launcher/Updater.h/.cpp`)
+- **Peer Verification**:
+  - `SW-MP` mismatch (or protocol mismatch) **blocks** `Ready` / `Launch Mission` and displays a red warning banner (`#update-bar`) with one-click **UPDATE SW-MP**.
+  - `StarWolvesDX11` (`DX12+DXR`) mismatch is **informational** (badge + amber banner + optional **INSTALL DX12** / **UPDATE DX12**), allowing Linux/Proton players without DX12 to still co-op cleanly.
+- **GitHub Releases Check & Self-Update (WinHTTP + `miniz`, MSVC & MinGW-w64 compatible)**:
+  - Queries `https://api.github.com/repos/anchorit3/SW-MP/releases/latest` and `https://api.github.com/repos/anchorit3/StarWolvesDX11/releases/latest`.
+  - Detects local DX12 version via `<gameDir>\d3d9.dll` + `sw_dx12_version.txt` (`"none"`, `"legacy"`, or `"vX.Y.Z"`).
+  - SW-MP update renames locked running binaries to `*.old` (cleaned up on next startup via `CleanupOldUpdateFiles`), preserves `sw_mp.ini`, re-syncs `mod_data/`, and relaunches cleanly.
+  - DX12 update/install extracts into `<gameDir>`, preserves existing `sw_dx11.ini`, and stamps `sw_dx12_version.txt`.
 
 ### 1.2 Pre-Game Launcher, Hangar & Cross-Platform UI (`src/launcher/`)
 - **Hybrid UI Design**:
@@ -112,3 +123,5 @@ Beyond the base offsets in `RE_MAP.md`, later sessions reverse-engineered and ve
 - **v0.2.0** (`ced3e77`): Removed all hardcoded paths, added `GameLocator` (Steam VDF + Wine `Z:\home\...`), `LocalWebServer` browser UI fallback for Linux/Wine/Proton, dynamic `WebView2Loader.dll` loading, and bundled `mod_data/` auto-installer.
 - **v0.2.1** (`c9cec37`): Restored `https://swmp.assets/*` routing in WebView2 mode (`body.webview2-mode`) to fix missing icons/textures on Windows.
 - **v0.2.2** (`6a67d28`): Fixed Wine/Proton `InjectDll` 10s deadlock (`WaitForInputIdle`, strict `STILL_ACTIVE` check) and moved `sw_mp.dll` initialization out of `DllMain` into `BootstrapThreadProc`.
+- **Linux MinGW & Wine Stability** (`52fb7dd`, `6d03ccf`): Fixed null `outQuat` write in `TryReadShipTransformSEH`, added tick suffix to handoff filenames to prevent Wine PID collisions, and added MinGW-w64 cross-compile (`scripts/build_linux.sh`, `src/mingw-compat/`) + Proton helper (`scripts/run_linux.sh`).
+- **v0.3.0**: Added Protocol v15 peer version verification (blocking on `SW-MP` mismatch, informational + optional install/update on `StarWolvesDX11` DX12+DXR), WinHTTP GitHub Releases check, and one-click `miniz` self-updater/DX12 installer.

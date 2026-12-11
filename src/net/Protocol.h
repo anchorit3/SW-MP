@@ -5,7 +5,7 @@
 
 namespace swmp {
 
-constexpr uint16_t kProtocolVersion = 14;
+constexpr uint16_t kProtocolVersion = 15;
 
 enum class ArenaPreset : uint8_t {
     Fighters4v4      = 0,
@@ -92,6 +92,8 @@ struct MsgHeader {
 struct MsgHello {
     MsgHeader hdr;
     char      playerName[32];
+    char      swMpVersion[24];
+    char      dx12Version[24];
 };
 
 struct MsgChat {

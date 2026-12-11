@@ -3,7 +3,9 @@
 #include "GameLocator.h"
 #include "LocalWebServer.h"
 #include "Localization.h"
+#include "Updater.h"
 #include "../core/Logger.h"
+#include "../core/Version.h"
 #include "../game/HangarCatalog.h"
 #include "../net/EnetTransport.h"
 #include "../net/MatchHandoff.h"
@@ -37,10 +39,11 @@ namespace {
 constexpr int kClientW = 1240;
 constexpr int kClientH = 740;
 
-constexpr UINT_PTR kUiTimerId   = 1;
-constexpr UINT     kTrayMsgId   = WM_APP + 10;
-constexpr UINT     kMsgHttpCmd  = WM_APP + 20;
-constexpr UINT     kTrayIconUid = 1;
+constexpr UINT_PTR kUiTimerId        = 1;
+constexpr UINT     kTrayMsgId        = WM_APP + 10;
+constexpr UINT     kMsgHttpCmd       = WM_APP + 20;
+constexpr UINT     kMsgUpdateChanged = WM_APP + 21;
+constexpr UINT     kTrayIconUid      = 1;
 
 constexpr int kCtrlOpenBrowser = 1001;
 constexpr int kCtrlCopyUrl     = 1002;
@@ -114,6 +117,9 @@ bool        g_localReady = false;
 bool        g_remoteReady = false;
 bool        g_hasRemoteFleet = false;
 std::string g_remoteName;
+std::string g_remoteSwMpVersion;
+std::string g_remoteDx12Version;
+bool        g_remoteProtocolMismatch = false;
 uint32_t    g_budgetCredits = kDefaultBudgetCredits;
 ArenaPreset g_customMode = ArenaPreset::CoopCustomHangar;
 uint32_t    g_arenaSeq = 0;
@@ -386,12 +392,41 @@ bool InjectDll(HANDLE hProc, const std::string& dllPath) {
 
 // ---------- ENet Pre-Game Networking ----------
 
+void ResetRemotePeerStateLocked() {
+    g_peerNames.clear();
+    g_remoteReady = false;
+    g_hasRemoteFleet = false;
+    g_remoteName.clear();
+    g_remoteSwMpVersion.clear();
+    g_remoteDx12Version.clear();
+    g_remoteProtocolMismatch = false;
+}
+
+bool IsSwMpVersionMismatchLocked() {
+    return g_remoteProtocolMismatch ||
+           (!g_remoteSwMpVersion.empty() && g_remoteSwMpVersion != kSwMpVersion);
+}
+
 void SendHelloLocked(uint32_t peerId) {
     if (!g_transport) return;
+    const UpdateSnapshot upd = Updater::GetSnapshot();
     MsgHello msg{};
     msg.hdr = { MsgType::Hello, 0, kProtocolVersion };
     CopyFixedStr(msg.playerName, sizeof(msg.playerName), g_playerName);
+    CopyFixedStr(msg.swMpVersion, sizeof(msg.swMpVersion), kSwMpVersion);
+    CopyFixedStr(msg.dx12Version, sizeof(msg.dx12Version), upd.localDx12);
     g_transport->Send(peerId, EnetTransport::kChanReliable, &msg, sizeof(msg), true);
+}
+
+void BroadcastHelloLocked() {
+    if (!g_transport || !g_transport->IsConnected()) return;
+    const UpdateSnapshot upd = Updater::GetSnapshot();
+    MsgHello msg{};
+    msg.hdr = { MsgType::Hello, 0, kProtocolVersion };
+    CopyFixedStr(msg.playerName, sizeof(msg.playerName), g_playerName);
+    CopyFixedStr(msg.swMpVersion, sizeof(msg.swMpVersion), kSwMpVersion);
+    CopyFixedStr(msg.dx12Version, sizeof(msg.dx12Version), upd.localDx12);
+    g_transport->Broadcast(EnetTransport::kChanReliable, &msg, sizeof(msg), true);
 }
 
 void BroadcastFleetConfigLocked() {
@@ -418,7 +453,13 @@ void HandleNetPacketLocked(uint32_t peerId, const std::vector<uint8_t>& payload)
     MsgHeader hdr{};
     std::memcpy(&hdr, payload.data(), sizeof(MsgHeader));
     if (hdr.version != kProtocolVersion) {
-        MP_LOG_ERROR("[NET] Protocol mismatch (%u != %u)", hdr.version, kProtocolVersion);
+        g_remoteProtocolMismatch = true;
+        char vbuf[32] = {};
+        std::snprintf(vbuf, sizeof(vbuf), "proto v%u", static_cast<unsigned>(hdr.version));
+        g_remoteSwMpVersion = vbuf;
+        g_localReady = false;
+        ++g_netRev;
+        MP_LOG_ERROR("[NET] Protocol mismatch (partner=%u, local=%u) — update SW-MP!", hdr.version, kProtocolVersion);
         return;
     }
 
@@ -428,10 +469,34 @@ void HandleNetPacketLocked(uint32_t peerId, const std::vector<uint8_t>& payload)
             MsgHello msg{};
             std::memcpy(&msg, payload.data(), sizeof(msg));
             msg.playerName[sizeof(msg.playerName) - 1] = '\0';
+            msg.swMpVersion[sizeof(msg.swMpVersion) - 1] = '\0';
+            msg.dx12Version[sizeof(msg.dx12Version) - 1] = '\0';
             g_peerNames[peerId] = msg.playerName;
             g_remoteName = msg.playerName;
+            g_remoteSwMpVersion = msg.swMpVersion[0] ? msg.swMpVersion : "legacy";
+            g_remoteDx12Version = msg.dx12Version[0] ? msg.dx12Version : "none";
+            g_remoteProtocolMismatch = (g_remoteSwMpVersion != kSwMpVersion);
+            if (g_remoteProtocolMismatch) {
+                g_localReady = false;
+                MP_LOG_ERROR("[VERSION] SW-MP mismatch! You=%s, Partner=%s. Update SW-MP before playing.",
+                             kSwMpVersion, g_remoteSwMpVersion.c_str());
+            } else {
+                MP_LOG_INFO("[LOBBY] %s connected (SW-MP %s, DX12 %s).",
+                            msg.playerName, g_remoteSwMpVersion.c_str(), g_remoteDx12Version.c_str());
+            }
             ++g_netRev;
-            MP_LOG_INFO("[LOBBY] %s connected.", msg.playerName);
+        } else if (payload.size() >= sizeof(MsgHeader) + 32) {
+            char oldName[32] = {};
+            std::memcpy(oldName, payload.data() + sizeof(MsgHeader), 32);
+            oldName[31] = '\0';
+            g_peerNames[peerId] = oldName;
+            g_remoteName = oldName;
+            g_remoteSwMpVersion = "legacy";
+            g_remoteDx12Version = "unknown";
+            g_remoteProtocolMismatch = true;
+            g_localReady = false;
+            ++g_netRev;
+            MP_LOG_ERROR("[VERSION] Partner %s uses an older SW-MP build.", oldName);
         }
         break;
 
@@ -555,10 +620,7 @@ DWORD WINAPI PreGameNetThreadProc(LPVOID) {
                         }
                         ++g_netRev;
                     } else if (ev.type == NetEvent::Type::Disconnected) {
-                        g_peerNames.clear();
-                        g_remoteReady = false;
-                        g_hasRemoteFleet = false;
-                        g_remoteName.clear();
+                        ResetRemotePeerStateLocked();
                         ++g_netRev;
                         if (g_launchPhase == LaunchPhase::Lobby) {
                             MP_LOG_INFO("[LOBBY] Partner disconnected.");
@@ -778,9 +840,7 @@ void HandlePostGameRestore(HWND hwnd) {
         wasHost = g_pendingLaunchIsHost;
         g_launchPhase = LaunchPhase::Lobby;
         g_localReady = false;
-        g_remoteReady = false;
-        g_hasRemoteFleet = false;
-        g_remoteName.clear();
+        ResetRemotePeerStateLocked();
 
         if (hasResult) {
             if (res.creditsEarned > 0) {
@@ -1057,7 +1117,8 @@ std::string BuildStateJson() {
     bool isActive = false, isHost = false, isConnected = false;
     bool localReady = false, remoteReady = false, hasRemote = false;
     bool modInstalled = false;
-    std::string playerName, targetIp, remoteName, gameExe, dllPath;
+    std::string playerName, targetIp, remoteName, remoteSwMp, remoteDx12, gameExe, dllPath;
+    bool swMpMismatch = false;
     uint16_t port = 27015;
     ArenaPreset customMode = ArenaPreset::CoopCustomHangar;
     uint32_t budget = kDefaultBudgetCredits;
@@ -1077,6 +1138,9 @@ std::string BuildStateJson() {
         playerName   = g_playerName;
         targetIp     = g_targetIp;
         remoteName   = g_remoteName;
+        remoteSwMp   = g_remoteSwMpVersion;
+        remoteDx12   = g_remoteDx12Version;
+        swMpMismatch = isConnected && IsSwMpVersionMismatchLocked();
         gameExe      = g_opts.gameExe;
         dllPath      = g_opts.dllPath;
         modInstalled = g_modDataInstalled;
@@ -1090,6 +1154,10 @@ std::string BuildStateJson() {
         summaryW     = g_lastMatchSummaryW;
     }
 
+    const UpdateSnapshot upd = Updater::GetSnapshot();
+    const bool dx12Mismatch = isConnected && !remoteDx12.empty() && !upd.localDx12.empty() &&
+                              (upd.localDx12 != remoteDx12);
+
     const int netState = isConnected
         ? (isHost ? 3 : 4)
         : (isActive ? (isHost ? 1 : 2) : 0);
@@ -1101,8 +1169,8 @@ std::string BuildStateJson() {
     const uint64_t combinedRev = netRev * 1000003ULL + logRev * 1009ULL + catRev;
 
     std::string out;
-    out.reserve(6656);
-    char hdr[512] = {};
+    out.reserve(7168);
+    char hdr[640] = {};
     const bool defaultMuteMusic = (g_opts.autoRole == "join");
     std::snprintf(hdr, sizeof(hdr),
                   "{\"type\":\"state\",\"rev\":%llu,\"catalogRev\":%llu,"
@@ -1111,6 +1179,7 @@ std::string BuildStateJson() {
                   "\"localReady\":%s,\"remoteReady\":%s,\"hasRemoteFleet\":%s,"
                   "\"localSpent\":%u,\"remoteSpent\":%u,\"localUnits\":%u,\"remoteUnits\":%u,"
                   "\"launchPhase\":%d,\"gameExeReady\":%s,\"browserMode\":%s,\"modDataInstalled\":%s,"
+                  "\"swMpMismatch\":%s,\"dx12Mismatch\":%s,"
                   "\"defaultMuteMusic\":%s,",
                   static_cast<unsigned long long>(combinedRev),
                   static_cast<unsigned long long>(catRev),
@@ -1132,6 +1201,8 @@ std::string BuildStateJson() {
                   exeReady ? "true" : "false",
                   g_browserMode ? "true" : "false",
                   modInstalled ? "true" : "false",
+                  swMpMismatch ? "true" : "false",
+                  dx12Mismatch ? "true" : "false",
                   defaultMuteMusic ? "true" : "false");
     out += hdr;
 
@@ -1146,8 +1217,29 @@ std::string BuildStateJson() {
     out += ",\"playerName\":"; AppendJsonEscaped(out, playerName.c_str());
     out += ",\"targetIp\":";   AppendJsonEscaped(out, targetIp.c_str());
     out += ",\"remoteName\":"; AppendJsonEscaped(out, remoteName.c_str());
+    out += ",\"localSwMp\":";  AppendJsonEscaped(out, kSwMpVersion);
+    out += ",\"remoteSwMp\":"; AppendJsonEscaped(out, remoteSwMp.c_str());
+    out += ",\"localDx12\":";  AppendJsonEscaped(out, upd.localDx12.c_str());
+    out += ",\"remoteDx12\":"; AppendJsonEscaped(out, remoteDx12.c_str());
     out += ",\"gameExe\":";    AppendJsonEscaped(out, gameExe.c_str());
     out += ",\"lastMatchSummary\":"; AppendJsonEscapedW(out, summaryW);
+
+    char updBuf[256] = {};
+    std::snprintf(updBuf, sizeof(updBuf),
+                  ",\"update\":{\"checking\":%s,\"checked\":%s,\"swMpUpdateAvail\":%s,\"dx12UpdateAvail\":%s,\"progressPct\":%d,\"restartPending\":%s,",
+                  upd.checking ? "true" : "false",
+                  upd.checked ? "true" : "false",
+                  upd.swMpUpdateAvail ? "true" : "false",
+                  upd.dx12UpdateAvail ? "true" : "false",
+                  upd.progressPct,
+                  upd.restartPending ? "true" : "false");
+    out += updBuf;
+    out += "\"latestSwMp\":";  AppendJsonEscaped(out, upd.latestSwMp.c_str());
+    out += ",\"latestDx12\":"; AppendJsonEscaped(out, upd.latestDx12.c_str());
+    out += ",\"busyTarget\":"; AppendJsonEscaped(out, upd.busyTarget.c_str());
+    out += ",\"statusText\":"; AppendJsonEscaped(out, upd.statusText.c_str());
+    out += ",\"errorText\":";  AppendJsonEscaped(out, upd.errorText.c_str());
+    out.push_back('}');
     out += ",\"localFleet\":";  out += BuildFleetJson(localFleet);
     out += ",\"remoteFleet\":"; out += BuildFleetJson(remoteFleet);
 
@@ -1267,14 +1359,17 @@ bool ApplyNewGameExePath(HWND hwnd, const std::string& rawPath, bool saveIni) {
     const ModInstallResult mr = InstallModDataToGameDir(GetExeDir(), norm);
     {
         std::lock_guard<std::mutex> assetLock(g_assetsMutex);
-        GameAssets::Shutdown();
+        Updater::Shutdown();
+    GameAssets::Shutdown();
         GameAssets::Init(norm);
         GameAssets::LoadGameLocale(Localization::GetCurrentLanguage().gameLocFolder);
     }
+    Updater::RefreshLocalDx12(norm);
     {
         std::lock_guard<std::mutex> lock(g_netMutex);
         g_opts.gameExe = norm;
         g_modDataInstalled = mr.sourceFound && (mr.failed == 0);
+        BroadcastHelloLocked();
         ++g_netRev;
     }
     if (saveIni) {
@@ -1398,11 +1493,8 @@ void HandleWebMessage(HWND hwnd, const std::string& json) {
             g_playerName = nm;
             g_port = static_cast<uint16_t>(std::clamp<int64_t>(prt, 1024, 65535));
             g_autoActionArmed = false;
-            g_peerNames.clear();
+            ResetRemotePeerStateLocked();
             g_localReady = false;
-            g_remoteReady = false;
-            g_hasRemoteFleet = false;
-            g_remoteName.clear();
             if (g_transport && g_transport->StartHost(g_port, 4)) {
                 MP_LOG_INFO("[LOBBY] Hosting on UDP %u as '%s'", g_port, g_playerName.c_str());
             }
@@ -1423,11 +1515,8 @@ void HandleWebMessage(HWND hwnd, const std::string& json) {
             g_targetIp = ip;
             g_port = static_cast<uint16_t>(std::clamp<int64_t>(prt, 1024, 65535));
             g_autoActionArmed = false;
-            g_peerNames.clear();
+            ResetRemotePeerStateLocked();
             g_localReady = false;
-            g_remoteReady = false;
-            g_hasRemoteFleet = false;
-            g_remoteName.clear();
             if (!g_fleetUserModified) {
                 g_localFleet = MakeStarterFleet(g_budgetCredits, true);
             }
@@ -1445,11 +1534,8 @@ void HandleWebMessage(HWND hwnd, const std::string& json) {
             std::lock_guard<std::mutex> lock(g_netMutex);
             g_autoActionArmed = false;
             if (g_transport) g_transport->Disconnect();
-            g_peerNames.clear();
+            ResetRemotePeerStateLocked();
             g_localReady = false;
-            g_remoteReady = false;
-            g_hasRemoteFleet = false;
-            g_remoteName.clear();
             ++g_netRev;
             MP_LOG_INFO("[LOBBY] Disconnected.");
         }
@@ -1715,7 +1801,10 @@ void HandleWebMessage(HWND hwnd, const std::string& json) {
             std::lock_guard<std::mutex> lock(g_netMutex);
             if (g_transport && g_transport->IsConnected()) {
                 const uint32_t spent = ComputeFleetCost(g_localFleet);
-                if (!g_localReady && spent > g_budgetCredits) {
+                if (IsSwMpVersionMismatchLocked()) {
+                    MP_LOG_ERROR("[VERSION] SW-MP version mismatch (%s != %s) — update SW-MP first!",
+                                 kSwMpVersion, g_remoteSwMpVersion.c_str());
+                } else if (!g_localReady && spent > g_budgetCredits) {
                     MP_LOG_ERROR("[HANGAR] Over budget (%u > %u)", spent, g_budgetCredits);
                 } else {
                     g_localReady = !g_localReady;
@@ -1734,6 +1823,7 @@ void HandleWebMessage(HWND hwnd, const std::string& json) {
         {
             std::lock_guard<std::mutex> lock(g_netMutex);
             if (g_transport && g_transport->IsConnected() && g_transport->IsHost() &&
+                !IsSwMpVersionMismatchLocked() &&
                 g_localReady && g_remoteReady && g_hasRemoteFleet &&
                 ComputeFleetCost(g_localFleet) <= g_budgetCredits &&
                 ComputeFleetCost(g_remoteFleet) <= g_budgetCredits) {
@@ -1783,6 +1873,46 @@ void HandleWebMessage(HWND hwnd, const std::string& json) {
             }
         }
         PushStateIfChanged();
+        return;
+    }
+    if (cmd == "checkUpdates") {
+        Updater::CheckForUpdatesAsync();
+        return;
+    }
+    if (cmd == "updateSwMp") {
+        if (g_gameProc) {
+            MP_LOG_ERROR("[UPDATER] Close Star Wolves before updating SW-MP.");
+            PushStateIfChanged();
+            return;
+        }
+        Updater::StartUpdateSwMpAsync(g_opts.forceBrowser, [hwnd]() {
+            if (hwnd && !g_shuttingDown.load()) {
+                PostMessageW(hwnd, WM_CLOSE, 0, 0);
+            }
+        });
+        return;
+    }
+    if (cmd == "updateDx12") {
+        if (g_gameProc) {
+            MP_LOG_ERROR("[UPDATER] Close Star Wolves before installing/updating DX12.");
+            PushStateIfChanged();
+            return;
+        }
+        std::string gameExe;
+        {
+            std::lock_guard<std::mutex> lock(g_netMutex);
+            gameExe = g_opts.gameExe;
+        }
+        if (!FileExistsPath(gameExe)) {
+            MP_LOG_ERROR("[UPDATER] Locate StarWolves.exe first.");
+            PushStateIfChanged();
+            return;
+        }
+        Updater::StartUpdateDx12Async(gameExe, []() {
+            std::lock_guard<std::mutex> lock(g_netMutex);
+            BroadcastHelloLocked();
+            ++g_netRev;
+        });
         return;
     }
 }
@@ -2368,6 +2498,10 @@ LRESULT CALLBACK ClientWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam
         return 0;
     }
 
+    case kMsgUpdateChanged:
+        PushStateIfChanged();
+        return 0;
+
     case WM_COMMAND: {
         const int id = LOWORD(wParam);
         if (id == kCtrlOpenBrowser && g_webServer.IsRunning()) {
@@ -2469,6 +2603,7 @@ int RunClientWindowApp(const ClientLaunchOptions& opts) {
     g_modDataInstalled = false;
     Logger::Init(GetModuleHandleA(nullptr), LogLevel::Info);
 
+    Updater::CleanupOldUpdateFiles(GetExeDir());
     if (FileExistsPath(g_opts.gameExe)) {
         const ModInstallResult mr = InstallModDataToGameDir(GetExeDir(), g_opts.gameExe);
         g_modDataInstalled = mr.sourceFound && (mr.failed == 0);
@@ -2478,6 +2613,17 @@ int RunClientWindowApp(const ClientLaunchOptions& opts) {
     const std::string prefLang = GameAssets::HasPolishLocOnDisk() ? "pl" : "en";
     Localization::Init(GetExeDir() + "lang", prefLang);
     GameAssets::LoadGameLocale(Localization::GetCurrentLanguage().gameLocFolder);
+
+    Updater::Init(GetExeDir(), opts.gameExe, []() {
+        {
+            std::lock_guard<std::mutex> lock(g_netMutex);
+            ++g_netRev;
+        }
+        if (g_hwnd && !g_shuttingDown.load()) {
+            PostMessageW(g_hwnd, kMsgUpdateChanged, 0, 0);
+        }
+    });
+    Updater::CheckForUpdatesAsync();
 
     {
         std::lock_guard<std::mutex> lock(g_netMutex);
@@ -2565,6 +2711,7 @@ int RunClientWindowApp(const ClientLaunchOptions& opts) {
         CloseHandle(g_gameProc);
         g_gameProc = nullptr;
     }
+    Updater::Shutdown();
     GameAssets::Shutdown();
     Logger::Shutdown();
     CoUninitialize();

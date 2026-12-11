@@ -3,6 +3,7 @@
 #include "MatchHandoff.h"
 #include "Protocol.h"
 #include "../core/Logger.h"
+#include "../core/Version.h"
 #include "../hooks/MpHooks.h"
 
 #include <windows.h>
@@ -267,6 +268,8 @@ void SendHello(uint32_t peerId) {
     MsgHello msg{};
     msg.hdr = { MsgType::Hello, 0, kProtocolVersion };
     CopyStr(msg.playerName, sizeof(msg.playerName), g_playerName);
+    CopyStr(msg.swMpVersion, sizeof(msg.swMpVersion), kSwMpVersion);
+    CopyStr(msg.dx12Version, sizeof(msg.dx12Version), "in-game");
     g_transport->Send(peerId, EnetTransport::kChanReliable, &msg, sizeof(msg), true);
 }
 

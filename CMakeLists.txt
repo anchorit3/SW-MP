@@ -141,6 +141,7 @@ add_executable(sw_mp_launcher WIN32
     src/launcher/ClientWindow.cpp
     src/launcher/GameLocator.cpp
     src/launcher/LocalWebServer.cpp
+    src/launcher/Updater.cpp
     src/launcher/Localization.cpp
     src/launcher/GameAssets.cpp
     src/game/HangarCatalog.cpp
@@ -172,6 +173,7 @@ target_link_libraries(sw_mp_launcher PRIVATE
     enet_static
     miniz
     ws2_32
+    winhttp
     winmm
     user32
     gdi32

@@ -1082,6 +1082,33 @@
     binPill.title = state.gameExe || tr('lobby.game_path_hint', 'Click to locate StarWolves.exe');
     binPill.classList.toggle('bad', !state.gameExeReady);
 
+    const upd = state.update || {};
+    const swPill = $('pill-swmp-ver');
+    if (swPill) {
+      swPill.textContent = `SW-MP ${state.localSwMp || ''}${upd.latestSwMp ? ` / ${upd.latestSwMp}` : ''}`;
+      swPill.className = 'info-pill ' + (state.swMpMismatch ? 'bad' : (upd.swMpUpdateAvail ? 'warn' : 'green'));
+    }
+    const dxPill = $('pill-dx12-ver');
+    if (dxPill) {
+      const dxLoc = (state.localDx12 && state.localDx12 !== 'none') ? state.localDx12 : tr('upd.dx12_none', 'Not installed');
+      dxPill.textContent = `DX12 ${dxLoc}${upd.latestDx12 ? ` / ${upd.latestDx12}` : ''}`;
+      dxPill.className = 'info-pill ' + (state.dx12Mismatch || upd.dx12UpdateAvail ? 'warn' : (state.localDx12 && state.localDx12 !== 'none' ? 'green' : ''));
+    }
+    const btnCheckUpd = $('btn-check-updates');
+    if (btnCheckUpd) {
+      btnCheckUpd.disabled = !!(upd.checking || upd.busyTarget);
+      btnCheckUpd.textContent = upd.checking ? tr('upd.checking', 'CHECKING...') : tr('upd.btn_check', 'CHECK UPDATES');
+    }
+    const btnLobbyDx12 = $('btn-install-dx12');
+    if (btnLobbyDx12) {
+      const canDx12Act = !!state.gameExeReady && !!upd.latestDx12 && !upd.busyTarget
+        && (!state.localDx12 || state.localDx12 === 'none' || upd.dx12UpdateAvail);
+      btnLobbyDx12.classList.toggle('hidden', !canDx12Act);
+      btnLobbyDx12.textContent = (state.localDx12 && state.localDx12 !== 'none')
+        ? tr('upd.btn_update_dx12', 'UPDATE DX12')
+        : tr('upd.btn_install_dx12', 'INSTALL DX12');
+    }
+
     const postEl = $('post-banner');
     if (state.lastMatchSummary) {
       postEl.textContent = state.lastMatchSummary;
@@ -1183,6 +1210,9 @@
     pCard.className = 'player-card right';
     pDot.className = 'status-dot';
     const pLabel = state.remoteName || tr('card.partner', 'PARTNER');
+    const verTag = (state.remoteSwMp || state.remoteDx12)
+      ? `  •  SW:${state.remoteSwMp || '?'} DX12:${state.remoteDx12 || '?'}`
+      : '';
     if (!state.isConnected) {
       $('partner-title').textContent = `${tr('card.partner', 'PARTNER')} — ${tr('status.offline', 'OFFLINE')}`;
       $('partner-summary').textContent = tr('card.waiting_partner', 'Waiting...');
@@ -1190,13 +1220,13 @@
       pCard.classList.add('ready');
       pDot.classList.add('ready');
       $('partner-title').textContent = `${pLabel} — ${tr('status.ready', 'READY')}`;
-      $('partner-summary').textContent = `${trFmt('hangar.units_short', state.remoteUnits || 1)}  •  ${fmtCr(state.remoteSpent)} ${cr}`;
+      $('partner-summary').textContent = `${trFmt('hangar.units_short', state.remoteUnits || 1)}  •  ${fmtCr(state.remoteSpent)} ${cr}${verTag}`;
     } else {
       pDot.classList.add('wait');
       $('partner-title').textContent = `${pLabel} — ${tr('status.configuring', 'CONFIGURING')}`;
       $('partner-summary').textContent = state.hasRemoteFleet
-        ? `${trFmt('hangar.units_short', state.remoteUnits || 1)}  •  ${fmtCr(state.remoteSpent)} ${cr}`
-        : tr('card.waiting_partner', 'Waiting...');
+        ? `${trFmt('hangar.units_short', state.remoteUnits || 1)}  •  ${fmtCr(state.remoteSpent)} ${cr}${verTag}`
+        : `${tr('card.waiting_partner', 'Waiting...')}${verTag}`;
     }
 
     const rBtn = $('btn-ready');
@@ -1214,6 +1244,10 @@
       rBtn.disabled = true;
       rBtn.className = 'btn-chamfer ready-btn sfx-hover';
       rBtn.textContent = tr('btn.connect_first', 'CONNECT FIRST');
+    } else if (state.swMpMismatch) {
+      rBtn.disabled = true;
+      rBtn.className = 'btn-chamfer ready-btn sfx-hover';
+      rBtn.textContent = tr('btn.swmp_mismatch', 'SW-MP MISMATCH');
     } else if (localOver && !state.localReady) {
       rBtn.disabled = true;
       rBtn.className = 'btn-chamfer ready-btn sfx-hover';
@@ -1228,12 +1262,15 @@
       rBtn.textContent = tr('btn.mark_ready', 'MARK READY');
     }
 
-    const bothReady = state.isConnected && state.localReady && state.remoteReady && state.hasRemoteFleet
+    const bothReady = state.isConnected && !state.swMpMismatch && state.localReady && state.remoteReady && state.hasRemoteFleet
       && !localOver && (state.remoteSpent <= state.budgetCredits) && state.gameExeReady;
 
     if (!state.isConnected) {
       lBtn.disabled = true;
       lBtn.textContent = tr('btn.waiting_partner', 'WAITING FOR PARTNER');
+    } else if (state.swMpMismatch) {
+      lBtn.disabled = true;
+      lBtn.textContent = tr('btn.swmp_mismatch', 'SW-MP MISMATCH');
     } else if (!bothReady) {
       lBtn.disabled = true;
       lBtn.textContent = state.gameExeReady ? tr('btn.need_both_ready', 'NEED BOTH READY') : tr('lobby.game_missing', 'EXE MISSING');
@@ -1244,6 +1281,58 @@
       lBtn.disabled = true;
       lBtn.textContent = tr('btn.both_ready_host', 'BOTH READY (HOST LAUNCHES)');
     }
+  }
+
+  function renderUpdateBar() {
+    if (!catalog || !state) return;
+    const bar = $('update-bar');
+    const msgEl = $('update-msg');
+    const progWrap = $('update-prog-wrap');
+    const progFill = $('update-prog-fill');
+    const btnSw = $('btn-upd-swmp');
+    const btnDx = $('btn-upd-dx12');
+    const u = state.update || {};
+
+    const showSwBtn = !!u.swMpUpdateAvail && !u.busyTarget && !state.launchPhase;
+    const showDxBtn = !!state.gameExeReady && !!u.latestDx12 && !u.busyTarget && !state.launchPhase
+      && (!!u.dx12UpdateAvail || (!!state.dx12Mismatch && (!state.localDx12 || state.localDx12 === 'none')));
+
+    btnSw.classList.toggle('hidden', !showSwBtn);
+    btnDx.classList.toggle('hidden', !showDxBtn);
+    btnSw.textContent = trFmt('upd.btn_update_swmp_ver', u.latestSwMp || '');
+    btnDx.textContent = (!state.localDx12 || state.localDx12 === 'none')
+      ? trFmt('upd.btn_install_dx12_ver', u.latestDx12 || '')
+      : trFmt('upd.btn_update_dx12_ver', u.latestDx12 || '');
+
+    progWrap.classList.toggle('hidden', !u.busyTarget);
+    progFill.style.width = `${Math.max(0, Math.min(100, u.progressPct || 0))}%`;
+
+    const msgs = [];
+    if (u.busyTarget) {
+      msgs.push(`${u.statusText || 'Updating...'} (${u.progressPct || 0}%)`);
+    } else {
+      if (state.swMpMismatch) {
+        msgs.push(trFmt('upd.swmp_mismatch_msg', state.localSwMp || '?', state.remoteSwMp || '?'));
+      }
+      if (u.swMpUpdateAvail) {
+        msgs.push(trFmt('upd.swmp_avail_msg', state.localSwMp || '', u.latestSwMp || ''));
+      }
+      if (state.dx12Mismatch) {
+        msgs.push(trFmt('upd.dx12_mismatch_msg', state.localDx12 || 'none', state.remoteDx12 || 'none'));
+      }
+      if (u.dx12UpdateAvail) {
+        msgs.push(trFmt('upd.dx12_avail_msg', state.localDx12 || '', u.latestDx12 || ''));
+      }
+      if (u.errorText) {
+        msgs.push(u.errorText);
+      }
+    }
+
+    const visible = msgs.length > 0 || showSwBtn || showDxBtn;
+    bar.classList.toggle('hidden', !visible);
+    bar.classList.toggle('mismatch', !!state.swMpMismatch);
+    bar.classList.toggle('warn', !state.swMpMismatch && (!!state.dx12Mismatch || !!u.errorText));
+    msgEl.textContent = msgs.join('   |   ');
   }
 
   function handleStateAudioTransitions() {
@@ -1280,6 +1369,7 @@
   function renderAll() {
     handleStateAudioTransitions();
     renderHeaderAndStrip();
+    renderUpdateBar();
     renderRosterList();
     renderHangarBlueprint();
     renderLobbyTab();
@@ -1357,6 +1447,10 @@
     $('btn-browse-game').onclick = triggerBrowseGame;
     $('btn-locate-game').onclick = triggerBrowseGame;
     $('pill-game-bin').onclick = triggerBrowseGame;
+    $('btn-upd-swmp').onclick = () => { AudioEngine.playSfx('sfx_click'); post({ cmd: 'updateSwMp' }); };
+    $('btn-upd-dx12').onclick = () => { AudioEngine.playSfx('sfx_click'); post({ cmd: 'updateDx12' }); };
+    $('btn-install-dx12').onclick = () => { AudioEngine.playSfx('sfx_click'); post({ cmd: 'updateDx12' }); };
+    $('btn-check-updates').onclick = () => { AudioEngine.playSfx('sfx_click'); post({ cmd: 'checkUpdates' }); };
 
     $('sel-mode').onchange = (e) => {
       AudioEngine.playSfx('sfx_select');

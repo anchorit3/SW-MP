@@ -1110,6 +1110,54 @@ body.browser-mode .top-bar { cursor: default; }
 }
 .info-pill.green { border-color: var(--sw-green); color: var(--sw-green); }
 .info-pill.bad { border-color: var(--sw-red); color: #ff9c94; }
+.info-pill.warn { border-color: #ffc040; color: #ffd97a; }
+
+.update-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 5px 12px;
+  min-height: 34px;
+  border-color: rgba(64, 224, 224, 0.55);
+  position: relative;
+  z-index: 2;
+}
+.update-bar.mismatch {
+  border-color: var(--sw-red);
+  background: rgba(68, 16, 16, 0.84);
+}
+.update-bar.warn {
+  border-color: #ffc040;
+  background: rgba(48, 36, 12, 0.82);
+}
+.update-msg {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--sw-std);
+  flex: 1;
+}
+.update-bar.mismatch .update-msg { color: #ffb4ad; }
+.update-bar.warn .update-msg { color: #ffe08a; }
+.update-prog {
+  width: 140px;
+  height: 8px;
+  border-radius: 4px;
+  background: rgba(8, 22, 24, 0.9);
+  border: 1px solid rgba(96, 192, 192, 0.45);
+  overflow: hidden;
+}
+.update-prog-fill {
+  height: 100%;
+  width: 0%;
+  background: linear-gradient(90deg, #40c0ff, #50ff98);
+  transition: width 0.15s ease;
+}
+.update-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
 
 .post-banner {
   margin: 7px 12px 0 12px;
