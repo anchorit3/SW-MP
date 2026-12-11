@@ -6,6 +6,10 @@
 #include "../core/Version.h"
 #include "../hooks/MpHooks.h"
 
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+
 #include <windows.h>
 #include <algorithm>
 #include <atomic>
@@ -39,6 +43,7 @@ enum class PendingOp : uint8_t {
     SendMatchReady,
     SendSpecial,
     SendShipLoadout,
+    SendFlightSync,
 };
 
 struct Action {
@@ -55,6 +60,7 @@ struct Action {
     uint32_t    specialType = 0;
     bool        specialIsComplex = false;
     MsgShipLoadoutSync loadoutMsg{};
+    MsgFlightSync flightMsg{};
 };
 
 struct RemoteShipTarget {
@@ -77,6 +83,7 @@ std::unordered_map<uint32_t, RemoteShipTarget> g_remoteTargets;
 std::vector<MsgPlayerOrder> g_pendingRemoteOrders;
 std::vector<MsgUseSpecial> g_pendingRemoteSpecials;
 std::vector<MsgShipLoadoutSync> g_pendingRemoteLoadouts;
+std::vector<MsgFlightSync> g_pendingRemoteFlights;
 std::atomic<bool> g_pendingSendLocalLoadouts{false};
 int32_t g_pendingGameCreditDelta = 0;
 std::unordered_set<uint32_t> g_hostSeenAliveIds;
@@ -207,6 +214,7 @@ void ResetCombatStateLocked() {
     g_pendingRemoteOrders.clear();
     g_pendingRemoteSpecials.clear();
     g_pendingRemoteLoadouts.clear();
+    g_pendingRemoteFlights.clear();
     g_pendingSendLocalLoadouts.store(false, std::memory_order_release);
     g_pendingGameCreditDelta = 0;
     MpHooks::ResetDockingStationState();
@@ -637,6 +645,12 @@ void ProcessAction(const Action& act) {
             g_transport->Broadcast(EnetTransport::kChanReliable, &act.loadoutMsg, sizeof(act.loadoutMsg), true);
         }
         break;
+
+    case PendingOp::SendFlightSync:
+        if (g_transport->IsConnected()) {
+            g_transport->Broadcast(EnetTransport::kChanReliable, &act.flightMsg, sizeof(act.flightMsg), true);
+        }
+        break;
     }
 }
 
@@ -967,7 +981,7 @@ void HandlePacket(uint32_t peerId, const std::vector<uint8_t>& payload) {
                 g_lootById.erase(it);
 
                 g_headlessCreditsEarned += static_cast<int32_t>(loot.creditValue);
-                g_budgetCredits = std::min(kMaxBudgetCredits, g_budgetCredits + loot.creditValue);
+                g_budgetCredits = (std::min)(kMaxBudgetCredits, g_budgetCredits + loot.creditValue);
                 g_pendingGameCreditDelta += static_cast<int32_t>(loot.creditValue);
                 ++g_hangarRevision;
                 PersistHeadlessResultLocked();
@@ -1040,6 +1054,21 @@ void HandlePacket(uint32_t peerId, const std::vector<uint8_t>& payload) {
                         msg.modules[i][31] = '\0';
                     }
                     g_pendingRemoteLoadouts.push_back(msg);
+                }
+            }
+        }
+        break;
+
+    case MsgType::FlightSync:
+        if (g_transport && g_syncEnabled && g_arenaMode && payload.size() >= sizeof(MsgFlightSync)) {
+            MsgFlightSync msg{};
+            std::memcpy(&msg, payload.data(), sizeof(msg));
+            if (msg.memberCount > 0 && msg.memberCount <= kMaxSyncedFlightMembers) {
+                const bool validOwner = g_transport->IsHost()
+                    ? IsFleet2NetId(msg.memberNetIds[0])
+                    : IsFleet1NetId(msg.memberNetIds[0]);
+                if (validOwner) {
+                    g_pendingRemoteFlights.push_back(msg);
                 }
             }
         }
@@ -1636,6 +1665,7 @@ void MpSession::TickOnGameThread() {
     std::vector<void*> lootRemovals;
     std::vector<MsgLootSpawn> clientLootSpawns;
     std::vector<MsgShipLoadoutSync> remoteLoadouts;
+    std::vector<MsgFlightSync> remoteFlights;
     uint32_t customBudget = kDefaultBudgetCredits;
     int32_t creditDelta = 0;
 
@@ -1645,6 +1675,10 @@ void MpSession::TickOnGameThread() {
         if (g_pendingGameCreditDelta != 0) {
             creditDelta = g_pendingGameCreditDelta;
             g_pendingGameCreditDelta = 0;
+        }
+        if (!g_pendingRemoteFlights.empty()) {
+            remoteFlights = std::move(g_pendingRemoteFlights);
+            g_pendingRemoteFlights.clear();
         }
         if (!g_pendingRemoteLoadouts.empty()) {
             remoteLoadouts = std::move(g_pendingRemoteLoadouts);
@@ -1877,6 +1911,20 @@ void MpSession::TickOnGameThread() {
         }
     }
 
+    // Apply remote flight group merges/splits before executing orders
+    if (!remoteFlights.empty() && !spawnArena && !spawnCustom) {
+        for (const auto& msg : remoteFlights) {
+            std::vector<uint32_t> members;
+            members.reserve(msg.memberCount);
+            for (uint8_t i = 0; i < msg.memberCount && i < kMaxSyncedFlightMembers; ++i) {
+                if (msg.memberNetIds[i] != 0u) {
+                    members.push_back(msg.memberNetIds[i]);
+                }
+            }
+            MpHooks::ApplyRemoteFlightGroup(members);
+        }
+    }
+
     // 1. Clear stale pre-sync orders on Client & execute incoming orders
     if (clearClientOrders || !remoteOrders.empty()) {
         std::unordered_map<uint32_t, void*> entityMap;
@@ -2008,7 +2056,7 @@ void MpSession::TickOnGameThread() {
                 act.op = PendingOp::SendShipLoadout;
                 act.loadoutMsg.hdr = { MsgType::ShipLoadoutSync, 0, kProtocolVersion };
                 act.loadoutMsg.shipNetId = netId;
-                const size_t cnt = std::min(mods.size(), kMaxSyncedModulesPerShip);
+                const size_t cnt = (std::min)(mods.size(), kMaxSyncedModulesPerShip);
                 act.loadoutMsg.moduleCount = static_cast<uint8_t>(cnt);
                 for (size_t i = 0; i < cnt; ++i) {
                     CopyStr(act.loadoutMsg.modules[i], sizeof(act.loadoutMsg.modules[i]), mods[i]);
@@ -2071,7 +2119,7 @@ void MpSession::TickOnGameThread() {
             constexpr size_t kChunkMax = 30;
             std::vector<uint8_t> pkt;
             for (size_t offset = 0; offset < states.size(); offset += kChunkMax) {
-                const size_t cnt = std::min(kChunkMax, states.size() - offset);
+                const size_t cnt = (std::min)(kChunkMax, states.size() - offset);
                 pkt.resize(sizeof(MsgShipSnapshotHeader) + cnt * sizeof(ShipStateEntry));
                 MsgShipSnapshotHeader hdr{};
                 hdr.hdr = { MsgType::ShipSnapshot, 0, kProtocolVersion };
@@ -2165,7 +2213,7 @@ void MpSession::TickOnGameThread() {
                 const uint32_t id = g_nextLootId++;
                 const char* mName = c.moduleName[0] ? c.moduleName : "Cargo_crate";
                 const uint32_t val = (c.nativeCost > 0u)
-                    ? std::max(500u, c.nativeCost)
+                    ? (std::max)(500u, c.nativeCost)
                     : LookupSalvageCreditValue(mName);
 
                 TrackedLoot tl{};
@@ -2209,7 +2257,7 @@ void MpSession::TickOnGameThread() {
                 }
 
                 g_headlessCreditsEarned += static_cast<int32_t>(loot.creditValue);
-                g_budgetCredits = std::min(kMaxBudgetCredits, g_budgetCredits + loot.creditValue);
+                g_budgetCredits = (std::min)(kMaxBudgetCredits, g_budgetCredits + loot.creditValue);
                 g_pendingGameCreditDelta += static_cast<int32_t>(loot.creditValue);
                 ++g_hangarRevision;
                 PersistHeadlessResultLocked();
@@ -2339,7 +2387,7 @@ void MpSession::TickOnGameThread() {
                             scenarioWaveNum = g_coopWave;
                             if (isHost && g_coopNextWaveAtMs == 0) {
                                 g_coopNextWaveAtMs = now + 10000;
-                                g_budgetCredits = std::min(kMaxBudgetCredits, g_budgetCredits + 25000u);
+                                g_budgetCredits = (std::min)(kMaxBudgetCredits, g_budgetCredits + 25000u);
                                 ++g_hangarRevision;
                                 g_pendingActions.push_back({ PendingOp::SendHangarBudget });
                                 char banner[192] = {};
@@ -2371,7 +2419,7 @@ void MpSession::TickOnGameThread() {
                             pendingScenarioEvt = CoopScenarioEvent::Victory;
                             scenarioWaveNum = kCoopMaxWaves;
                             if (isHost) {
-                                g_budgetCredits = std::min(kMaxBudgetCredits, g_budgetCredits + 75000u);
+                                g_budgetCredits = (std::min)(kMaxBudgetCredits, g_budgetCredits + 75000u);
                                 ++g_hangarRevision;
                                 g_pendingActions.push_back({ PendingOp::SendHangarBudget });
                             }
@@ -2460,6 +2508,28 @@ void MpSession::TickOnGameThread() {
                                         endCredits, endIsCoop, endIsDraw);
         }
     }
+}
+
+void MpSession::OnLocalFlightChanged(const std::vector<uint32_t>& memberNetIds) {
+    if (memberNetIds.empty()) return;
+    std::lock_guard<std::mutex> lock(g_stateMutex);
+    if (!g_syncEnabled || !g_arenaMode || !g_transport || !g_transport->IsConnected()) {
+        return;
+    }
+    // Coalesce rapid AddShip calls within the same UI merge into the latest state
+    if (!g_pendingActions.empty() && g_pendingActions.back().op == PendingOp::SendFlightSync) {
+        g_pendingActions.pop_back();
+    }
+    Action act{};
+    act.op = PendingOp::SendFlightSync;
+    act.flightMsg.hdr = { MsgType::FlightSync, 0, kProtocolVersion };
+    const size_t cnt = (std::min)(memberNetIds.size(), kMaxSyncedFlightMembers);
+    act.flightMsg.memberCount = static_cast<uint8_t>(cnt);
+    for (size_t i = 0; i < cnt; ++i) {
+        act.flightMsg.memberNetIds[i] = memberNetIds[i];
+    }
+    g_pendingActions.push_back(act);
+    MP_LOG_INFO("[FLIGHT] Local flight changed (%zu ships, leader=#%u)", cnt, memberNetIds[0]);
 }
 
 SessionSnapshot MpSession::GetSnapshot() {

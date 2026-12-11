@@ -95,6 +95,8 @@ public:
     static void OnHostSpecialExecuted(uint32_t casterNetId, uint32_t targetNetId, uint32_t actionType, bool isComplex);
     static void OnLocalHangarClosed();
     static void TickOnGameThread();
+    
+    static void OnLocalFlightChanged(const std::vector<uint32_t>& memberNetIds);
 
     static SessionSnapshot GetSnapshot();
 };

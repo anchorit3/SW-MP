@@ -11,3 +11,4 @@ out/
 dist/
 build-linux-dll/
 scripts/local.env
+scripts/127.0.0.1
