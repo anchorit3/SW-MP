@@ -21,4 +21,9 @@ struct ClientLaunchOptions {
 
 int RunClientWindowApp(const ClientLaunchOptions& opts);
 
+// Starts StarWolves.exe with sw_mp.dll injected and returns immediately; the
+// player reaches multiplayer through the "Multiplayer" item of the in-game main
+// menu (no web/Win32 launcher UI). Returns 0 on success.
+int RunMenuLaunch(const ClientLaunchOptions& opts);
+
 } // namespace swmp

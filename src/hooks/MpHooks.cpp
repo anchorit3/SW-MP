@@ -922,6 +922,153 @@ void EnsureDockLuaCallbacksRegisteredSEH() {
     }
 }
 
+// ---------------------------------------------------------------------------
+// In-game lobby: "Multiplayer" entry in the native main menu + custom screen.
+// See docs/RE_MAP.md ("Main menu", "UI screens") and docs/GAME_INTERNALS.md.
+//  - DATA\GUI\MainMenu2.scr (mod_data) adds a 7th item before Quit.
+//  - Hook_MainMenuShow attaches our click handler to that item.
+//  - Hook_ScreenFactory builds screen id kScreenIdSwMpLobby as a base-class
+//    screen whose loader slot reads DATA\GUI\SwMpLobby.scr.
+// ---------------------------------------------------------------------------
+constexpr uintptr_t kAddrScreenFactory  = 0x004787B0; // screenList::Create(int id) -> Screen*
+constexpr uintptr_t kAddrMainMenuShow   = 0x004FE900; // GameMainMenu2::Show()
+constexpr uintptr_t kAddrListGet        = 0x0053D440; // list::Get(int idx), result slot at [list+0xC]
+constexpr uintptr_t kAddrMenuHoverCb    = 0x004FE140; // shared hover callback (GUI\Touch.wav)
+constexpr uintptr_t kAddrGuiMgr         = 0x00418620; // GetGuiManager()
+constexpr uintptr_t kAddrGuiLoadScr     = 0x00464690; // GuiMgr::LoadScr(path, owner, &name, flags)
+constexpr uintptr_t kAddrGuiGetWindow   = 0x00463640; // GuiMgr::GetWindow(&name) -> GUIWindow*
+constexpr uintptr_t kAddrEngStrCtor     = 0x0040A5C0; // EngString::EngString(const char*)
+constexpr uintptr_t kAddrEngStrDtor     = 0x004035A0; // EngString::~EngString()
+constexpr uintptr_t kAddrLoadFlags      = 0x004506A0; // returns the 4th LoadScr argument
+constexpr uintptr_t kVtblScreenBase     = 0x0064C3F8; // base Screen vtable (35 slots)
+constexpr int       kScreenVtblSlots    = 35;
+constexpr int       kScreenLoaderSlot   = 34;         // +0x88, called by Screen::Open (0x4783B0)
+constexpr int32_t   kScreenIdCredits    = 0x17;       // template screen constructed by the factory
+constexpr int32_t   kScreenIdSwMpLobby  = 0x1C;       // first id beyond the native 1..27
+constexpr int       kMainMenuMpItemIdx  = 5;
+constexpr int       kMainMenuItemCount  = 7;          // 6 native items + Multiplayer
+constexpr const char* kLobbyScrPath     = "DATA\\GUI\\SwMpLobby.scr";
+constexpr const char* kLobbyWindowName  = "SwMpLobby";
+
+using FnScreenFactory = void* (__thiscall*)(void* list, int32_t id);
+using FnMainMenuShow  = int   (__thiscall*)(void* menu);
+FnScreenFactory g_origScreenFactory = nullptr;
+FnMainMenuShow  g_origMainMenuShow  = nullptr;
+void*           g_lobbyVtbl[kScreenVtblSlots] = {};
+bool            g_lobbyVtblReady    = false;
+
+// Screen::LoadWindow slot: mirrors CreditsWindow's loader (0x4FC9E0) for our .scr.
+int __fastcall SwMpLobby_Load(void* self, void*) {
+    alignas(16) uint8_t nameA[0x100] = {};
+    alignas(16) uint8_t nameB[0x100] = {};
+    __try {
+        using FnGuiMgr    = void* (__cdecl*)();
+        using FnStrCtor   = void* (__thiscall*)(void* str, const char* s);
+        using FnStrDtor   = void  (__thiscall*)(void* str);
+        using FnFlags     = void* (__cdecl*)();
+        using FnLoadScr   = int   (__thiscall*)(void* mgr, const char* path, void* owner, void* name, void* flags);
+        using FnGetWindow = void* (__thiscall*)(void* mgr, void* name);
+        using FnAttach    = void  (__thiscall*)(void* window, void* owner);
+
+        void* mgr = reinterpret_cast<FnGuiMgr>(kAddrGuiMgr)();
+        if (!mgr) return 0;
+        reinterpret_cast<FnStrCtor>(kAddrEngStrCtor)(nameA, kLobbyWindowName);
+        void* flags = reinterpret_cast<FnFlags>(kAddrLoadFlags)();
+        const int ok = reinterpret_cast<FnLoadScr>(kAddrGuiLoadScr)(mgr, kLobbyScrPath, self, nameA, flags);
+        reinterpret_cast<FnStrDtor>(kAddrEngStrDtor)(nameA);
+        if (!ok) {
+            MP_LOG_ERROR("[LOBBY] LoadWindow failed: %s [%s]", kLobbyScrPath, kLobbyWindowName);
+            return 0;
+        }
+        reinterpret_cast<FnStrCtor>(kAddrEngStrCtor)(nameB, kLobbyWindowName);
+        void* window = reinterpret_cast<FnGetWindow>(kAddrGuiGetWindow)(reinterpret_cast<FnGuiMgr>(kAddrGuiMgr)(), nameB);
+        reinterpret_cast<FnStrDtor>(kAddrEngStrDtor)(nameB);
+        if (!window) {
+            MP_LOG_ERROR("[LOBBY] GetWindow returned null");
+            return 0;
+        }
+        *reinterpret_cast<void**>(reinterpret_cast<uint8_t*>(self) + 0x1C) = window;
+        void** wvtbl = *reinterpret_cast<void***>(window);
+        reinterpret_cast<FnAttach>(wvtbl[8])(window, self); // window->vtbl+0x20(owner)
+        MP_LOG_INFO("[LOBBY] Screen loaded");
+        return 1;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return 0;
+    }
+}
+
+bool EnsureLobbyVtbl() {
+    if (g_lobbyVtblReady) return true;
+    __try {
+        const void* const* base = reinterpret_cast<const void* const*>(kVtblScreenBase);
+        for (int i = 0; i < kScreenVtblSlots; ++i) g_lobbyVtbl[i] = const_cast<void*>(base[i]);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+    g_lobbyVtbl[kScreenLoaderSlot] = reinterpret_cast<void*>(&SwMpLobby_Load);
+    g_lobbyVtblReady = true;
+    return true;
+}
+
+void* __fastcall Hook_ScreenFactory(void* ecx, void*, int32_t id) {
+    if (id != kScreenIdSwMpLobby) {
+        return g_origScreenFactory(ecx, id);
+    }
+    // Let the engine allocate and register a Credits-sized screen, then retarget it.
+    void* scr = g_origScreenFactory(ecx, kScreenIdCredits);
+    if (!scr || !EnsureLobbyVtbl()) return scr;
+    __try {
+        *reinterpret_cast<int32_t*>(reinterpret_cast<uint8_t*>(scr) + 0x24) = id;
+        *reinterpret_cast<void**>(scr) = g_lobbyVtbl;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+    MP_LOG_INFO("[LOBBY] Created lobby screen object %p", scr);
+    return scr;
+}
+
+void __cdecl MainMenu_OnMultiplayerClick() {
+    __try {
+        const uintptr_t root = *reinterpret_cast<const uintptr_t*>(kAddrGlobalRoot);
+        void* gameInterface = root ? *reinterpret_cast<void* const*>(root + 4) : nullptr;
+        if (!gameInterface || !g_origPushScreen) return;
+        MP_LOG_INFO("[LOBBY] Multiplayer menu item clicked");
+        g_origPushScreen(reinterpret_cast<uint8_t*>(gameInterface) + 0x8C, kScreenIdSwMpLobby, 0);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+}
+
+void PatchMainMenuMpItem(void* menuScreen) {
+    __try {
+        uint8_t* menu = *reinterpret_cast<uint8_t**>(reinterpret_cast<uint8_t*>(menuScreen) + 0x30); // pMenuMM
+        if (!menu) return;
+        uint8_t* list = menu + 0x178;
+        const int count = *reinterpret_cast<int32_t*>(list + 8);
+        if (count != kMainMenuItemCount) {
+            MP_LOG_INFO("[LOBBY] MainMenu has %d items (expected %d); loose DATA\\GUI\\MainMenu2.scr missing?", count, kMainMenuItemCount);
+            return;
+        }
+        auto getItem = [&](int idx) -> uint8_t* {
+            reinterpret_cast<void* (__thiscall*)(void*, int)>(kAddrListGet)(list, idx);
+            void** slot = *reinterpret_cast<void***>(list + 0xC);
+            return slot ? reinterpret_cast<uint8_t*>(*slot) : nullptr;
+        };
+        uint8_t* mp = getItem(kMainMenuMpItemIdx);
+        uint8_t* quit = getItem(kMainMenuItemCount - 1);
+        if (!mp) return;
+        *reinterpret_cast<void**>(mp + 0x7C) = reinterpret_cast<void*>(&MainMenu_OnMultiplayerClick);
+        *reinterpret_cast<void**>(mp + 0x8C) = reinterpret_cast<void*>(kAddrMenuHoverCb);
+        if (quit) *reinterpret_cast<void**>(quit + 0x8C) = reinterpret_cast<void*>(kAddrMenuHoverCb);
+        MP_LOG_INFO("[LOBBY] Main menu 'Multiplayer' item attached (idx=%d)", kMainMenuMpItemIdx);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+}
+
+int __fastcall Hook_MainMenuShow(void* ecx, void*) {
+    const int ret = g_origMainMenuShow(ecx);
+    PatchMainMenuMpItem(ecx);
+    return ret;
+}
+
 void __fastcall Hook_PushScreen(void* ecx, void*, int32_t screenId, int32_t flag) {
     g_uiScreenStack = ecx;
     if (g_emptyArenaMapLoaded.load(std::memory_order_acquire) && screenId == kScreenIdBaseHangar) {
@@ -2093,6 +2240,8 @@ bool MpHooks::Install() {
     ok &= hookFn(kAddrSetPause,        reinterpret_cast<void*>(&Hook_SetPause),           reinterpret_cast<void**>(&g_origSetPause),        "WorldManager::SetPause");
     ok &= hookFn(kAddrPushScreen,      reinterpret_cast<void*>(&Hook_PushScreen),         reinterpret_cast<void**>(&g_origPushScreen),      "UIScreenStack::PushScreen");
     ok &= hookFn(kAddrSetState,        reinterpret_cast<void*>(&Hook_SetState),           reinterpret_cast<void**>(&g_origSetState),        "GameStateMachine::SetState");
+    ok &= hookFn(kAddrScreenFactory,   reinterpret_cast<void*>(&Hook_ScreenFactory),      reinterpret_cast<void**>(&g_origScreenFactory),   "ScreenList::Create");
+    ok &= hookFn(kAddrMainMenuShow,    reinterpret_cast<void*>(&Hook_MainMenuShow),       reinterpret_cast<void**>(&g_origMainMenuShow),    "GameMainMenu2::Show");
     ok &= hookFn(kAddrMainTick,        reinterpret_cast<void*>(&Hook_MainTick),           reinterpret_cast<void**>(&g_origMainTick),        "GameApp::MainTick");
     ok &= hookFn(kAddrCarcassApplyDmg, reinterpret_cast<void*>(&Hook_CarcassApplyDamage), reinterpret_cast<void**>(&g_origCarcassApplyDmg), "Carcass::ApplyDamage");
     ok &= hookFn(kAddrShipApplyDmg,    reinterpret_cast<void*>(&Hook_ShipApplyDamage),    reinterpret_cast<void**>(&g_origShipApplyDmg),    "Ship::ApplyDamage");
@@ -2161,6 +2310,8 @@ void MpHooks::Uninstall() {
     MH_DisableHook(reinterpret_cast<void*>(kAddrShipPushCmd));
     MH_DisableHook(reinterpret_cast<void*>(kAddrShipApplyDmg));
     MH_DisableHook(reinterpret_cast<void*>(kAddrCarcassApplyDmg));
+    MH_DisableHook(reinterpret_cast<void*>(kAddrMainMenuShow));
+    MH_DisableHook(reinterpret_cast<void*>(kAddrScreenFactory));
     MH_DisableHook(reinterpret_cast<void*>(kAddrSetState));
     MH_DisableHook(reinterpret_cast<void*>(kAddrPushScreen));
     MH_DisableHook(reinterpret_cast<void*>(kAddrSetPause));

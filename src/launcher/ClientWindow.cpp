@@ -2718,4 +2718,54 @@ int RunClientWindowApp(const ClientLaunchOptions& opts) {
     return 0;
 }
 
+int RunMenuLaunch(const ClientLaunchOptions& opts) {
+    if (opts.gameExe.empty() || opts.dllPath.empty()) {
+        MessageBoxA(nullptr, "StarWolves.exe or sw_mp.dll not found.", "SW-MP", MB_OK | MB_ICONERROR);
+        return 1;
+    }
+    char portStr[16] = {};
+    std::snprintf(portStr, sizeof(portStr), "%u", opts.port);
+    // Main-menu mode: no headless match, no auto-boot into the arena.
+    SetEnvironmentVariableA("SW_MP_HEADLESS", nullptr);
+    SetEnvironmentVariableA("SW_MP_MATCH_FILE", nullptr);
+    SetEnvironmentVariableA("SW_MP_AUTOBOOT", "0");
+    SetEnvironmentVariableA("SW_MP_NAME", opts.playerName.c_str());
+    SetEnvironmentVariableA("SW_MP_IP", opts.targetIp.c_str());
+    SetEnvironmentVariableA("SW_MP_PORT", portStr);
+    SetEnvironmentVariableA("SW_MP_AUTO", nullptr);
+
+    const bool underWine = IsRunningUnderWine();
+    std::string cmdLine = "\"" + opts.gameExe + "\"";
+    const std::string workDir = GetParentDir(opts.gameExe);
+    STARTUPINFOA si{};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi{};
+    if (!CreateProcessA(opts.gameExe.c_str(), cmdLine.data(), nullptr, nullptr, FALSE,
+                        underWine ? 0u : CREATE_SUSPENDED, nullptr, workDir.c_str(), &si, &pi)) {
+        MP_LOG_ERROR("[MENU] CreateProcessA failed (%lu)", GetLastError());
+        return 1;
+    }
+    if (underWine) {
+        WaitForInputIdle(pi.hProcess, 4000);
+        Sleep(300);
+        if (WaitForSingleObject(pi.hProcess, 0) != WAIT_TIMEOUT) {
+            MP_LOG_ERROR("[MENU] StarWolves.exe exited before injection");
+            CloseHandle(pi.hThread);
+            CloseHandle(pi.hProcess);
+            return 1;
+        }
+    }
+    if (!InjectDll(pi.hProcess, opts.dllPath)) {
+        MP_LOG_ERROR("[MENU] Failed to inject %s", opts.dllPath.c_str());
+        TerminateProcess(pi.hProcess, 1);
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+        return 1;
+    }
+    if (!underWine) ResumeThread(pi.hThread);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return 0;
+}
+
 } // namespace swmp

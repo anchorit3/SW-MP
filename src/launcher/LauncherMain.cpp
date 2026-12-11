@@ -34,6 +34,7 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
     swmp::ClientLaunchOptions opts;
     opts.dllPath = swmp::NormalizeAbsolutePath(exeDir + "sw_mp.dll");
     std::string cliGameExe;
+    bool menuMode = false;
 
     int argc = 0;
     LPWSTR* argvW = CommandLineToArgvW(GetCommandLineW(), &argc);
@@ -63,6 +64,8 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
             }
         } else if (arg == "--browser") {
             opts.forceBrowser = true;
+        } else if (arg == "--menu") {
+            menuMode = true;
         } else if (arg == "--no-open") {
             opts.noOpenBrowser = true;
         } else if (arg == "--role") {
@@ -95,5 +98,6 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
 
     opts.gameExe = swmp::DetectStarWolvesExe(cliGameExe, exeDir);
 
+    if (menuMode) return swmp::RunMenuLaunch(opts);
     return swmp::RunClientWindowApp(opts);
 }

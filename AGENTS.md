@@ -44,6 +44,7 @@ scripts\build.bat
 
 ## 5. Repository Map & Further Reading
 - **[docs/AI_KNOWLEDGE_BASE.md](docs/AI_KNOWLEDGE_BASE.md)** — Full architecture, networking/docking/radar/hangar knowledge, solved pitfalls, and release history (`v0.1.0`..`v0.2.2`).
+- **[docs/GAME_INTERNALS.md](docs/GAME_INTERNALS.md)** — How the game's data works: `Data.dat` is a ZIP (read-only extraction recipe), loose `DATA\` overrides, GUI `.scr` screens (main menu), level scripts, loc keys.
 - **[docs/RE_MAP.md](docs/RE_MAP.md)** — Core Star Wolves PE offsets, vtables, `Carcass`/`Ship`, `CommandQueue`, weapon classes, and Lua bindings.
 - **[DESIGN.md](DESIGN.md)** — Original Host-Authoritative + Strict Puppet Client design document.
 - Key source directories:
