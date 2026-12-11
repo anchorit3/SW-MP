@@ -2080,12 +2080,7 @@ bool MpHooks::Install() {
             MP_LOG_ERROR("MH_CreateHook(%s @ 0x%08X) failed (%d)", name, static_cast<uint32_t>(addr), static_cast<int>(s1));
             return false;
         }
-        const MH_STATUS s2 = MH_EnableHook(reinterpret_cast<void*>(addr));
-        if (s2 != MH_OK) {
-            MP_LOG_ERROR("MH_EnableHook(%s @ 0x%08X) failed (%d)", name, static_cast<uint32_t>(addr), static_cast<int>(s2));
-            return false;
-        }
-        MP_LOG_INFO("Hooked %s @ 0x%08X", name, static_cast<uint32_t>(addr));
+        MP_LOG_INFO("Prepared hook %s @ 0x%08X", name, static_cast<uint32_t>(addr));
         return true;
     };
 
@@ -2109,6 +2104,14 @@ bool MpHooks::Install() {
     ok &= hookFn(kAddrGetCurrentState,          reinterpret_cast<void*>(&Hook_GetCurrentState),          reinterpret_cast<void**>(&g_origGetCurrentState),          "GameStateMachine::GetCurrentState");
     ok &= hookFn(kAddrHangarLaunchShip,         reinterpret_cast<void*>(&Hook_HangarLaunchShip),         reinterpret_cast<void**>(&g_origHangarLaunchShip),         "BigShipHangar::LaunchShip");
     ok &= hookFn(kAddrHangarPlaceShip,          reinterpret_cast<void*>(&Hook_HangarPlaceShip),          reinterpret_cast<void**>(&g_origHangarPlaceShip),          "BigShipHangar::PlaceShipToHangar");
+
+    const MH_STATUS enAll = MH_EnableHook(MH_ALL_HOOKS);
+    if (enAll != MH_OK) {
+        MP_LOG_ERROR("MH_EnableHook(MH_ALL_HOOKS) failed (%d)", static_cast<int>(enAll));
+        ok = false;
+    } else {
+        MP_LOG_INFO("All engine hooks enabled cleanly (batched)");
+    }
 
     static constexpr uint8_t kExpectedPeek[9] = { 0xA1, 0x68, 0x45, 0x6D, 0x00, 0x85, 0xC0, 0x74, 0x11 };
     static constexpr uint8_t kExpectedTick[9] = { 0xA1, 0x68, 0x45, 0x6D, 0x00, 0x85, 0xC0, 0x74, 0x40 };
@@ -2888,12 +2891,20 @@ bool MpHooks::SpawnCustomMatch(uint32_t arenaSeq, ArenaPreset preset, bool isHos
         }
         lua += block;
 
-        // Create fighter flight AFTER Mothership/Base so PLAYER_MOTHERSHIP gets hotkey '`' (index 0)
-        // and the fighter squadron gets hotkey '1' (index 1).
-        if (CountActivePilots(cfg) > 0) {
+        // Create fighter flights AFTER Mothership/Base so PLAYER_MOTHERSHIP gets hotkey '`' (index 0)
+        // and fighter flights get hotkeys '1'/'2' (max 3 per flight to stay within FlightAIControl's 4-slot limit).
+        const size_t activePilotCount = CountActivePilots(cfg);
+        if (activePilotCount > 0) {
             std::snprintf(
                 block, sizeof(block),
                 "%s = %s:CreateFlight(\"MP_P%d_%u\")\n",
+                fltVar, grpVar, playerNum, arenaSeq);
+            lua += block;
+        }
+        if (activePilotCount > 3) {
+            std::snprintf(
+                block, sizeof(block),
+                "%sB = %s:CreateFlight(\"MP_P%dB_%u\")\n",
                 fltVar, grpVar, playerNum, arenaSeq);
             lua += block;
         }
@@ -2923,6 +2934,7 @@ bool MpHooks::SpawnCustomMatch(uint32_t arenaSeq, ArenaPreset preset, bool isHos
                 fx = (playerNum == 1) ? -xDist : xDist;
                 fz = static_cast<float>(row) * 28.0f;
             }
+            const bool secondFlight = (activeIndex >= 3u);
             ++activeIndex;
 
             std::snprintf(
@@ -2951,6 +2963,7 @@ bool MpHooks::SpawnCustomMatch(uint32_t arenaSeq, ArenaPreset preset, bool isHos
                 appendModuleLine(GetFighterSystemSpecSafe(ps.systems[k]).xmlName);
             }
 
+            const std::string targetFltVar = secondFlight ? (std::string(fltVar) + "B") : std::string(fltVar);
             std::snprintf(
                 block, sizeof(block),
                 "    %s:AddShip(s)\n"
@@ -2960,7 +2973,7 @@ bool MpHooks::SpawnCustomMatch(uint32_t arenaSeq, ArenaPreset preset, bool isHos
                 "    if isHost == %d and not focusShip then focusShip = s end\n"
                 "  end\n"
                 "end\n",
-                fltVar,
+                targetFltVar.c_str(),
                 (isCoop && !isLocalPlayer)
                     ? "    local r = pGrp:CreateShipAttachedRadar(s)\n"
                       "    if r then mp_ally_radar_count = mp_ally_radar_count + 1; mp_ally_radars[mp_ally_radar_count] = r end\n"
@@ -2973,8 +2986,10 @@ bool MpHooks::SpawnCustomMatch(uint32_t arenaSeq, ArenaPreset preset, bool isHos
     emitPlayerFleet(1, p1);
     emitPlayerFleet(2, p2);
 
-    lua += "if flt1 then flt1:SetFormation(\"shipFormation\") end\n";
-    lua += "if flt2 then flt2:SetFormation(\"shipFormation\") end\n";
+    lua += "if flt1  then flt1:SetFormation(\"shipFormation\") end\n";
+    lua += "if flt1B then flt1B:SetFormation(\"shipFormation\") end\n";
+    lua += "if flt2  then flt2:SetFormation(\"shipFormation\") end\n";
+    lua += "if flt2B then flt2B:SetFormation(\"shipFormation\") end\n";
     lua += isCoop
         ? "if focusShip then FocusOn(focusShip, Vector3(0, 0.4, -1)) end\n"
         : "if focusShip then FocusOn(focusShip, Vector3(0, 0.35, -1)) end\n";

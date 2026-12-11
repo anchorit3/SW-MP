@@ -48,6 +48,7 @@ if [[ -n "$GAME_DIR" && -d "$GAME_DIR" ]]; then
         [[ -d "$BUILD_DIR/$sub" ]] && cp -rf "$BUILD_DIR/$sub" "$GAME_DIR/"
     done
     echo "Deployed. Run with: scripts/run_linux.sh"
+    echo "NOTE: sw_mp.dll must also match the Windows release ZIP (SW-MP-vX.Y.Z-win-x86.zip)."
 else
     echo "Game folder not found; deploy $BUILD_DIR/sw_mp_launcher.exe manually."
 fi

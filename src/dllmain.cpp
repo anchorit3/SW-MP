@@ -1,4 +1,5 @@
 #include "core/Logger.h"
+#include "core/Version.h"
 #include "hooks/MpHooks.h"
 #include "net/MpSession.h"
 #include "ui/LobbyWindow.h"
@@ -21,8 +22,8 @@ bool ReadHeadlessEnvFlag() {
 
 DWORD WINAPI BootstrapThreadProc(LPVOID) {
     swmp::Logger::Init(g_module, swmp::LogLevel::Info);
-    MP_LOG_INFO("=== StarWolvesMP Loaded (PID=%lu, headless=%d) ===",
-                GetCurrentProcessId(), g_headlessMode ? 1 : 0);
+    MP_LOG_INFO("=== StarWolvesMP %s Loaded (PID=%lu, headless=%d) ===",
+                swmp::kSwMpVersion, GetCurrentProcessId(), g_headlessMode ? 1 : 0);
 
     swmp::MpSession::InitFromEnv();
     if (swmp::MpHooks::Install()) {

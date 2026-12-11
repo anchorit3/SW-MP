@@ -777,8 +777,8 @@ void ExecuteGameLaunch(HWND hwnd) {
 
     if (underWine) {
         // Under Wine/Proton, let the process finish Wine loader initialization before CreateRemoteThread(LoadLibraryA)
-        WaitForInputIdle(pi.hProcess, 4000);
-        Sleep(300);
+        WaitForInputIdle(pi.hProcess, 1500);
+        Sleep(150);
         if (WaitForSingleObject(pi.hProcess, 0) != WAIT_TIMEOUT) {
             MP_LOG_ERROR("[LAUNCH] StarWolves.exe exited prematurely under Wine before injection");
             CloseHandle(pi.hThread);
