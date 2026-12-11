@@ -28,6 +28,7 @@
 #include <exception>
 #include <memory>
 #include <mutex>
+#include <sstream>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -181,6 +182,185 @@ std::string ToLowerAscii(std::string s) {
         if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
     }
     return s;
+}
+
+std::string ClampFieldStr(std::string s, size_t maxLen) {
+    size_t b = 0;
+    while (b < s.size() && (s[b] == ' ' || s[b] == '\t' || s[b] == '\r' || s[b] == '\n')) ++b;
+    size_t e = s.size();
+    while (e > b && (s[e - 1] == ' ' || s[e - 1] == '\t' || s[e - 1] == '\r' || s[e - 1] == '\n')) --e;
+    s = s.substr(b, e - b);
+    if (s.size() > maxLen) s.resize(maxLen);
+    return s;
+}
+
+std::string GetProfileIniPath() {
+    return GetExeDir() + "sw_mp.ini";
+}
+
+bool ParseCsvU8(const std::string& csv, size_t expectedCount, uint8_t* outVals) {
+    if (csv.empty() || !outVals) return false;
+    std::vector<uint8_t> parsed;
+    parsed.reserve(expectedCount);
+    std::stringstream ss(csv);
+    std::string tok;
+    while (std::getline(ss, tok, ',')) {
+        char* endPtr = nullptr;
+        const unsigned long v = std::strtoul(tok.c_str(), &endPtr, 10);
+        if (endPtr == tok.c_str() || v > 255ul) return false;
+        parsed.push_back(static_cast<uint8_t>(v));
+    }
+    if (parsed.size() != expectedCount) return false;
+    for (size_t i = 0; i < expectedCount; ++i) outVals[i] = parsed[i];
+    return true;
+}
+
+std::string SerializeBaseLoadout(const BaseLoadout& b) {
+    char buf[160] = {};
+    std::snprintf(buf, sizeof(buf), "%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u",
+                  b.pilotIdx, b.hullVariant, b.pilotVariant,
+                  b.turrets[0], b.turrets[1], b.turrets[2], b.turrets[3],
+                  b.systems[0], b.systems[1], b.systems[2], b.systems[3], b.systems[4]);
+    return std::string(buf);
+}
+
+bool ParseBaseLoadout(const std::string& csv, BaseLoadout& out) {
+    uint8_t v[12] = {};
+    if (!ParseCsvU8(csv, 12u, v)) return false;
+    out.pilotIdx = v[0];
+    out.hullVariant = v[1];
+    out.pilotVariant = v[2];
+    for (size_t i = 0; i < 4u; ++i) out.turrets[i] = v[3u + i];
+    for (size_t i = 0; i < 5u; ++i) out.systems[i] = v[7u + i];
+    return true;
+}
+
+std::string SerializePilotSlot(const PilotSlotLoadout& p) {
+    char buf[256] = {};
+    std::snprintf(buf, sizeof(buf),
+                  "%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u",
+                  p.active, p.pilotIdx, p.hullIdx, p.skinIdx, p.pilotVariant,
+                  p.bigGuns[0], p.bigGuns[1], p.bigGuns[2], p.bigGuns[3],
+                  p.smallGuns[0], p.smallGuns[1], p.smallGuns[2], p.smallGuns[3],
+                  p.rockets[0], p.rockets[1], p.rockets[2], p.rockets[3],
+                  p.systems[0], p.systems[1], p.systems[2], p.systems[3]);
+    return std::string(buf);
+}
+
+bool ParsePilotSlot(const std::string& csv, PilotSlotLoadout& out) {
+    uint8_t v[21] = {};
+    if (!ParseCsvU8(csv, 21u, v)) return false;
+    out.active = v[0];
+    out.pilotIdx = v[1];
+    out.hullIdx = v[2];
+    out.skinIdx = v[3];
+    out.pilotVariant = v[4];
+    for (size_t i = 0; i < 4u; ++i) {
+        out.bigGuns[i] = v[5u + i];
+        out.smallGuns[i] = v[9u + i];
+        out.rockets[i] = v[13u + i];
+        out.systems[i] = v[17u + i];
+    }
+    return true;
+}
+
+std::string LoadSavedLanguageFromIni() {
+    const std::string ini = GetProfileIniPath();
+    if (!FileExists(ini)) return std::string();
+    char buf[32] = {};
+    GetPrivateProfileStringA("Profile", "Language", "", buf, sizeof(buf), ini.c_str());
+    return ClampFieldStr(std::string(buf), 16u);
+}
+
+void SaveLocalProfileToIni() {
+    if (!g_opts.autoRole.empty()) {
+        return; // never overwrite saved user profile during automated --role host/join runs
+    }
+    std::string name, ip, lang;
+    uint16_t port = 27015;
+    uint32_t budget = kDefaultBudgetCredits;
+    ArenaPreset mode = ArenaPreset::CoopCustomHangar;
+    PlayerFleetConfig fleet{};
+    {
+        std::lock_guard<std::mutex> lock(g_netMutex);
+        name = g_playerName;
+        ip = g_targetIp;
+        port = g_port;
+        budget = g_budgetCredits;
+        mode = g_customMode;
+        fleet = g_localFleet;
+    }
+    lang = Localization::GetCurrentLanguage().code;
+
+    const std::string ini = GetProfileIniPath();
+    WritePrivateProfileStringA("Profile", "PlayerName", name.c_str(), ini.c_str());
+    WritePrivateProfileStringA("Profile", "TargetIp", ip.c_str(), ini.c_str());
+    char numBuf[32] = {};
+    std::snprintf(numBuf, sizeof(numBuf), "%u", static_cast<unsigned>(port));
+    WritePrivateProfileStringA("Profile", "Port", numBuf, ini.c_str());
+    if (!lang.empty()) {
+        WritePrivateProfileStringA("Profile", "Language", lang.c_str(), ini.c_str());
+    }
+    std::snprintf(numBuf, sizeof(numBuf), "%u", (mode == ArenaPreset::DuelCustomHangar) ? 1u : 0u);
+    WritePrivateProfileStringA("Profile", "CustomMode", numBuf, ini.c_str());
+    std::snprintf(numBuf, sizeof(numBuf), "%u", budget);
+    WritePrivateProfileStringA("Profile", "BudgetCredits", numBuf, ini.c_str());
+    WritePrivateProfileStringA("Profile", "FleetSaved", "1", ini.c_str());
+
+    WritePrivateProfileStringA("Fleet", "Base", SerializeBaseLoadout(fleet.base).c_str(), ini.c_str());
+    for (size_t i = 0; i < kMaxPilotSlots; ++i) {
+        char key[16] = {};
+        std::snprintf(key, sizeof(key), "Pilot%zu", i);
+        WritePrivateProfileStringA("Fleet", key, SerializePilotSlot(fleet.pilots[i]).c_str(), ini.c_str());
+    }
+}
+
+bool LoadLocalProfileFromIni(std::string& outName, std::string& outIp, uint16_t& outPort,
+                             uint32_t& outBudget, ArenaPreset& outMode,
+                             PlayerFleetConfig& outFleet, bool& outHasFleet) {
+    outHasFleet = false;
+    const std::string ini = GetProfileIniPath();
+    if (!FileExists(ini)) return false;
+
+    char buf[512] = {};
+    GetPrivateProfileStringA("Profile", "PlayerName", "", buf, sizeof(buf), ini.c_str());
+    const std::string savedName = ClampFieldStr(std::string(buf), 24u);
+    if (!savedName.empty()) outName = savedName;
+
+    GetPrivateProfileStringA("Profile", "TargetIp", "", buf, sizeof(buf), ini.c_str());
+    const std::string savedIp = ClampFieldStr(std::string(buf), 40u);
+    if (!savedIp.empty()) outIp = savedIp;
+
+    const UINT savedPort = GetPrivateProfileIntA("Profile", "Port", 0, ini.c_str());
+    if (savedPort >= 1024u && savedPort <= 65535u) {
+        outPort = static_cast<uint16_t>(savedPort);
+    }
+
+    const UINT savedMode = GetPrivateProfileIntA("Profile", "CustomMode", 0, ini.c_str());
+    outMode = (savedMode == 1u) ? ArenaPreset::DuelCustomHangar : ArenaPreset::CoopCustomHangar;
+
+    const UINT savedBudget = GetPrivateProfileIntA("Profile", "BudgetCredits", 0, ini.c_str());
+    if (savedBudget >= kMinBudgetCredits && savedBudget <= kMaxBudgetCredits) {
+        outBudget = savedBudget;
+    }
+
+    if (GetPrivateProfileIntA("Profile", "FleetSaved", 0, ini.c_str()) == 1) {
+        PlayerFleetConfig parsed{};
+        GetPrivateProfileStringA("Fleet", "Base", "", buf, sizeof(buf), ini.c_str());
+        bool ok = ParseBaseLoadout(std::string(buf), parsed.base);
+        for (size_t i = 0; ok && i < kMaxPilotSlots; ++i) {
+            char key[16] = {};
+            std::snprintf(key, sizeof(key), "Pilot%zu", i);
+            GetPrivateProfileStringA("Fleet", key, "", buf, sizeof(buf), ini.c_str());
+            ok = ParsePilotSlot(std::string(buf), parsed.pilots[i]);
+        }
+        if (ok) {
+            SanitizeFleetConfig(parsed);
+            outFleet = parsed;
+            outHasFleet = true;
+        }
+    }
+    return true;
 }
 
 std::wstring ResolvePilotRoleW(const PilotSpec& spec) {
@@ -1396,6 +1576,7 @@ void CommitLocalFleetEdit(PlayerFleetConfig edited, bool markModified = true) {
         BroadcastFleetConfigLocked();
         ++g_netRev;
     }
+    SaveLocalProfileToIni();
     PushStateIfChanged();
 }
 
@@ -1461,7 +1642,44 @@ void HandleWebMessage(HWND hwnd, const std::string& json) {
                 AddTrayIcon(hwnd);
             }
             UpdateBrowserControlLabels();
+            SaveLocalProfileToIni();
             PushCatalogAndStateToWeb();
+        }
+        return;
+    }
+    if (cmd == "setProfile") {
+        std::string nm = ClampFieldStr(getStr("name"), 24u);
+        std::string ip = ClampFieldStr(getStr("ip"), 40u);
+        const int64_t prt = getInt("port", 0);
+        bool changed = false;
+        std::string curName;
+        {
+            std::lock_guard<std::mutex> lock(g_netMutex);
+            const bool active = g_transport && g_transport->IsActive();
+            if (!active) {
+                if (!nm.empty() && nm != g_playerName) {
+                    g_playerName = nm;
+                    changed = true;
+                }
+                if (!ip.empty() && ip != g_targetIp) {
+                    g_targetIp = ip;
+                    changed = true;
+                }
+                if (prt >= 1024 && prt <= 65535 && static_cast<uint16_t>(prt) != g_port) {
+                    g_port = static_cast<uint16_t>(prt);
+                    changed = true;
+                }
+                if (changed) {
+                    ++g_netRev;
+                }
+            }
+            curName = g_playerName;
+        }
+        if (changed) {
+            const std::wstring title = Localization::TrFmt("app.title", { Utf8ToWide(curName) });
+            SetWindowTextW(hwnd, title.c_str());
+            SaveLocalProfileToIni();
+            PushStateIfChanged();
         }
         return;
     }
@@ -1489,6 +1707,7 @@ void HandleWebMessage(HWND hwnd, const std::string& json) {
         const int64_t prt = getInt("port", 27015);
         {
             std::lock_guard<std::mutex> lock(g_netMutex);
+            nm = ClampFieldStr(nm, 24u);
             if (nm.empty()) nm = "Host";
             g_playerName = nm;
             g_port = static_cast<uint16_t>(std::clamp<int64_t>(prt, 1024, 65535));
@@ -1500,6 +1719,7 @@ void HandleWebMessage(HWND hwnd, const std::string& json) {
             }
             ++g_netRev;
         }
+        SaveLocalProfileToIni();
         PushStateIfChanged();
         return;
     }
@@ -1509,6 +1729,8 @@ void HandleWebMessage(HWND hwnd, const std::string& json) {
         const int64_t prt = getInt("port", 27015);
         {
             std::lock_guard<std::mutex> lock(g_netMutex);
+            nm = ClampFieldStr(nm, 24u);
+            ip = ClampFieldStr(ip, 40u);
             if (nm.empty()) nm = "Client";
             if (ip.empty()) ip = "127.0.0.1";
             g_playerName = nm;
@@ -1526,6 +1748,7 @@ void HandleWebMessage(HWND hwnd, const std::string& json) {
             }
             ++g_netRev;
         }
+        SaveLocalProfileToIni();
         PushStateIfChanged();
         return;
     }
@@ -1569,7 +1792,10 @@ void HandleWebMessage(HWND hwnd, const std::string& json) {
                 edited = true;
             }
         }
-        if (edited) PushStateIfChanged();
+        if (edited) {
+            SaveLocalProfileToIni();
+            PushStateIfChanged();
+        }
         return;
     }
     if (cmd == "applyStarter") {
@@ -2574,6 +2800,7 @@ LRESULT CALLBACK ClientWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam
 
     case WM_DESTROY:
         MP_LOG_INFO("[UI] WM_DESTROY starting cleanup");
+        SaveLocalProfileToIni();
         g_shuttingDown.store(true);
         g_httpCmdCv.notify_all();
         KillTimer(hwnd, kUiTimerId);
@@ -2610,7 +2837,10 @@ int RunClientWindowApp(const ClientLaunchOptions& opts) {
     }
 
     GameAssets::Init(opts.gameExe);
-    const std::string prefLang = GameAssets::HasPolishLocOnDisk() ? "pl" : "en";
+    const std::string savedLang = LoadSavedLanguageFromIni();
+    const std::string prefLang = !savedLang.empty()
+        ? savedLang
+        : (GameAssets::HasPolishLocOnDisk() ? "pl" : "en");
     Localization::Init(GetExeDir() + "lang", prefLang);
     GameAssets::LoadGameLocale(Localization::GetCurrentLanguage().gameLocFolder);
 
@@ -2635,6 +2865,23 @@ int RunClientWindowApp(const ClientLaunchOptions& opts) {
         g_customMode = ArenaPreset::CoopCustomHangar;
         const bool isClientRole = (opts.autoRole == "join");
         g_localFleet = MakeStarterFleet(g_budgetCredits, isClientRole);
+        g_fleetUserModified = false;
+
+        PlayerFleetConfig savedFleet{};
+        bool loadedHasFleet = false;
+        if (LoadLocalProfileFromIni(g_playerName, g_targetIp, g_port, g_budgetCredits, g_customMode, savedFleet, loadedHasFleet)) {
+            if (opts.hasCliName && !opts.playerName.empty()) g_playerName = opts.playerName;
+            if (opts.hasCliIp && !opts.targetIp.empty())     g_targetIp = opts.targetIp;
+            if (opts.hasCliPort)                             g_port = opts.port;
+            if (loadedHasFleet && opts.autoRole.empty()) {
+                g_localFleet = savedFleet;
+                g_fleetUserModified = true;
+            }
+            MP_LOG_INFO("[PROFILE] Loaded saved profile from sw_mp.ini (name='%s', ip='%s', port=%u, fleet=%s)",
+                        g_playerName.c_str(), g_targetIp.c_str(), static_cast<unsigned>(g_port),
+                        (loadedHasFleet && opts.autoRole.empty()) ? "RESTORED" : "STARTER");
+        }
+
         g_remoteFleet = MakeStarterFleet(g_budgetCredits, !isClientRole);
         g_localReady = false;
         g_remoteReady = false;

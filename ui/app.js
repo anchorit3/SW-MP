@@ -46,6 +46,19 @@
 
   const $ = (id) => document.getElementById(id);
 
+  const persistProfileInputs = () => {
+    const nameEl = $('inp-name');
+    const ipEl = $('inp-ip');
+    const portEl = $('inp-port');
+    if (!nameEl || !ipEl || !portEl) return;
+    post({
+      cmd: 'setProfile',
+      name: nameEl.value.trim(),
+      ip: ipEl.value.trim(),
+      port: parseInt(portEl.value, 10) || 27015,
+    });
+  };
+
   // Official StandartColors.xml category hex colors
   const CAT_COLORS = {
     bigGuns:        '#FFC040', // ColorBigGun
@@ -450,6 +463,9 @@
       $('gate-name').oninput = syncToHeader;
       $('gate-ip').oninput = syncToHeader;
       $('gate-port').oninput = syncToHeader;
+      $('gate-name').onchange = () => { syncToHeader(); persistProfileInputs(); };
+      $('gate-ip').onchange = () => { syncToHeader(); persistProfileInputs(); };
+      $('gate-port').onchange = () => { syncToHeader(); persistProfileInputs(); };
 
       $('gate-host').onclick = () => {
         syncToHeader();
@@ -462,6 +478,8 @@
         post({ cmd: 'join', name: $('inp-name').value.trim(), ip: $('inp-ip').value.trim(), port: parseInt($('inp-port').value, 10) || 27015 });
       };
       $('gate-preview').onclick = () => {
+        syncToHeader();
+        persistProfileInputs();
         AudioEngine.playSfx('sfx_select');
         offlinePreview = true;
         renderLobbyGate();
@@ -1415,6 +1433,13 @@
         $('sw-backdrop').classList.toggle('lobby-mode', activeTab === 'lobby');
       });
     });
+
+    $('inp-name').onchange = persistProfileInputs;
+    $('inp-name').onblur = persistProfileInputs;
+    $('inp-ip').onchange = persistProfileInputs;
+    $('inp-ip').onblur = persistProfileInputs;
+    $('inp-port').onchange = persistProfileInputs;
+    $('inp-port').onblur = persistProfileInputs;
 
     $('btn-host').onclick = () => {
       AudioEngine.playSfx('sfx_click');

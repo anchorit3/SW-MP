@@ -15,10 +15,10 @@ Consolidated technical memory from reverse-engineering, implementation, debuggin
   - `1000..1999`: Fleet 1 (`1001` = Player 1 Mothership)
   - `2000..2999`: Fleet 2 (`2001` = Player 2 Mothership)
   - `3000..3999`: CO-OP Pirate Wave spawns
-- **ENet Protocol (`kProtocolVersion = 15`, UDP default port `27015`)**:
+- **ENet Protocol (`kProtocolVersion = 16`, UDP default port `27015`)**:
   - `MsgType` (1..20): `Hello`, `Chat`, `SetPause`, `SyncState`, `ShipSnapshot`, `PlayerOrder`, `SpawnArena`, `ShipDestroyed`, `WeaponShot`, `MissileLaunch`, `CoopWave`, `FleetConfig`, `HangarBudget`, `LaunchCustom`, `MatchReady`, `LootSpawn`, `LootPickupReq`, `LootCollected`, `UseSpecial`, `ShipLoadoutSync`.
   - `MsgHello` carries `playerName`, `swMpVersion` (`kSwMpVersion` from `src/core/Version.h`), and `dx12Version` (`localDx12`).
-  - `OrderType` (1..6): `Move`, `Attack`, `Stop`, `Escort`, `Dock`, `Undock`.
+  - `OrderType` (1..7): `Move`, `Attack`, `Stop`, `Escort`, `Dock`, `Undock`, `AttackMissile`.
   - `ShipSnapshot` flags include `bDocked` (bit 2) so Host maintains dock/undock truth.
 
 ### 1.3 Peer Version Verification & One-Click Auto-Updater (`src/launcher/Updater.h/.cpp`)
@@ -125,4 +125,5 @@ Beyond the base offsets in `RE_MAP.md`, later sessions reverse-engineered and ve
 - **v0.2.2** (`6a67d28`): Fixed Wine/Proton `InjectDll` 10s deadlock (`WaitForInputIdle`, strict `STILL_ACTIVE` check) and moved `sw_mp.dll` initialization out of `DllMain` into `BootstrapThreadProc`.
 - **Linux MinGW & Wine Stability** (`52fb7dd`, `6d03ccf`): Fixed null `outQuat` write in `TryReadShipTransformSEH`, added tick suffix to handoff filenames to prevent Wine PID collisions, and added MinGW-w64 cross-compile (`scripts/build_linux.sh`, `src/mingw-compat/`) + Proton helper (`scripts/run_linux.sh`).
 - **v0.3.0** (`6548fba`): Added Protocol v15 peer version verification (blocking on `SW-MP` mismatch, informational + optional install/update on `StarWolvesDX11` DX12+DXR), WinHTTP GitHub Releases check, and one-click `miniz` self-updater/DX12 installer.
-- **v0.3.1**: Batched `MH_EnableHook(MH_ALL_HOOKS)` in `MpHooks::Install()` (eliminating 19 separate `SuspendThread` cycles under Wine/Proton), logged `kSwMpVersion` in `sw_mp.dll`'s startup banner, split 6-fighter squads across two flights (`flt` + `fltB`, max 3 per flight to prevent `WhereIsMyPosition` formation log spam), and tuned Wine post-launch wait to `WaitForInputIdle(1500) + Sleep(150)`.
+- **v0.3.1** (`0c3faf7`): Batched `MH_EnableHook(MH_ALL_HOOKS)` in `MpHooks::Install()` (eliminating 19 separate `SuspendThread` cycles under Wine/Proton), logged `kSwMpVersion` in `sw_mp.dll`'s startup banner, split 6-fighter squads across two flights (`flt` + `fltB`, max 3 per flight to prevent `WhereIsMyPosition` formation log spam), and tuned Wine post-launch wait to `WaitForInputIdle(1500) + Sleep(150)`.
+- **v0.3.2**: Bumped to Protocol v16; hardened `Hook_ShipPushCommand` via verified `StarWolves.exe` return-address whitelists (`0x00546387..0x00546E22` UI, `0x00547247` formation move, `0x004C5662` launch exit, `0x0059AE49` hangar notify, `0x004DF8FE` AI auto-dock) to shield Fleet 2 from Host `aGrp` AI while unblocking Fleet 2 wingmen, plus `OrderType::AttackMissile` (`0x64F398`, `0x004A06A0`/`0x004A0710`). Added `sw_mp.ini` `[Profile]`/`[Fleet]` local persistence across launcher restarts, `mp_arena` splash/precache files (`DATA\GUI\Splash\mp_arena.{spl,dds}`, `DATA\PreCache\mp_arena.txtcache`), and `Hook_ResolveVoicePath @ 0x0057B040` remapping `MP_*_B` radio voiceovers to base hero folders.

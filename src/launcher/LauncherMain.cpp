@@ -68,13 +68,18 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
         } else if (arg == "--role") {
             nextArg(opts.autoRole);
         } else if (arg == "--name") {
-            nextArg(opts.playerName);
+            if (nextArg(opts.playerName)) {
+                opts.hasCliName = true;
+            }
         } else if (arg == "--ip") {
-            nextArg(opts.targetIp);
+            if (nextArg(opts.targetIp)) {
+                opts.hasCliIp = true;
+            }
         } else if (arg == "--port") {
             std::string p;
             if (nextArg(p)) {
                 opts.port = static_cast<uint16_t>(std::clamp(std::atoi(p.c_str()), 1024, 65535));
+                opts.hasCliPort = true;
             }
         } else if (arg == "--delay") {
             std::string d;

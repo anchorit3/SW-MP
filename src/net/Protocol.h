@@ -5,7 +5,7 @@
 
 namespace swmp {
 
-constexpr uint16_t kProtocolVersion = 15;
+constexpr uint16_t kProtocolVersion = 16;
 
 enum class ArenaPreset : uint8_t {
     Fighters4v4      = 0,
@@ -73,8 +73,9 @@ enum class OrderType : uint8_t {
     Attack = 2,
     Stop   = 3,
     Escort = 4,
-    Dock   = 5,
-    Undock = 6,
+    Dock          = 5,
+    Undock        = 6,
+    AttackMissile = 7,
 };
 
 inline bool IsFleet1NetId(uint32_t id) { return id >= 1000u && id < 2000u; }

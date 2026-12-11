@@ -1117,6 +1117,22 @@ DWORD WINAPI NetThreadProc(LPVOID) {
     return 0;
 }
 
+void StopFleet2ShipsOnHost() {
+    std::unordered_map<uint32_t, void*> entityMap;
+    MpHooks::BuildEntityMap(entityMap, true);
+    const float zero[3] = { 0.0f, 0.0f, 0.0f };
+    uint32_t stopped = 0;
+    for (const auto& [id, shipPtr] : entityMap) {
+        if (IsFleet2NetId(id) &&
+            MpHooks::ExecuteRemoteOrder(shipPtr, OrderType::Stop, nullptr, zero, 1u)) {
+            ++stopped;
+        }
+    }
+    if (stopped > 0u) {
+        MP_LOG_INFO("[ORDER] Host initialized %u Fleet2 ships in Stop state", stopped);
+    }
+}
+
 std::string ReadEnvStr(const char* name, const char* fallback) {
     char buf[256] = {};
     const DWORD n = GetEnvironmentVariableA(name, buf, sizeof(buf));
@@ -1755,7 +1771,9 @@ void MpSession::TickOnGameThread() {
 
     if (spawnArena) {
         MpHooks::ResetDockingStationState();
-        MpHooks::SpawnSkirmishArena(spawnSeq, spawnPreset, isHost, spawnCenter);
+        if (MpHooks::SpawnSkirmishArena(spawnSeq, spawnPreset, isHost, spawnCenter) && isHost) {
+            StopFleet2ShipsOnHost();
+        }
         MpHooks::SetPlayerCreditsNative(15000u);
         {
             std::lock_guard<std::mutex> lock(g_stateMutex);
@@ -1771,7 +1789,9 @@ void MpSession::TickOnGameThread() {
 
     if (spawnCustom) {
         MpHooks::ResetDockingStationState();
-        MpHooks::SpawnCustomMatch(customSeq, customPreset, isHost, customCenter, customP1, customP2);
+        if (MpHooks::SpawnCustomMatch(customSeq, customPreset, isHost, customCenter, customP1, customP2) && isHost) {
+            StopFleet2ShipsOnHost();
+        }
         const PlayerFleetConfig& localCfg = isHost ? customP1 : customP2;
         const uint32_t spent = ComputeFleetCost(localCfg);
         const uint32_t remaining = (customBudget > spent) ? (customBudget - spent) : 0u;
@@ -1888,6 +1908,7 @@ void MpSession::TickOnGameThread() {
             }
             void* targetPtr = nullptr;
             if (ord.orderType == OrderType::Attack ||
+                ord.orderType == OrderType::AttackMissile ||
                 ord.orderType == OrderType::Escort ||
                 ord.orderType == OrderType::Dock) {
                 auto tgtIt = entityMap.find(ord.targetId);
@@ -1921,6 +1942,8 @@ void MpSession::TickOnGameThread() {
                                     ord.shipId, ord.destPos[0], ord.destPos[1], ord.destPos[2]);
                     } else if (ord.orderType == OrderType::Attack) {
                         MP_LOG_INFO("[ORDER] Ship #%u -> Attack #%u", ord.shipId, ord.targetId);
+                    } else if (ord.orderType == OrderType::AttackMissile) {
+                        MP_LOG_INFO("[ORDER] Ship #%u -> AttackMissile #%u", ord.shipId, ord.targetId);
                     } else if (ord.orderType == OrderType::Escort) {
                         MP_LOG_INFO("[ORDER] Ship #%u -> Escort #%u", ord.shipId, ord.targetId);
                     } else if (ord.orderType == OrderType::Dock) {

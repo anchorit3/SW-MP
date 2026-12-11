@@ -10,7 +10,9 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <mutex>
 #include <string>
+#include <unordered_set>
 
 namespace swmp {
 
@@ -35,6 +37,8 @@ constexpr uintptr_t kAddrShipApplyDmg   = 0x005A31B0; // Ship::ApplyDamage(...)
 constexpr uintptr_t kAddrShipPushCmd    = 0x005A4AA0; // Ship::CommandQueue::PushCommand(...)
 constexpr uintptr_t kAddrCmdAttackCtor  = 0x0049FD80; // CommandAttack::ctor(void* target)
 constexpr uintptr_t kAddrCmdAttackDtor  = 0x0049FDF0; // CommandAttack::dtor()
+constexpr uintptr_t kAddrCmdAttackMissleCtor = 0x004A06A0; // CommandAttackMissle::ctor(void* target)
+constexpr uintptr_t kAddrCmdAttackMissleDtor = 0x004A0710; // CommandAttackMissle::dtor()
 constexpr uintptr_t kAddrCmdMoveCtor    = 0x004A3270; // CommandMove::ctor(const float* dest, uint32_t flags)
 constexpr uintptr_t kAddrCmdMoveDtor    = 0x004A32F0; // CommandMove::dtor()
 constexpr uintptr_t kAddrCmdStopCtor    = 0x004A3E90; // CommandStop::ctor(uint32_t stopFlag)
@@ -89,18 +93,38 @@ constexpr uintptr_t kAddrLocKeyCtor               = 0x00451750; // void* __thisc
 constexpr uintptr_t kAddrLocKeyDtor               = 0x00451770; // void  __thiscall LocKey::dtor()
 constexpr uintptr_t kAddrLocMapFind               = 0x0046AD40; // void** __thiscall LocMap::find(void** outIter, const void* locKey)
 constexpr uintptr_t kAddrInvalidEntityId          = 0x006D77D0; // uint32_t sentinel for unlocked LaunchController bay (+0x34)
+constexpr uintptr_t kAddrResolveVoicePath         = 0x0057B040; // EngineString* __stdcall ResolveVoicePath(const char* relVoicePath)
 
 constexpr float kTradeStationPos[3]     = { -390.0f, -15.0f, -340.0f };
 constexpr float kTradeDockTriggerRadius = 95.0f;
 constexpr float kTradeDockResetRadius   = 135.0f;
 
-constexpr uint32_t  kVtblCmdAttack      = 0x0064F2EC;
-constexpr uint32_t  kVtblCmdMove        = 0x0064F6FC;
+constexpr uint32_t  kVtblCmdAttack        = 0x0064F2EC;
+constexpr uint32_t  kVtblCmdAttackMissle  = 0x0064F398;
+constexpr uint32_t  kVtblCmdMove          = 0x0064F6FC;
 constexpr uint32_t  kVtblCmdStop          = 0x0064F7A4;
 constexpr uint32_t  kVtblCmdEscort        = 0x0064F58C;
 constexpr uint32_t  kVtblCmdDock          = 0x0064F488;
 constexpr uint32_t  kVtblCmdComeToHangar  = 0x0064F4BC;
-constexpr uint32_t  kVtblModuleContainer = 0x00665890;
+constexpr uint32_t  kVtblCmdDockWingman   = 0x0064F558;
+constexpr uint32_t  kVtblModuleContainer  = 0x00665890;
+
+// Verified Player UI Ship::PushCommand return addresses (0x004F7080..0x004F7A50 -> FlightAIControl)
+constexpr uintptr_t kRetUiMove          = 0x00546387u;
+constexpr uintptr_t kRetUiMoveToObject  = 0x00546AD5u;
+constexpr uintptr_t kRetUiAttack        = 0x00546BB6u;
+constexpr uintptr_t kRetUiAttackMissile = 0x00546CA6u;
+constexpr uintptr_t kRetUiEscort        = 0x00546D53u;
+constexpr uintptr_t kRetUiDock          = 0x0054642Fu;
+constexpr uintptr_t kRetUiComeToHangar  = 0x00546E22u;
+constexpr uintptr_t kRetUiStop          = 0x005464CFu;
+
+// Verified engine internal Ship::PushCommand return addresses
+constexpr uintptr_t kRetLaunchExitMove      = 0x004C5662u; // LaunchController::LaunchShip exit Move
+constexpr uintptr_t kRetFlightFormationMove = 0x00547247u; // FlightAIControl::UpdateFormation wingman Move
+constexpr uintptr_t kRetFlightTaskSwitch    = 0x005480E1u; // FlightAIControl CommandFlightShipTaskSwitch
+constexpr uintptr_t kRetPlaceToHangarNotify = 0x0059AE49u; // BigShipHangar::PlaceShipToHangar notification
+constexpr uintptr_t kRetAiAutoDock          = 0x004DF8FEu; // Autonomous low-HP AI CommandDock
 constexpr uint32_t  kVtblXmlInt          = 0x0066437C;
 constexpr uint32_t  kVtableMapRadar0     = 0x0065D608;
 constexpr uint32_t  kVtableMapRadar1     = 0x0065D600;
@@ -184,6 +208,7 @@ using FnEngineStrAssign          = void*(__thiscall*)(void* strBuf, const char* 
 using FnLocKeyCtor               = void*(__thiscall*)(void* keyBuf, const void* engineStr);
 using FnLocKeyDtor               = void (__thiscall*)(void* keyBuf);
 using FnLocMapFind               = void**(__thiscall*)(void* mapPtr, void** outIter, const void* locKey);
+using FnResolveVoicePath         = void*(__stdcall*)(const char* relVoicePath);
 
 struct NativeMapRadar {
     uint32_t vtbl0;      // +0x00
@@ -210,6 +235,7 @@ FnComplexSpecBase g_origComplexSpecBase = nullptr;
 FnSimpleSpecBase  g_origSimpleSpecBase  = nullptr;
 FnShipAttachedRadarCollect g_origShipAttachedRadarCollect = nullptr;
 FnPopScreen                g_origPopScreen                = nullptr;
+FnResolveVoicePath         g_origResolveVoicePath         = nullptr;
 FnBaseWindow2Init          g_origBaseWindow2Init          = nullptr;
 FnSetCurrentTradeStation   g_origSetCurrentTradeStation   = nullptr;
 FnGetCurrentState          g_origGetCurrentState          = nullptr;
@@ -682,6 +708,41 @@ void ApplyShipTransformAndHpSEH(void* carcass, const float pos[3], const float q
     }
 }
 
+bool IsPlayerUiOrderRetAddr(uintptr_t retAddr) {
+    return retAddr == kRetUiMove ||
+           retAddr == kRetUiMoveToObject ||
+           retAddr == kRetUiAttack ||
+           retAddr == kRetUiAttackMissile ||
+           retAddr == kRetUiEscort ||
+           retAddr == kRetUiDock ||
+           retAddr == kRetUiComeToHangar ||
+           retAddr == kRetUiStop;
+}
+
+uint32_t TryReadCmdVtblSEH(const void* cmd) {
+    __try {
+        return cmd ? *reinterpret_cast<const uint32_t*>(cmd) : 0u;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return 0u;
+    }
+}
+
+void LogFilteredCmdOnce(const char* tag, uint32_t shipId, uint32_t vtbl, uintptr_t retAddr) {
+    static std::mutex s_logMutex;
+    static std::unordered_set<uint64_t> s_seen;
+    const uint64_t key = (static_cast<uint64_t>(shipId) << 32) ^
+                         (static_cast<uint64_t>(vtbl) << 16) ^
+                         static_cast<uint64_t>(retAddr);
+    {
+        std::lock_guard<std::mutex> lock(s_logMutex);
+        if (s_seen.size() >= 128u || !s_seen.insert(key).second) {
+            return;
+        }
+    }
+    MP_LOG_INFO("[%s] ship=#%u vtbl=0x%08X ret=0x%08X",
+                tag, shipId, vtbl, static_cast<uint32_t>(retAddr));
+}
+
 bool TryExtractOrderSEH(void* cmdQueuePlus4C0, const void* cmd, bool arenaOnly,
                         OrderType& outType, uint32_t& outShipId, uint32_t& outTargetId,
                         float outDestPos[3], uint32_t& outMoveFlags) {
@@ -701,10 +762,12 @@ bool TryExtractOrderSEH(void* cmdQueuePlus4C0, const void* cmd, bool arenaOnly,
             outMoveFlags = *reinterpret_cast<const uint32_t*>(cmdBytes + 0x14);
             return true;
         }
-        if (vtbl == kVtblCmdAttack || vtbl == kVtblCmdEscort) {
+        if (vtbl == kVtblCmdAttack || vtbl == kVtblCmdEscort || vtbl == kVtblCmdAttackMissle) {
             const auto* target = *reinterpret_cast<const uint8_t* const*>(cmdBytes + 0x08);
             if (!target) return false;
-            outType = (vtbl == kVtblCmdEscort) ? OrderType::Escort : OrderType::Attack;
+            outType = (vtbl == kVtblCmdEscort)
+                ? OrderType::Escort
+                : ((vtbl == kVtblCmdAttackMissle) ? OrderType::AttackMissile : OrderType::Attack);
             outDestPos[0] = outDestPos[1] = outDestPos[2] = 0.0f;
             outMoveFlags = 0u;
             return TryReadCarcassNetIdSEH(reinterpret_cast<uintptr_t>(target), arenaOnly, outTargetId);
@@ -748,6 +811,14 @@ bool ExecuteRemoteOrderSEH(void* ship, OrderType orderType, void* targetShip, co
         if (orderType == OrderType::Attack && targetShip) {
             auto ctor = reinterpret_cast<FnCmdAttackCtor>(kAddrCmdAttackCtor);
             auto dtor = reinterpret_cast<FnCmdDtor>(kAddrCmdAttackDtor);
+            ctor(cmdBuf, targetShip);
+            g_origShipPushCmd(cmdQueue, cmdBuf);
+            dtor(cmdBuf);
+            return true;
+        }
+        if (orderType == OrderType::AttackMissile && targetShip) {
+            auto ctor = reinterpret_cast<FnCmdAttackCtor>(kAddrCmdAttackMissleCtor);
+            auto dtor = reinterpret_cast<FnCmdDtor>(kAddrCmdAttackMissleDtor);
             ctor(cmdBuf, targetShip);
             g_origShipPushCmd(cmdQueue, cmdBuf);
             dtor(cmdBuf);
@@ -1243,45 +1314,116 @@ float __fastcall Hook_ShipApplyDamage(void* ecx, void*, float dmg, uint32_t a, u
     return ApplyDamageWithSync(g_origShipApplyDmg, ecx, dmg, a, b, c, d);
 }
 
+bool TryRemapVariantBVoicePathSEH(const char* relVoicePath, char outBuf[260]) {
+    __try {
+        if (!relVoicePath || _strnicmp(relVoicePath, "MP_", 3) != 0) {
+            return false;
+        }
+        const char* sep = nullptr;
+        for (size_t i = 3; i < 64u && relVoicePath[i] != '\0'; ++i) {
+            if (relVoicePath[i] == '\\' || relVoicePath[i] == '/') {
+                sep = relVoicePath + i;
+                break;
+            }
+        }
+        if (!sep) return false;
+        const size_t dirLen = static_cast<size_t>(sep - relVoicePath);
+        if (dirLen < 6u || _strnicmp(sep - 2, "_B", 2) != 0) {
+            return false;
+        }
+        const size_t baseLen = dirLen - 5u; // strip "MP_" prefix and "_B" suffix
+        if (baseLen == 0u || baseLen > 32u) return false;
+        const char* filePart = sep + 1;
+        if (_strnicmp(filePart, relVoicePath, dirLen) != 0 || filePart[dirLen] != '_') {
+            return false;
+        }
+        const char* rest = filePart + dirLen; // starts with '_'
+        char baseName[40] = {};
+        std::memcpy(baseName, relVoicePath + 3, baseLen);
+        baseName[baseLen] = '\0';
+        const int written = std::snprintf(outBuf, 260, "%s\\%s%s",
+                                          baseName, baseName, rest);
+        return (written > 0 && written < 260);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+void* __stdcall Hook_ResolveVoicePath(const char* relVoicePath) {
+    char remapped[260] = {};
+    if (TryRemapVariantBVoicePathSEH(relVoicePath, remapped)) {
+        return g_origResolveVoicePath(remapped);
+    }
+    return g_origResolveVoicePath(relVoicePath);
+}
+
 int __fastcall Hook_ShipPushCommand(void* ecx, void*, const void* cmd) {
     if (!g_applyingRemoteOrder) {
+        const uintptr_t retAddr = reinterpret_cast<uintptr_t>(_ReturnAddress());
         const bool arenaMode = MpSession::IsArenaModeActive();
+        const uint32_t cmdVtbl = TryReadCmdVtblSEH(cmd);
+        const uintptr_t ecxAddr = reinterpret_cast<uintptr_t>(ecx);
+        uint32_t rawShipId = 0u;
+        const bool hasRawShipId = (ecxAddr >= 0x4C0u) &&
+            TryReadCarcassNetIdNoBodyCheckSEH(ecxAddr - 0x4C0u, arenaMode, rawShipId);
+
         if (MpSession::IsClientSyncActive()) {
-            const uintptr_t retAddr = reinterpret_cast<uintptr_t>(_ReturnAddress());
-            if (retAddr == 0x004C5662u) {
-                return 1; // suppress internal LaunchController post-launch exit Move on Client
+            if (retAddr == kRetPlaceToHangarNotify) {
+                return g_origShipPushCmd(ecx, cmd);
             }
-            OrderType type{};
-            uint32_t shipId = 0, targetId = 0, moveFlags = 0;
-            float destPos[3] = { 0.0f, 0.0f, 0.0f };
-            if (TryExtractOrderSEH(ecx, cmd, arenaMode, type, shipId, targetId, destPos, moveFlags)) {
-                if (arenaMode && (IsFleet1NetId(shipId) || IsPirateWaveNetId(shipId))) {
-                    return 1; // suppress Client local AI on Host's Fleet 1 and Pirate wave ships
-                }
-                if (!arenaMode || IsFleet2NetId(shipId)) {
-                    MpSession::OnLocalClientOrder(type, shipId, targetId, destPos, moveFlags);
-                    if (type == OrderType::Stop) {
-                        return g_origShipPushCmd(ecx, cmd);
+            if (retAddr == kRetLaunchExitMove || retAddr == kRetFlightFormationMove) {
+                return 1; // suppress internal LaunchController exit Move & local formation Move on Client
+            }
+            if (arenaMode && hasRawShipId && (IsFleet1NetId(rawShipId) || IsPirateWaveNetId(rawShipId))) {
+                return 1; // suppress ALL Client local AI (extracted or not) on Host's Fleet 1 and Pirate waves
+            }
+            if (!arenaMode || (hasRawShipId && IsFleet2NetId(rawShipId))) {
+                if (IsPlayerUiOrderRetAddr(retAddr)) {
+                    OrderType type{};
+                    uint32_t shipId = 0, targetId = 0, moveFlags = 0;
+                    float destPos[3] = { 0.0f, 0.0f, 0.0f };
+                    if (TryExtractOrderSEH(ecx, cmd, arenaMode, type, shipId, targetId, destPos, moveFlags)) {
+                        MpSession::OnLocalClientOrder(type, shipId, targetId, destPos, moveFlags);
+                        if (type == OrderType::Stop) {
+                            return g_origShipPushCmd(ecx, cmd);
+                        }
+                        return 1;
                     }
+                    LogFilteredCmdOnce("ORDER-CLIENT-UNHANDLED", rawShipId, cmdVtbl, retAddr);
                     return 1;
                 }
+                if (retAddr == kRetFlightTaskSwitch) {
+                    return g_origShipPushCmd(ecx, cmd);
+                }
+                LogFilteredCmdOnce("AI-BLOCK-CLIENT", rawShipId, cmdVtbl, retAddr);
+                return 1; // suppress Client local AI / non-UI commands so Client never sends fake orders or drifts
             }
         } else if (MpSession::IsHostSyncActive()) {
+            if (arenaMode && hasRawShipId && IsFleet2NetId(rawShipId)) {
+                bool allowFleet2Internal = (retAddr == kRetPlaceToHangarNotify);
+                if (!allowFleet2Internal && rawShipId != 2001u) {
+                    allowFleet2Internal =
+                        (retAddr == kRetFlightFormationMove) ||
+                        (retAddr == kRetLaunchExitMove) ||
+                        (retAddr == kRetFlightTaskSwitch) ||
+                        ((cmdVtbl == kVtblCmdDockWingman || cmdVtbl == kVtblCmdComeToHangar) &&
+                         retAddr != kRetAiAutoDock);
+                }
+                if (!allowFleet2Internal) {
+                    LogFilteredCmdOnce("AI-BLOCK-HOST-F2", rawShipId, cmdVtbl, retAddr);
+                    return 1; // shield #2001 Mothership and #2002..#2007 fighters from Host aGrp autonomous AI
+                }
+            }
             OrderType type{};
             uint32_t shipId = 0, targetId = 0, moveFlags = 0;
             float destPos[3] = { 0.0f, 0.0f, 0.0f };
             const bool extracted = TryExtractOrderSEH(ecx, cmd, arenaMode, type, shipId, targetId, destPos, moveFlags);
-            if (arenaMode && extracted && IsFleet2NetId(shipId)) {
-                const bool isInternalFleet2Mgmt =
-                    (type == OrderType::Escort && IsFleet2NetId(targetId)) ||
-                    (type == OrderType::Dock && IsFleet2NetId(targetId)) ||
-                    (type == OrderType::Stop);
-                if (!isInternalFleet2Mgmt) {
-                    return 1; // suppress autonomous Host AI Attack/Move on Client's Fleet 2
-                }
-            }
             const int ret = g_origShipPushCmd(ecx, cmd);
-            if (extracted && type != OrderType::Dock && (!arenaMode || IsFleet1NetId(shipId))) {
+            if (extracted &&
+                type != OrderType::Dock &&
+                retAddr != kRetFlightFormationMove &&
+                retAddr != kRetLaunchExitMove &&
+                (!arenaMode || IsFleet1NetId(shipId))) {
                 MpSession::OnHostOrderExecuted(type, shipId, targetId, destPos, moveFlags);
             }
             return ret;
@@ -1797,12 +1939,26 @@ bool EnsureEmptyArenaLevelFiles() {
     }
     exeDir.resize(slash);
 
-    const std::string dirData    = exeDir + "\\DATA";
-    const std::string dirScripts = dirData + "\\Scripts";
-    const std::string dirArena   = dirScripts + "\\mp_arena";
+    const std::string dirData     = exeDir + "\\DATA";
+    const std::string dirScripts  = dirData + "\\Scripts";
+    const std::string dirArena    = dirScripts + "\\mp_arena";
+    const std::string dirGui      = dirData + "\\GUI";
+    const std::string dirSplash   = dirGui + "\\Splash";
+    const std::string dirPreCache = dirData + "\\PreCache";
     CreateDirectoryA(dirData.c_str(), nullptr);
     CreateDirectoryA(dirScripts.c_str(), nullptr);
     CreateDirectoryA(dirArena.c_str(), nullptr);
+    CreateDirectoryA(dirGui.c_str(), nullptr);
+    CreateDirectoryA(dirSplash.c_str(), nullptr);
+    CreateDirectoryA(dirPreCache.c_str(), nullptr);
+
+    static constexpr const char* kSplashSpl =
+        "[SystemInformation]\r\n"
+        "systems_count = 0\r\n";
+    static constexpr const char* kPreCacheTxt =
+        "PRIORITY    FORMAT WIDTH HEIGHT MIPCNT MAXRFC ZERORFC LIFETIME SIZE Kb NAME\r\n";
+    WriteTextFileAtomic(dirSplash + "\\mp_arena.spl", kSplashSpl);
+    WriteTextFileAtomic(dirPreCache + "\\mp_arena.txtcache", kPreCacheTxt);
 
     static constexpr const char* kLevelLst =
         "sys_IncludeFileList =\r\n"
@@ -2104,6 +2260,7 @@ bool MpHooks::Install() {
     ok &= hookFn(kAddrGetCurrentState,          reinterpret_cast<void*>(&Hook_GetCurrentState),          reinterpret_cast<void**>(&g_origGetCurrentState),          "GameStateMachine::GetCurrentState");
     ok &= hookFn(kAddrHangarLaunchShip,         reinterpret_cast<void*>(&Hook_HangarLaunchShip),         reinterpret_cast<void**>(&g_origHangarLaunchShip),         "BigShipHangar::LaunchShip");
     ok &= hookFn(kAddrHangarPlaceShip,          reinterpret_cast<void*>(&Hook_HangarPlaceShip),          reinterpret_cast<void**>(&g_origHangarPlaceShip),          "BigShipHangar::PlaceShipToHangar");
+    ok &= hookFn(kAddrResolveVoicePath,         reinterpret_cast<void*>(&Hook_ResolveVoicePath),         reinterpret_cast<void**>(&g_origResolveVoicePath),         "Sound::ResolveVoicePath");
 
     const MH_STATUS enAll = MH_EnableHook(MH_ALL_HOOKS);
     if (enAll != MH_OK) {
