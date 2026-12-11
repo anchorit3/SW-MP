@@ -1,27 +1,11 @@
 #!/usr/bin/env bash
 #
-# run_linux.sh — run the StarWolvesMP launcher under Steam Proton.
-#
-# The launcher (sw_mp_launcher.exe) and the mod (sw_mp.dll) are Win32 binaries
-# that live next to StarWolves.exe. This script starts the launcher using the
-# same Proton prefix Steam uses for Star Wolves (App ID 46270), so WebView2 and
-# the in-process DLL injection behave exactly as they do under native Windows.
+# run_linux.sh - start sw_mp_starter.exe inside the Star Wolves Proton prefix.
 #
 # Usage:
 #   scripts/run_linux.sh
-#   scripts/run_linux.sh --role host --name Player1 --port 27015
-#   scripts/run_linux.sh --role join --name Player2 --ip 127.0.0.1 --port 27015
 #
-# Any extra arguments are forwarded to sw_mp_launcher.exe, so the two-instance
-# localhost test is just two shells:
-#   #1  scripts/run_linux.sh --role host --name Player1 --port 27015
-#   #2  scripts/run_linux.sh --role join --name Player2 --ip 127.0.0.1 --port 27015
-#
-# Optional overrides:
-#   STEAM_ROOT   Steam library root        (default: auto-detect)
-#   GAME_DIR     Star Wolves install dir   (default: $STEAM_ROOT/steamapps/common/Star Wolves)
-#   PROTON_DIR   Proton install dir        (default: auto-detect)
-#   APPID        Steam app id for the game (default: 46270)
+# Overrides: STEAM_ROOT, GAME_DIR, PROTON_DIR, APPID, PROTON_LOG
 
 set -euo pipefail
 
@@ -43,13 +27,7 @@ fi
 # --- Game + launcher paths --------------------------------------------------
 GAME_DIR="${GAME_DIR:-$STEAM_DIR/steamapps/common/Star Wolves}"
 APPID="${APPID:-46270}"
-LAUNCHER="$GAME_DIR/sw_mp_launcher.exe"
-USE_STARTER=0
-if [[ "${1:-}" == "--starter" ]]; then
-    USE_STARTER=1
-    LAUNCHER="$GAME_DIR/sw_mp_starter.exe"
-    shift
-fi
+LAUNCHER="$GAME_DIR/sw_mp_starter.exe"
 
 for f in "$LAUNCHER" "$GAME_DIR/sw_mp.dll" "$GAME_DIR/StarWolves.exe"; do
     if [[ ! -f "$f" ]]; then
@@ -107,18 +85,9 @@ fi
 # robust way for the launcher to reach game files. (Custom drive letters like
 # S: can be reset by Proton's prefix management and then silently break asset
 # loading, so we avoid depending on them.)
-win_path() {
-    local unixp="$1"
-    printf 'Z:%s' "${unixp//\//\\}"
-}
-WIN_GAME_DIR="$(win_path "$GAME_DIR")"
-WIN_GAME_EXE="$WIN_GAME_DIR\\StarWolves.exe"
-WIN_DLL="$WIN_GAME_DIR\\sw_mp.dll"
 
 echo "[run_linux] Proton:   $PROTON"
 echo "[run_linux] Launcher: $LAUNCHER"
-echo "[run_linux] Game:     $WIN_GAME_EXE"
-echo "[run_linux] Mod DLL:  $WIN_DLL"
 echo "[run_linux] Prefix:   $PFX"
 
 # --- Launch ----------------------------------------------------------------
@@ -134,8 +103,7 @@ export PROTON_LOG_DIR="${PROTON_LOG_DIR:-$HOME}"
 
 
 # On NixOS, Proton runs real 32-bit Wine processes, but steam-run ships no
-# 32-bit FreeType. Wine then has no fonts and every WebView2 label renders blank
-# ("Wine cannot find the FreeType font library"). Add the i686 builds from Nix.
+# 32-bit FreeType, so Wine has no fonts.
 # The same applies to audio: winepulse/winealsa need 32-bit libpulse, libasound
 # and libudev, otherwise Wine has no sound driver and the game crashes on a null
 # sound object right after InitApplication (EnterCriticalSection on 0xF8).
@@ -153,20 +121,11 @@ SW_ENVX="${SW_ENVX:-} ${SW_LDPATH:+LD_LIBRARY_PATH=$SW_LDPATH}"
 # The Proton script is Python (shebang: #!/usr/bin/env python3). On NixOS
 # python3 is not on the interactive PATH, so run through steam-run (the same
 # FHS environment the Steam client itself uses) when python3 is missing.
-if [[ "$USE_STARTER" == "1" ]]; then
-    set --
-fi
 
 if command -v python3 >/dev/null 2>&1; then
-    exec "$PROTON" run "$LAUNCHER" \
-        --game "$WIN_GAME_EXE" \
-        --dll  "$WIN_DLL" \
-        "$@"
+    exec "$PROTON" run "$LAUNCHER"
 elif command -v steam-run >/dev/null 2>&1; then
-    exec steam-run env ${SW_ENVX} "$PROTON" run "$LAUNCHER" \
-        --game "$WIN_GAME_EXE" \
-        --dll  "$WIN_DLL" \
-        "$@"
+    exec steam-run env ${SW_ENVX} "$PROTON" run "$LAUNCHER"
 else
     echo "[run_linux] ERROR: python3 not found — Proton needs it." >&2
     echo "           Install python3 or run through 'steam-run' / 'nix-shell -p python3'." >&2
