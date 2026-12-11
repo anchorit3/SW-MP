@@ -10,3 +10,4 @@ out/
 *.ilk
 dist/
 build-linux-dll/
+scripts/local.env
