@@ -44,6 +44,12 @@ fi
 GAME_DIR="${GAME_DIR:-$STEAM_DIR/steamapps/common/Star Wolves}"
 APPID="${APPID:-46270}"
 LAUNCHER="$GAME_DIR/sw_mp_launcher.exe"
+USE_STARTER=0
+if [[ "${1:-}" == "--starter" ]]; then
+    USE_STARTER=1
+    LAUNCHER="$GAME_DIR/sw_mp_starter.exe"
+    shift
+fi
 
 for f in "$LAUNCHER" "$GAME_DIR/sw_mp.dll" "$GAME_DIR/StarWolves.exe"; do
     if [[ ! -f "$f" ]]; then
@@ -147,6 +153,10 @@ SW_ENVX="${SW_ENVX:-} ${SW_LDPATH:+LD_LIBRARY_PATH=$SW_LDPATH}"
 # The Proton script is Python (shebang: #!/usr/bin/env python3). On NixOS
 # python3 is not on the interactive PATH, so run through steam-run (the same
 # FHS environment the Steam client itself uses) when python3 is missing.
+if [[ "$USE_STARTER" == "1" ]]; then
+    set --
+fi
+
 if command -v python3 >/dev/null 2>&1; then
     exec "$PROTON" run "$LAUNCHER" \
         --game "$WIN_GAME_EXE" \

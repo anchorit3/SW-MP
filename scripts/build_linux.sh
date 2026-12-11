@@ -24,12 +24,12 @@ nix-shell -p pkgsCross.mingw32.buildPackages.gcc cmake ninja --run '
   cmake -S "$ROOT" -B "$BUILD_DIR" -G Ninja \
        -DCMAKE_TOOLCHAIN_FILE="$ROOT/scripts/toolchain-mingw32.cmake" \
        -DCMAKE_BUILD_TYPE="$CFG"
-  cmake --build "$BUILD_DIR" --target sw_mp_launcher
+  cmake --build "$BUILD_DIR" --target sw_mp_launcher sw_mp_starter
 '
 
 echo ""
 echo "=== Build output ==="
-ls -la "$BUILD_DIR/sw_mp_launcher.exe" "$BUILD_DIR/WebView2Loader.dll"
+ls -la "$BUILD_DIR/sw_mp_launcher.exe" "$BUILD_DIR/sw_mp_starter.exe" "$BUILD_DIR/WebView2Loader.dll"
 
 # --- Deploy to the game folder (so run_linux.sh picks it up) ---------------
 GAME_DIR="${GAME_DIR:-}"
@@ -43,7 +43,9 @@ fi
 if [[ -n "$GAME_DIR" && -d "$GAME_DIR" ]]; then
     echo "=== Deploying to $GAME_DIR ==="
     cp -f "$BUILD_DIR/sw_mp_launcher.exe" "$GAME_DIR/sw_mp_launcher.exe"
+    cp -f "$BUILD_DIR/sw_mp_starter.exe" "$GAME_DIR/sw_mp_starter.exe"
     cp -f "$BUILD_DIR/WebView2Loader.dll"  "$GAME_DIR/WebView2Loader.dll"
+    cp -rf "$ROOT/mod_data" "$GAME_DIR/"
     for sub in lang ui assets; do
         [[ -d "$BUILD_DIR/$sub" ]] && cp -rf "$BUILD_DIR/$sub" "$GAME_DIR/"
     done

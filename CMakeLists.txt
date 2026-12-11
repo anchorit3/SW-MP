@@ -206,3 +206,28 @@ add_custom_command(TARGET sw_mp_launcher POST_BUILD
         "${WEBVIEW2_DIR}/build/native/x86/WebView2Loader.dll"
         "$<TARGET_FILE_DIR:sw_mp_launcher>/WebView2Loader.dll"
 )
+
+add_executable(sw_mp_starter WIN32
+    src/starter/StarterMain.cpp
+    src/starter/GameProcess.cpp
+    src/starter/ModData.cpp
+)
+
+target_compile_features(sw_mp_starter PRIVATE cxx_std_17)
+
+target_compile_definitions(sw_mp_starter PRIVATE
+    NOMINMAX
+    WIN32_LEAN_AND_MEAN
+    _CRT_SECURE_NO_WARNINGS
+)
+
+if(MINGW)
+    target_include_directories(sw_mp_starter PRIVATE "${CMAKE_SOURCE_DIR}/src/mingw-compat")
+    target_link_options(sw_mp_starter PRIVATE -static)
+endif()
+
+if(MSVC)
+    target_compile_options(sw_mp_starter PRIVATE /W3 /MP /EHsc /utf-8)
+endif()
+
+target_link_libraries(sw_mp_starter PRIVATE user32 kernel32)
