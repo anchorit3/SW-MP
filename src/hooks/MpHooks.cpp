@@ -85,6 +85,11 @@ constexpr uintptr_t kAddrCreateModule             = 0x0058DE90; // void* __thisc
 constexpr uintptr_t kAddrShipMountModule          = 0x005A58C0; // int __thiscall Ship::MountModule(void* mod, int32_t slotIdx, int32_t checkValid)
 constexpr uintptr_t kAddrShipUnmountModule        = 0x005A4040; // int __thiscall Ship::UnmountModule(void* mod)
 constexpr uintptr_t kAddrGetCurrentState          = 0x004B5800; // int32_t __thiscall GameStateMachine::GetCurrentState()
+constexpr uintptr_t kAddrShipGetGroup           = 0x00548EA0; // void* __thiscall Ship::GetGroup()
+constexpr uintptr_t kAddrShipGetFlight          = 0x00550230; // void* __thiscall Ship::GetFlight()
+constexpr uintptr_t kAddrFlightDetachShip       = 0x005552C0; // void  __thiscall Flight::DetachShip(void* ship)
+constexpr uintptr_t kAddrGroupCreateFlight      = 0x005559C0; // void* __thiscall Group::CreateFlight(const char* name)
+constexpr uintptr_t kAddrFlightAddShip          = 0x00555B60; // int   __thiscall Flight::AddShip(void* ship)
 constexpr uintptr_t kAddrGetLocManager            = 0x00418670; // void* __cdecl GetLocManager()
 constexpr uintptr_t kAddrEngineStrCtor            = 0x0040A5C0; // void* __thiscall EngineString::ctor(const char* s)
 constexpr uintptr_t kAddrEngineStrDtor            = 0x004035A0; // void  __thiscall EngineString::dtor()
@@ -134,13 +139,26 @@ constexpr int32_t   kStateMainMenu      = 0x0B;
 constexpr int32_t   kStateIntroVideos   = 0x0C;
 constexpr int32_t   kScreenIdBaseHangar = 5;
 
+using FnShipGetGroup      = void* (__thiscall*)(void* ship);
+using FnShipGetFlight     = void* (__thiscall*)(void* ship);
+using FnFlightDetachShip  = void  (__thiscall*)(void* flight, void* ship);
+using FnGroupCreateFlight = void* (__thiscall*)(void* group, const char* name);
+using FnFlightAddShip     = int   (__thiscall*)(void* flight, void* ship);
+
+FnFlightAddShip g_origFlightAddShip = nullptr;
+thread_local bool g_applyingRemoteFlight = false;
+uint32_t g_remoteFlightSeq = 0;
+
 struct EngineRefPoint {
     float lastSoundTime; // +0x00
     void* parentNode;    // +0x04 (nullptr => world space)
     float pos[3];        // +0x08..+0x10
     float quat[4];       // +0x14..+0x20
 };
+
+#ifndef __INTELLISENSE__
 static_assert(sizeof(EngineRefPoint) == 0x24, "EngineRefPoint must be 36 bytes");
+#endif
 
 using FnSetPause       = void         (__thiscall*)(void* thisPtr, int32_t mode);
 using FnStartLevel     = void         (__thiscall*)(void* worldMgr, const char* levelName, int32_t flag);
@@ -2208,6 +2226,88 @@ bool StartLevelAndEnterGameSEH(void* worldMgr, const char* levelName) {
 
 } // namespace
 
+bool CollectFlightMembersFromPtrSEH(void* flight, bool arenaMode, std::vector<uint32_t>& outMemberNetIds) {
+    __try {
+        if (!flight) return false;
+        auto* fBytes = reinterpret_cast<uint8_t*>(flight);
+        void* shipsList = fBytes + 0xFC;
+        const int32_t count = std::clamp(*reinterpret_cast<const int32_t*>(fBytes + 0x104), 0, 16);
+        auto fnSeek = reinterpret_cast<FnListSeek>(kAddrListSeek);
+
+        for (int32_t i = 0; i < count; ++i) {
+            fnSeek(shipsList, i);
+            void* node = *reinterpret_cast<void**>(fBytes + 0xFC + 0x0C);
+            void* ship = node ? *reinterpret_cast<void**>(node) : nullptr;
+            if (!ship || ReadIsDeadSEH(ship)) continue;
+            uint32_t netId = 0;
+            if (TryReadCarcassNetIdNoBodyCheckSEH(reinterpret_cast<uintptr_t>(ship), arenaMode, netId) &&
+                netId != 0u) {
+                outMemberNetIds.push_back(netId);
+            }
+        }
+        return !outMemberNetIds.empty();
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+int __fastcall Hook_FlightAddShip(void* ecx, void*, void* ship) {
+    const int ret = g_origFlightAddShip(ecx, ship);
+    if (ret != 0 && !g_applyingRemoteFlight && ship && MpSession::IsArenaModeActive()) {
+        const bool hostSync   = MpSession::IsHostSyncActive();
+        const bool clientSync = MpSession::IsClientSyncActive();
+        if (hostSync || clientSync) {
+            uint32_t shipNetId = 0;
+            if (TryReadCarcassNetIdNoBodyCheckSEH(reinterpret_cast<uintptr_t>(ship), true, shipNetId) &&
+                !IsBaseMothershipNetId(shipNetId)) {
+                const bool isLocalOwned = (hostSync && IsFleet1NetId(shipNetId)) ||
+                                          (clientSync && IsFleet2NetId(shipNetId));
+                if (isLocalOwned) {
+                    std::vector<uint32_t> members;
+                    if (CollectFlightMembersFromPtrSEH(ecx, true, members)) {
+                        MpSession::OnLocalFlightChanged(members);
+                    }
+                }
+            }
+        }
+    }
+    return ret;
+}
+
+bool ApplyRemoteFlightGroupSEH(const std::vector<uint32_t>& memberNetIds) {
+    __try {
+        if (memberNetIds.empty() || !g_origFlightAddShip) return false;
+        void* firstShip = FindCarcassByNetIdNoBodyCheckSEH(memberNetIds[0]);
+        if (!firstShip || ReadIsDeadSEH(firstShip)) return false;
+
+        auto fnGetGroup    = reinterpret_cast<FnShipGetGroup>(kAddrShipGetGroup);
+        auto fnGetFlight   = reinterpret_cast<FnShipGetFlight>(kAddrShipGetFlight);
+        auto fnDetachShip  = reinterpret_cast<FnFlightDetachShip>(kAddrFlightDetachShip);
+        auto fnCreateFlt   = reinterpret_cast<FnGroupCreateFlight>(kAddrGroupCreateFlight);
+
+        void* group = fnGetGroup(firstShip);
+        if (!group) return false;
+
+        char fltName[48] = {};
+        std::snprintf(fltName, sizeof(fltName), "MP_SYNC_FLT_%u", ++g_remoteFlightSeq);
+        void* newFlight = fnCreateFlt(group, fltName);
+        if (!newFlight) return false;
+
+        for (uint32_t netId : memberNetIds) {
+            void* ship = FindCarcassByNetIdNoBodyCheckSEH(netId);
+            if (!ship || ReadIsDeadSEH(ship)) continue;
+            void* oldFlight = fnGetFlight(ship);
+            if (oldFlight && oldFlight != newFlight) {
+                fnDetachShip(oldFlight, ship);
+            }
+            g_origFlightAddShip(newFlight, ship);
+        }
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
 bool MpHooks::Install() {
     if (g_installed) return true;
     if (!VerifyStarWolves1PE()) return false;
@@ -2261,6 +2361,7 @@ bool MpHooks::Install() {
     ok &= hookFn(kAddrHangarLaunchShip,         reinterpret_cast<void*>(&Hook_HangarLaunchShip),         reinterpret_cast<void**>(&g_origHangarLaunchShip),         "BigShipHangar::LaunchShip");
     ok &= hookFn(kAddrHangarPlaceShip,          reinterpret_cast<void*>(&Hook_HangarPlaceShip),          reinterpret_cast<void**>(&g_origHangarPlaceShip),          "BigShipHangar::PlaceShipToHangar");
     ok &= hookFn(kAddrResolveVoicePath,         reinterpret_cast<void*>(&Hook_ResolveVoicePath),         reinterpret_cast<void**>(&g_origResolveVoicePath),         "Sound::ResolveVoicePath");
+    ok &= hookFn(kAddrFlightAddShip,            reinterpret_cast<void*>(&Hook_FlightAddShip),            reinterpret_cast<void**>(&g_origFlightAddShip),            "Flight::AddShip");
 
     const MH_STATUS enAll = MH_EnableHook(MH_ALL_HOOKS);
     if (enAll != MH_OK) {
@@ -2325,6 +2426,7 @@ void MpHooks::Uninstall() {
     MH_DisableHook(reinterpret_cast<void*>(kAddrPushScreen));
     MH_DisableHook(reinterpret_cast<void*>(kAddrSetPause));
     MH_DisableHook(reinterpret_cast<void*>(kAddrMainTick));
+    MH_DisableHook(reinterpret_cast<void*>(kAddrFlightAddShip));
     MH_Uninitialize();
     g_installed = false;
     g_worldMgr = nullptr;
@@ -3902,4 +4004,29 @@ bool MpHooks::ApplyRemoteShipModules(uint32_t shipNetId, const std::vector<std::
     return ok;
 }
 
+bool MpHooks::CollectFlightMembers(uint32_t anyMemberNetId, std::vector<uint32_t>& outMemberNetIds) {
+    outMemberNetIds.clear();
+    void* ship = FindCarcassByNetIdNoBodyCheckSEH(anyMemberNetId);
+    if (!ship || ReadIsDeadSEH(ship)) return false;
+    auto fnGetFlight = reinterpret_cast<FnShipGetFlight>(kAddrShipGetFlight);
+    void* flight = fnGetFlight(ship);
+    return CollectFlightMembersFromPtrSEH(flight, true, outMemberNetIds);
+}
+
+bool MpHooks::ApplyRemoteFlightGroup(const std::vector<uint32_t>& memberNetIds) {
+    if (memberNetIds.empty()) return false;
+    g_applyingRemoteFlight = true;
+    const bool ok = ApplyRemoteFlightGroupSEH(memberNetIds);
+    g_applyingRemoteFlight = false;
+    if (ok) {
+        char lua[96] = {};
+        std::snprintf(lua, sizeof(lua),
+                      "if MP_SYNC_FLT_%u then MP_SYNC_FLT_%u:SetFormation(\"shipFormation\") end\n",
+                      g_remoteFlightSeq, g_remoteFlightSeq);
+        RunLuaString(lua);
+        MP_LOG_INFO("[FLIGHT] Synced remote flight (%zu ships, leader=#%u)",
+                    memberNetIds.size(), memberNetIds[0]);
+    }
+    return ok;
+}
 } // namespace swmp

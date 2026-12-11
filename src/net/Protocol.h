@@ -5,7 +5,7 @@
 
 namespace swmp {
 
-constexpr uint16_t kProtocolVersion = 16;
+constexpr uint16_t kProtocolVersion = 17;
 
 enum class ArenaPreset : uint8_t {
     Fighters4v4      = 0,
@@ -66,6 +66,7 @@ enum class MsgType : uint8_t {
     LootCollected  = 18,
     UseSpecial     = 19,
     ShipLoadoutSync= 20,
+    FlightSync      = 21,
 };
 
 enum class OrderType : uint8_t {
@@ -261,6 +262,16 @@ struct MsgShipLoadoutSync {
     uint8_t   reserved[3];
     char      modules[kMaxSyncedModulesPerShip][32];
 };
+
+constexpr size_t kMaxSyncedFlightMembers = 8;
+
+struct MsgFlightSync {
+    MsgHeader hdr;
+    uint8_t   memberCount;
+    uint8_t   reserved[3];
+    uint32_t  memberNetIds[kMaxSyncedFlightMembers];
+};
+
 #pragma pack(pop)
 
 static_assert(sizeof(MsgLaunchCustom) < 1024, "MsgLaunchCustom should stay compact");
