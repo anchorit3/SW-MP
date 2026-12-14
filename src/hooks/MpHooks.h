@@ -86,6 +86,7 @@ public:
     static bool  ApplyRemoteShipModules(uint32_t shipNetId, const std::vector<std::string>& modules);
     static void  ResetDockingStationState();
 
+    static bool IsFlightLeader(void* ship);
     static bool CollectFlightMembers(uint32_t anyMemberNetId, std::vector<uint32_t>& outMemberNetIds);
     static bool ApplyRemoteFlightGroup(const std::vector<uint32_t>& memberNetIds);
 };

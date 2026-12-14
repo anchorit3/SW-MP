@@ -1153,12 +1153,13 @@ void StopFleet2ShipsOnHost() {
     uint32_t stopped = 0;
     for (const auto& [id, shipPtr] : entityMap) {
         if (IsFleet2NetId(id) &&
+            MpHooks::IsFlightLeader(shipPtr) &&
             MpHooks::ExecuteRemoteOrder(shipPtr, OrderType::Stop, nullptr, zero, 1u)) {
             ++stopped;
         }
     }
     if (stopped > 0u) {
-        MP_LOG_INFO("[ORDER] Host initialized %u Fleet2 ships in Stop state", stopped);
+        MP_LOG_INFO("[ORDER] Host initialized %u Fleet2 flight leaders in Stop state", stopped);
     }
 }
 
@@ -1934,7 +1935,9 @@ void MpSession::TickOnGameThread() {
             const float zero[3] = { 0.0f, 0.0f, 0.0f };
             for (const auto& [id, shipPtr] : entityMap) {
                 (void)id;
-                MpHooks::ExecuteRemoteOrder(shipPtr, OrderType::Stop, nullptr, zero, 1u);
+                if (MpHooks::IsFlightLeader(shipPtr)) {
+                    MpHooks::ExecuteRemoteOrder(shipPtr, OrderType::Stop, nullptr, zero, 1u);
+                }
             }
         }
 
@@ -2516,8 +2519,12 @@ void MpSession::OnLocalFlightChanged(const std::vector<uint32_t>& memberNetIds) 
     if (!g_syncEnabled || !g_arenaMode || !g_transport || !g_transport->IsConnected()) {
         return;
     }
-    // Coalesce rapid AddShip calls within the same UI merge into the latest state
-    if (!g_pendingActions.empty() && g_pendingActions.back().op == PendingOp::SendFlightSync) {
+    // Coalesce rapid updates for the SAME flight leader within one tick,
+    // while preserving distinct flights emitted during a split (old flight AutoPickLeader + new flight AddPilot).
+    if (!g_pendingActions.empty() &&
+        g_pendingActions.back().op == PendingOp::SendFlightSync &&
+        g_pendingActions.back().flightMsg.memberCount > 0 &&
+        g_pendingActions.back().flightMsg.memberNetIds[0] == memberNetIds[0]) {
         g_pendingActions.pop_back();
     }
     Action act{};
