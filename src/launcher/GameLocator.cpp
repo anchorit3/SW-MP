@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -36,6 +37,28 @@ std::string EnsureTrailingSlash(std::string dir) {
 std::string ParentDirOf(const std::string& path) {
     const size_t pos = path.find_last_of("\\/");
     return (pos != std::string::npos) ? path.substr(0, pos + 1) : std::string();
+}
+
+bool FilesHaveIdenticalContent(const std::filesystem::path& a, const std::filesystem::path& b) {
+    std::ifstream fa(a, std::ios::binary);
+    std::ifstream fb(b, std::ios::binary);
+    if (!fa.is_open() || !fb.is_open()) {
+        return false;
+    }
+    char bufA[16384];
+    char bufB[16384];
+    while (true) {
+        fa.read(bufA, sizeof(bufA));
+        fb.read(bufB, sizeof(bufB));
+        const std::streamsize na = fa.gcount();
+        const std::streamsize nb = fb.gcount();
+        if (na != nb || (na > 0 && std::memcmp(bufA, bufB, static_cast<size_t>(na)) != 0)) {
+            return false;
+        }
+        if (na == 0) {
+            return fa.eof() && fb.eof();
+        }
+    }
 }
 
 std::string ResolveGameCandidate(const std::string& pathOrDir) {
@@ -356,7 +379,7 @@ ModInstallResult InstallModDataToGameDir(const std::string& exeDir, const std::s
         if (!needCopy) {
             const auto srcSize = fs::file_size(it->path(), ec);
             const auto dstSize = fs::file_size(dst, ec);
-            if (ec || srcSize != dstSize) {
+            if (ec || srcSize != dstSize || !FilesHaveIdenticalContent(it->path(), dst)) {
                 needCopy = true;
             }
         }
