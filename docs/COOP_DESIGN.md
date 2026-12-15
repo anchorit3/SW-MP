@@ -1,14 +1,14 @@
 # Co-op: własna kampania kontraktowa dla dwóch baz
 
-> **Status**: propozycja do dyskusji. Uzupełnia [ROADMAP.md](ROADMAP.md) i proponuje inną drogę dla Etapów 2–4. Sama roadmapa nie jest w tym PR zmieniana.
+> **Status**: propozycja do dyskusji. Uzupełnia [ROADMAP.md](ROADMAP.md): Etap 1 pozostaje wspólnym fundamentem, a dla Etapów 2–4 proponuje inną drogę. Sama roadmapa nie jest w tym PR zmieniana.
 
 ## Czego chcemy od co-opa
 
-**Mam swój statek-bazę, swoich pilotów i swój rozwój, i gram nimi razem z kumplem.**
+**Mam swój statek-bazę, swoich pilotów i swój rozwój, i gram nimi w jednej, wspólnej kampanii we dwóch.**
 
 ## Propozycja w skrócie
 
-Zamiast przerabiać oryginalną kampanię na dwóch graczy, robimy własną, od początku pisaną pod dwie bazy. Dwóch najemników, każdy ze swoją firmą, bierze razem kontrakty.
+Zamiast przerabiać oryginalną kampanię na dwóch graczy, robimy własną, od początku pisaną pod dwie bazy. Dwóch najemników, każdy ze swoim statkiem-bazą i swoim skrzydłem, bierze razem kontrakty.
 
 ## Dlaczego nie oryginalna kampania
 
@@ -23,46 +23,102 @@ Dałoby się to przerobić, ale drugi gracz nadal byłby gościem w cudzej histo
 
 ## Pętla gry
 
-1. **Port.** Każdy zarządza swoim: baza, piloci, perki, sprzęt, kasa.
-2. **Wybór kontraktu.** Eskorta, napad na konwój, obrona stacji, polowanie na asa piratów.
-3. **Misja.** 20–40 minut, razem, ze wspólną aktywną pauzą.
-4. **Podział łupu.** Kto bierze który moduł.
-5. **Powrót.** Postęp się zapisuje, odblokowują się trudniejsze kontrakty.
+1. **Lobby.** Po sparowaniu graczy wczytujemy wspólną kampanię albo zaczynamy nową.
+2. **Port.** Każdy zarządza swoim statkiem-bazą i skrzydłem. Hangar jak w oryginale, stocznia, czarny rynek do odblokowania (podobnie jak w oryginale), najemnicy do wynajęcia. Można podejrzeć bazę i najemników partnera.
+3. **Kontrakt.** Przychodzi mailem, jak w oryginale:
+   - z instrukcją misji z góry, albo
+   - z instrukcją spotkania na żywo, na którym padają kolejne wytyczne.
+4. **Misja.** 20–40 minut, razem, ze wspólną aktywną pauzą. Bazy zbierają łup do swoich magazynów.
+5. **Intermission.** Podział i wymiana łupu między flotami, rozwój, zapis.
 
-Fabuła może przyjść później, jako łańcuchy kontraktów.
+## Najemnicy
+
+Bohaterowie są nasi, nie z oryginalnej kampanii. Musi istnieć **rekrutacja zapasowych najemników**, żeby po kilku porażkach pula pilotów się nie wyczerpała.
+
+Propozycja, do potwierdzenia:
+
+- 15–20 przygotowanych najemników, z nazwiskiem, portretem, charakterem i ceną.
+- Do tego losowo generowani rekruci, tani i bez perków, dostępni zawsze.
+- Pula przygotowanych jest wspólna: najemnik zatrudniony przez jednego gracza jest niedostępny dla drugiego.
+
+## Ekonomia
+
+Kierunek: łup zbierany w przestrzeni trafia do magazynu bazy, która go zebrała, a podział i wymiana odbywają się w Intermission. Wspólne decydowanie, w co inwestujemy, ma być częścią strategii i pozwalać na podział ról (jeden zbiera, drugi broni albo atakuje).
+
+Propozycja szczegółów, do potwierdzenia:
+
+- Kredyty za kontrakt dzielone automatycznie po połowie.
+- Zebrany łup trafia po misji na wspólny stół: wybieramy na zmianę albo się wymieniamy. Dzięki temu gracz, który bronił, nie zostaje z niczym.
+- Opcjonalny wspólny fundusz na duże zakupy.
+- Opcja „pożycz”: moduł partnera na jedną misję.
 
 ## Śmierć pilota i kapsuły
-
-Ustalone:
 
 - Po zniszczeniu myśliwca pilot jest w kapsule. **Ginie na stałe tylko wtedy, gdy nikt jej nie podejmie.** Podjąć może także baza partnera.
 - **Wygrana misja**: wszystkie kapsuły, które jeszcze dryfują, liczą się jako uratowane.
 - **Przegrana lub ucieczka**: niepodjęte kapsuły przepadają razem z pilotami. Odwrót ma być decyzją: uciekam teraz albo wracam po pilota pod ostrzał.
 - **Wrogowie mogą zniszczyć kapsułę**, ale dopiero po czasie ochronnym (na start ok. 30 s, do strojenia).
 
-Pomysł, jeszcze nieustalony:
+Pomysł, jeszcze nieustalony: pilot podjęty przez bazę partnera jest u partnera na pokładzie. Żeby go odzyskać, trzeba się spotkać, albo partner może zażądać okupu.
 
-- Pilot podjęty przez bazę partnera jest u partnera na pokładzie. Żeby go odzyskać, trzeba się spotkać, albo partner może zażądać okupu.
+## Utrata statku-bazy i porażka
+
+Zniszczenie **którejkolwiek** bazy oznacza przegrany kontrakt. Nie cofamy się do stanu sprzed misji, tylko wracamy do portu i się odbudowujemy:
+
+| | Skutek |
+| --- | --- |
+| Zniszczona baza | wraca odholowana, płacimy za odbudowę, jej magazyn przepada |
+| Druga baza | wraca tak, jak stała |
+| Piloci w całych myśliwcach | żyją |
+| Piloci w niepodjętych kapsułach | giną |
+| Łup z tej misji | przepada |
+| Kontrakt | spalony, bez wypłaty |
+
+Zabezpieczenia przed spiralą śmierci:
+
+- Odbudowa bazy jest zawsze możliwa, choćby na kredyt u Gwiezdnych Wilków. W zamian jesteśmy im winni robotę: następny kontrakt wybierają oni i jest trudny.
+- Zawsze dostępny jest jeden łatwy, słabo płatny kontrakt, na którym można stanąć na nogi.
+
+Kampania nigdy nie kończy się automatycznie. **Trybu hardcore nie ma.**
+
+## Zapis
+
+- Multiplayer ma **osobny system save'ów**, niezależny od natywnego.
+- **Save należy do pary graczy.** Zawiera obie bazy, pilotów, magazyny, fundusze, stan puli najemników i odblokowania. Z innym partnerem zaczyna się nową kampanię. Nie ma profilu gracza przenoszonego między kampaniami.
+- **Gramy tylko razem.** Bez partnera kampania czeka.
+- Zapis automatyczny, tylko w porcie. Nie serializujemy trwającej misji.
+- Kopia save'a jest u obu graczy, każdy może hostować. Lobby sprawdza przy połączeniu, że obaj mają tę samą wersję.
+- **Śmierć pilota zapisuje się natychmiast**, żeby wyjście z gry w środku misji jej nie cofało.
+- **Crash albo zerwane łącze**: kontrakt można powtórzyć, ale martwi piloci zostają martwi.
+- **Świadoma ucieczka** to normalna przegrana.
+
+## Fabuła
+
+Po pierwszej grywalnej wersji, jako łańcuchy kontraktów.
+
+- **Gwiezdne Wilki jako legendarni patroni.** Pojawiają się epizodycznie, z trudnymi kontraktami. Gracze zachowują pełną autonomię.
+- Do rozważenia: **Prekursorzy i opóźnione konsekwencje aktywacji Gwiezdnego Młota** jako źródło nowych, groźnych wyzwań.
 
 ## Technika
 
 - **Silnik: Star Wolves 1.** Mamy do niego RE, hooki i sieć, a dwie bazy, fale piratów, loot, dokowanie i stacja handlowa działają już w `mp_arena`. SW2 i SW3 to inne pliki wykonywalne, czyli adresy i hooki od zera.
 - **Misje piszemy sami**, jako luźne poziomy w `DATA\Scripts\` (tak jak `mp_arena`). Logika misji działa na hoście i od początku wie o dwóch graczach.
-- **Postęp żyje w naszym profilu gracza**, poza natywnym save'em gry.
 
-## Kolejność prac: najpierw ryzyko
+## Kolejność prac
 
-1. **Spike: czy umiemy wyjąć flotę z gry i włożyć ją z powrotem.** Single player wystarczy: zdobądź XP i perk, zapisz flotę do pliku, wczytaj na innej mapie, sprawdź, że pilot jest ten sam. Bez tego nie ma „mojego rozwoju”, więc to idzie przed wszystkim innym.
+**Fundament: Etap 1 z [ROADMAP.md](ROADMAP.md).** Domknięcie braków sieciowych, portale (`CommandComeToPortal`), synchronizacja HUD rakiet i specjali, refaktor `MpHooks.cpp`. Jest potrzebny niezależnie od kierunku fabularnego. Refaktor najlepiej na początku, a reszta może iść równolegle ze spike'ami poniżej.
+
+Część kampanijna, od największego ryzyka:
+
+1. **Spike: czy umiemy wyjąć flotę z gry i włożyć ją z powrotem.** Single player wystarczy: zdobądź XP i perk, zapisz flotę do pliku, wczytaj na innej mapie, sprawdź, że pilot jest ten sam. Bez tego nie ma „mojego rozwoju”.
 2. **Spike: kapsuły.** Znaleźć w silniku moment katapultowania, podjęcia i zniszczenia kapsuły, sprawdzić, czy da się związać kapsułę z pilotem i zsynchronizować ją po sieci.
 3. **Pierwsza grywalna wersja.** Dwa kontrakty. Gramy pierwszy, wyłączamy komputery, następnego dnia gramy drugi i pilot ma perk z wczoraj. Bez mapy galaktyki, fabuły i balansu.
-4. **Reguły kapsuł** z sekcji wyżej.
-5. **Dopiero potem** więcej kontraktów, podział łupu z porządnym UI, balans, łańcuchy fabularne.
+4. **Reguły kapsuł, utraty bazy i porażki** z sekcji wyżej.
+5. **Dopiero potem** maile i spotkania, pełna pula najemników, czarny rynek, ekonomia z porządnym UI, balans, fabuła.
 
 ## Otwarte pytania
 
-- Gdzie leży profil: każdy trzyma swój lokalnie, czy host trzyma oba? Co z oszukiwaniem i czy nas to w ogóle obchodzi?
-- Co przy zniszczeniu statku-bazy?
-- Co przy rozłączeniu albo crashu w połowie misji: powtórka kontraktu czy liczy się jako przegrana?
 - Kto może włączyć i wyłączyć aktywną pauzę?
-- Jak dzielimy łup, gdy obaj chcą to samo?
-- Czy można grać swoją firmą solo albo z innym partnerem?
+- Ile kosztuje odbudowa bazy i jak spłaca się dług u Gwiezdnych Wilków?
+- Jak odblokowuje się czarny rynek?
+- Czy silnikowy system maili da się użyć dla naszych kontraktów, czy potrzebny jest własny ekran? Do sprawdzenia w RE.
