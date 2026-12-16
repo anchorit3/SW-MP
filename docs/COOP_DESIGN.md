@@ -25,10 +25,10 @@ Dałoby się to przerobić, ale drugi gracz nadal byłby gościem w cudzej histo
 
 1. **Lobby.** Po sparowaniu graczy wczytujemy wspólną kampanię albo zaczynamy nową.
 2. **Port.** Każdy zarządza swoim statkiem-bazą i skrzydłem. Hangar jak w oryginale, stocznia, czarny rynek do odblokowania (podobnie jak w oryginale), najemnicy do wynajęcia. Można podejrzeć bazę i najemników partnera.
-3. **Kontrakt.** Przychodzi mailem, jak w oryginale:
+3. **Kontrakt.** Przychodzi mailem, jak w oryginale, do naszej własnej skrzynki kontraktów w UI Portu:
    - z instrukcją misji z góry, albo
-   - z instrukcją spotkania na żywo, na którym padają kolejne wytyczne.
-4. **Misja.** 20–40 minut, razem, ze wspólną aktywną pauzą. Bazy zbierają łup do swoich magazynów.
+   - z instrukcją spotkania na żywo, na którym padają kolejne wytyczne (natywne komunikaty radiowe z Lua: `Pilot:Message` + `AddQuest`).
+4. **Misja.** 20–40 minut, razem, ze wspólną aktywną pauzą. Bazy zbierają łup do swoich ładowni.
 5. **Intermission.** Podział i wymiana łupu między flotami, rozwój, zapis.
 
 ## Najemnicy
@@ -43,7 +43,7 @@ Propozycja, do potwierdzenia:
 
 ## Ekonomia
 
-Kierunek: łup zbierany w przestrzeni trafia do magazynu bazy, która go zebrała, a podział i wymiana odbywają się w Intermission. Wspólne decydowanie, w co inwestujemy, ma być częścią strategii i pozwalać na podział ról (jeden zbiera, drugi broni albo atakuje).
+Kierunek: łup zbierany w przestrzeni trafia do ładowni bazy, która go zebrała, a podział i wymiana odbywają się w Intermission. Wspólne decydowanie, w co inwestujemy, ma być częścią strategii i pozwalać na podział ról (jeden zbiera, drugi broni albo atakuje).
 
 Propozycja szczegółów, do potwierdzenia:
 
@@ -51,6 +51,11 @@ Propozycja szczegółów, do potwierdzenia:
 - Zebrany łup trafia po misji na wspólny stół: wybieramy na zmianę albo się wymieniamy. Dzięki temu gracz, który bronił, nie zostaje z niczym.
 - Opcjonalny wspólny fundusz na duże zakupy.
 - Opcja „pożycz”: moduł partnera na jedną misję.
+
+## Magazyn portowy i ładownia bazy
+
+- **Magazyn portowy** jest bezpieczny. Porażka go nie dotyka.
+- **Ładownia bazy** to to, co zabrałeś na misję albo zebrałeś w locie. Tym ryzykujesz: przy zniszczeniu bazy przepada. Co brać na pokład, jest decyzją taktyczną.
 
 ## Śmierć pilota i kapsuły
 
@@ -67,7 +72,8 @@ Zniszczenie **którejkolwiek** bazy oznacza przegrany kontrakt. Nie cofamy się 
 
 | | Skutek |
 | --- | --- |
-| Zniszczona baza | wraca odholowana, płacimy za odbudowę, jej magazyn przepada |
+| Zniszczona baza | wraca odholowana, płacimy za odbudowę, zawartość jej **ładowni** przepada |
+| Magazyn portowy obu graczy | bezpieczny |
 | Druga baza | wraca tak, jak stała |
 | Piloci w całych myśliwcach | żyją |
 | Piloci w niepodjętych kapsułach | giną |
@@ -76,7 +82,7 @@ Zniszczenie **którejkolwiek** bazy oznacza przegrany kontrakt. Nie cofamy się 
 
 Zabezpieczenia przed spiralą śmierci:
 
-- Odbudowa bazy jest zawsze możliwa, choćby na kredyt u Gwiezdnych Wilków. W zamian jesteśmy im winni robotę: następny kontrakt wybierają oni i jest trudny.
+- Odbudowa bazy jest zawsze możliwa, choćby na kredyt u Gwiezdnych Wilków. Dług spłaca się jednym narzuconym, trudniejszym kontraktem bez wypłaty (albo z symbolicznym zwrotem za amunicję), który zeruje go w całości.
 - Zawsze dostępny jest jeden łatwy, słabo płatny kontrakt, na którym można stanąć na nogi.
 
 Kampania nigdy nie kończy się automatycznie. **Trybu hardcore nie ma.**
@@ -84,13 +90,17 @@ Kampania nigdy nie kończy się automatycznie. **Trybu hardcore nie ma.**
 ## Zapis
 
 - Multiplayer ma **osobny system save'ów**, niezależny od natywnego.
-- **Save należy do pary graczy.** Zawiera obie bazy, pilotów, magazyny, fundusze, stan puli najemników i odblokowania. Z innym partnerem zaczyna się nową kampanię. Nie ma profilu gracza przenoszonego między kampaniami.
+- **Save należy do pary graczy.** Zawiera obie bazy, pilotów, magazyny portowe, ładownie, fundusze, stan puli najemników i odblokowania. Z innym partnerem zaczyna się nową kampanię. Nie ma profilu gracza przenoszonego między kampaniami.
 - **Gramy tylko razem.** Bez partnera kampania czeka.
 - Zapis automatyczny, tylko w porcie. Nie serializujemy trwającej misji.
-- Kopia save'a jest u obu graczy, każdy może hostować. Lobby sprawdza przy połączeniu, że obaj mają tę samą wersję.
-- **Śmierć pilota zapisuje się natychmiast**, żeby wyjście z gry w środku misji jej nie cofało.
-- **Crash albo zerwane łącze**: kontrakt można powtórzyć, ale martwi piloci zostają martwi.
+- Kopia save'a jest u obu graczy, każdy może hostować. Save ma numer rewizji. Przy połączeniu lobby automatycznie synchronizuje nowszą rewizję, z ostrzeżeniem. Jeśli **obie** kopie zmieniły się od ostatniej wspólnej rewizji, lobby pyta, którą wziąć.
+- **Śmierć pilota zapisuje się natychmiast**, w momencie zniszczenia jego kapsuły. Samo zestrzelenie myśliwca niczego nie zapisuje: pilot, który dryfował w kapsule w chwili crasha, przy powtórce kontraktu żyje.
+- **Crash albo zerwane łącze**: kontrakt można powtórzyć. Piloci, których kapsuły już zniszczono, zostają martwi, ale ich myśliwce i moduły wracają z zapisu w porcie.
 - **Świadoma ucieczka** to normalna przegrana.
+
+## Aktywna pauza
+
+Obaj gracze mogą pauzować i wznawiać. Na ekranie widać, kto przełączył. Krótki cooldown (ok. 0,5 s) chroni przed przypadkowym jednoczesnym naciśnięciem Spacji.
 
 ## Fabuła
 
@@ -118,7 +128,5 @@ Część kampanijna, od największego ryzyka:
 
 ## Otwarte pytania
 
-- Kto może włączyć i wyłączyć aktywną pauzę?
-- Ile kosztuje odbudowa bazy i jak spłaca się dług u Gwiezdnych Wilków?
+- Ile kosztuje odbudowa bazy? (prawdopodobnie wyjdzie w balansie)
 - Jak odblokowuje się czarny rynek?
-- Czy silnikowy system maili da się użyć dla naszych kontraktów, czy potrzebny jest własny ekran? Do sprawdzenia w RE.
