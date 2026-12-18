@@ -24,7 +24,7 @@ Dałoby się to przerobić, ale drugi gracz nadal byłby gościem w cudzej histo
 ## Pętla gry
 
 1. **Lobby.** Po sparowaniu graczy wczytujemy wspólną kampanię albo zaczynamy nową.
-2. **Port.** Każdy zarządza swoim statkiem-bazą i skrzydłem. Hangar jak w oryginale, stocznia, czarny rynek do odblokowania (podobnie jak w oryginale), najemnicy do wynajęcia. Można podejrzeć bazę i najemników partnera.
+2. **Port.** Każdy zarządza swoim statkiem-bazą i skrzydłem. Hangar jak w oryginale, stocznia, czarny rynek do odblokowania (odblokowywany perkiem pilota), najemnicy do wynajęcia. Można podejrzeć bazę i najemników partnera.
 3. **Kontrakt.** Przychodzi mailem, jak w oryginale, do naszej własnej skrzynki kontraktów w UI Portu:
    - z instrukcją misji z góry, albo
    - z instrukcją spotkania na żywo, na którym padają kolejne wytyczne (natywne komunikaty radiowe z Lua: `Pilot:Message` + `AddQuest`).
@@ -51,6 +51,13 @@ Propozycja szczegółów, do potwierdzenia:
 - Zebrany łup trafia po misji na wspólny stół: wybieramy na zmianę albo się wymieniamy. Dzięki temu gracz, który bronił, nie zostaje z niczym.
 - Opcjonalny wspólny fundusz na duże zakupy.
 - Opcja „pożycz”: moduł partnera na jedną misję.
+
+### Czarny rynek
+
+- Odblokowywany jak w oryginale — przez umiejętność (**perk**) pilota (np. u Korsarza / Ace'a).
+- Zakładka Czarnego Rynku w Porcie otwiera się tylko wtedy, gdy gracz ma w składzie żywego najemnika „z kontaktami” (z odblokowanym tym perkiem).
+- Jeśli takiego pilota ma tylko jeden gracz, może kupować sprzęt również dla partnera (wymiana w Intermission).
+- Śmierć tego pilota w kapsule odcina dostęp do Czarnego Rynku do czasu wyszkolenia albo zrekrutowania następcy — daje to realny powód, by go osłaniać w walce.
 
 ## Magazyn portowy i ładownia bazy
 
@@ -79,6 +86,8 @@ Zniszczenie **którejkolwiek** bazy oznacza przegrany kontrakt. Nie cofamy się 
 | Piloci w niepodjętych kapsułach | giną |
 | Łup z tej misji | przepada |
 | Kontrakt | spalony, bez wypłaty |
+
+**Koszt odbudowy bazy** jest procentowy i skaluje się z postępem kampanii: ok. **20–25% wartości bazowej kadłuba + ok. 15% wartości zamontowanych systemów** (docelowo równowartość ok. **1–1,5 średniego kontraktu** na aktualnym etapie; dokładne wartości do strojenia w balansie). Dzięki temu na początku nie zabija ekonomii, a w późniejszym etapie utrata cięższej bazy nadal boli i naturalnie uruchamia mechanikę długu u Gwiezdnych Wilków.
 
 Zabezpieczenia przed spiralą śmierci:
 
@@ -125,8 +134,3 @@ Część kampanijna, od największego ryzyka:
 3. **Pierwsza grywalna wersja.** Dwa kontrakty. Gramy pierwszy, wyłączamy komputery, następnego dnia gramy drugi i pilot ma perk z wczoraj. Bez mapy galaktyki, fabuły i balansu.
 4. **Reguły kapsuł, utraty bazy i porażki** z sekcji wyżej.
 5. **Dopiero potem** maile i spotkania, pełna pula najemników, czarny rynek, ekonomia z porządnym UI, balans, fabuła.
-
-## Otwarte pytania
-
-- Ile kosztuje odbudowa bazy? (prawdopodobnie wyjdzie w balansie)
-- Jak odblokowuje się czarny rynek?
