@@ -220,3 +220,28 @@ Out of **340** extracted global/method bindings:
   - On `itemObj`: XML name at `itemObj + 0x9C` (`EngineString`), `<flat_image>` at `itemObj + 0x37C`, missile pack size at `itemObj + 0x7A0` if rocket module (`itemObj` `+0x04` interface `vtbl[1](0x15) != 0`)
   - `Inventory::AddModule`: **`0x0059D290`** (`int __thiscall (void* inv, const char* name, int32_t count)`)
   - `Inventory::AddShip`: **`0x0059DB20`** (`int __thiscall (void* inv, const char* hullName, int32_t count)`)
+
+---
+
+## Rescue Pods & Pilot Ejection (Spike 2 Verified)
+
+- **Fighter / Ship Ejection**:
+  - `Fighter::TryEject`: **`0x0059A3A0`** (wrapper `0x0059A770` in vtable `0x006651A0`)
+  - `Ship::TryEject`: **`0x0059B0A0`** (wrapper `0x0059B490` in vtable `0x006653A0`)
+  - Calls Lua `Case_Eject(pilotId)` (`1.0f` = eject in rescue pod, `2.0f` = instant death, `3.0f` = instant backup to base).
+  - **Vanilla `Data/Scripts/AI/Case_Eject.script` gotcha**: only returns `1` deterministically for `pilot:GetSide() == "Player"`; for any other side (including Partner `"MP_Ally_Team"` on Host), vanilla rolls `RANDF(100) < 30` and kills the pilot 70% of the time. Co-op Lua init must override `Case_Eject` to treat both `"Player"` and `"MP_Ally_Team"` symmetrically.
+  - On `1.0f`: spawns `ModuleFactory::CreateFloatingModule("rescuePod") @ 0x0058E080` -> `ModuleContainer*`, fetches `*(mc + 0x864)` (`RescuePodModule*`), binds pilot via `IRescuePod::SetPilot @ 0x005AD670(mod + 0x4D0, pilot)`, detaches pilot from destroyed ship (`0x005A20B0(0)`), and calls `Pilot::SetState @ 0x004E57A0(pilot, 2)` (`2` = in rescue pod).
+- **`RescuePodModule`** (size `0x5C8`, main vtable **`0x00667278`**):
+  - `+0x4D0`: embedded `IRescuePod` interface, vtable **`0x006671F4`**:
+    - `[0] (+0x00)`: `IRescuePod::SetPilot @ 0x005AD670` (`void __thiscall (void* iRescuePod, void* pilot)`) — sets `*(mod + 0x4D4) = pilot`, copies callsign (`pilot + 0xDC`) to `+0x550` (`const char*` at `+0x59C`) and `pilotId` (`pilot + 0x9C`) to `+0x4D8` (`const char*` at `+0x524`).
+    - `[1] (+0x04)`: `IRescuePod::GetPilot @ 0x004F0FC0` (`void* __thiscall (void* iRescuePod)`).
+    - `[2] (+0x08)`: `IRescuePod::DetachPilot @ 0x005AD230` (`void* __thiscall (void* iRescuePod)`) — releases and zeroes `*(mod + 0x4D4)` so subsequent module destruction does not trigger `Case_RescuePodDestruction` or kill the pilot.
+  - `+0x4D4`: `Pilot* m_pilot` (alive iff `m_pilot != nullptr && *(int32_t*)(m_pilot + 0x20) == 0`).
+  - `+0x524`: `const char* pilotName` (`pilotId`).
+  - `+0x59C`: `const char* pilotCallsign`.
+  - `RescuePodModule::OnDestruction`: **`0x005AD270`** (`void __thiscall (void* rescuePodMod)`) — called from `RescuePodModule::Destroy @ 0x005AD580` (`ModuleContainer::Die @ 0x00597000` -> `ModuleContainer::OnDestroy @ 0x005A0220`) and destructor `0x005AD4C0`. If `m_pilot` is live, invokes Lua `Case_RescuePodDestruction(pilotId)`.
+  - **Vanilla `Data/Scripts/AI/Case_RescuePodDestruction.script` gotcha**: returns `(pilot:GetSide() == "Player")`, sparing `"Player"` heroes in vanilla; our hook on `0x005AD270` acts as the authoritative combat permadeath trigger (`dead=1` in `FleetProfile`).
+- **Rescue Pod Pickup & Combat Damage**:
+  - `TractorBeam::Update @ 0x004CD040` passes picked-up `ModuleContainer` via `Inventory::AddModuleContainer @ 0x0059DBB0` -> `ModuleContainer::DetachModule @ 0x0059FFA0` -> `Inventory::AddItem @ 0x0059D980` -> type `0x2A` **`Inventory::AddRescuePod @ 0x0059D720`** (`int __thiscall (void* inv, void* rescuePodMod)`).
+  - Inside `Inventory::AddRescuePod @ 0x0059D720`: local `"Player"` pilots are detached, module destroyed (`0x0048EB70` on `mod + 0x1C`), restored via `Pilot::SetState(pilot, 1) @ 0x004E57A0` and `pilot->GetFlight(0x004E6030)->GetGroup(0x00551CF0)->Notify(0x00548110(pilot, 4))`. Non-`"Player"` pilots (including Partner `"MP_Ally_Team"`) fall into prisoner cargo branch `0x0059D820`, so Host hook intercepts `"MP_Ally_Team"` pods before vanilla.
+  - `ModuleContainer` (`vtable = 0x00665890`) inherits `Carcass::ApplyDamage @ 0x00592FE0` (`curHP` at `+0xD0`, calling `Carcass::Die @ 0x00597000` when `curHP <= 0`).

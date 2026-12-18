@@ -74,6 +74,7 @@ add_library(sw_mp SHARED
     src/game/HangarCatalog.cpp
     src/net/EnetTransport.cpp
     src/net/MpSession.cpp
+    src/hooks/EscapePodHooks.cpp
     src/hooks/FleetTransfer.cpp
     src/hooks/MpHooks.cpp
     src/ui/LobbyWindow.cpp

@@ -1,4 +1,5 @@
 #include "MpHooks.h"
+#include "EscapePodHooks.h"
 #include "FleetTransfer.h"
 #include "../core/Logger.h"
 #include "../net/MpSession.h"
@@ -1346,6 +1347,7 @@ int __fastcall Hook_SetState(void* ecx, void*, int32_t state) {
 
 int __fastcall Hook_MainTick(void* ecx, void*) {
     FleetTransfer::TickSpike1Hotkeys();
+    EscapePodHooks::Tick();
     if (g_pendingAutoLoadArena) {
         if (++g_autoLoadWaitTicks >= 3) {
             g_pendingAutoLoadArena = false;
@@ -1444,6 +1446,9 @@ float ApplyDamageWithSync(FnApplyDamage origFn, void* ecx, float dmg, uint32_t a
 }
 
 float __fastcall Hook_CarcassApplyDamage(void* ecx, void*, float dmg, uint32_t a, uint32_t b, uint32_t c, uint32_t d) {
+    if (EscapePodHooks::ShouldBlockCarcassDamage(ecx, dmg)) {
+        return ReadCurHpSEH(ecx);
+    }
     return ApplyDamageWithSync(g_origCarcassApplyDmg, ecx, dmg, a, b, c, d);
 }
 
@@ -1744,7 +1749,7 @@ void* __cdecl Hook_MissileLaunch(const void* rocketDesc, void* ownerShip, const 
 }
 
 void* __fastcall Hook_CreateFloatingModule(void* modFactory, void*, const char* modName) {
-    if (!g_applyingRemoteLoot && MpSession::IsClientSyncActive()) {
+    if (!g_applyingRemoteLoot && !EscapePodHooks::IsSpawningClientProxy() && MpSession::IsClientSyncActive()) {
         return nullptr; // Client only spawns loot containers synced from Host
     }
     void* container = g_origCreateFloatMod(modFactory, modName);
@@ -1921,6 +1926,7 @@ bool TryReadModuleContainerSEH(uintptr_t ptr, LiveLootContainer& outLoot) {
             return false;
         }
         const uint8_t* mod = *reinterpret_cast<const uint8_t* const*>(base + 0x864);
+        if (EscapePodHooks::IsRescuePodModule(mod)) return false;
         if (mod && *reinterpret_cast<const uint32_t*>(mod + 0x418) == kVtblXmlInt) {
             const int32_t costVal = *reinterpret_cast<const int32_t*>(mod + 0x448);
             if (costVal > 0 && costVal <= 2000000) {
@@ -2311,6 +2317,14 @@ bool EnsureEmptyArenaLevelFiles() {
         "end\r\n\r\n"
         "function MP_OnMatchEndOK()\r\n"
         "  Exit();\r\n"
+        "end\r\n\r\n"
+        "function Case_Eject(pilot)\r\n"
+        "  local side = pilot:GetSide()\r\n"
+        "  if side == \"Player\" or side == \"MP_Ally_Team\" then\r\n"
+        "    if pilot:HavePerk(\"AI\") == TRUE then return 3 else return 1 end\r\n"
+        "  end\r\n"
+        "  if pilot:HavePerk(\"AI\") or pilot:HavePerk(\"Alien\") then return 2 end\r\n"
+        "  if RANDF(100) < 30 then return 1 else return 2 end\r\n"
         "end\r\n\r\n"
         "function OnStartGame()\r\n"
         "end\r\n";
@@ -2766,6 +2780,7 @@ bool MpHooks::Install() {
     } else {
         MP_LOG_INFO("All engine hooks enabled cleanly (batched)");
     }
+    ok &= EscapePodHooks::Install();
 
     static constexpr uint8_t kExpectedPeek[9] = { 0xA1, 0x68, 0x45, 0x6D, 0x00, 0x85, 0xC0, 0x74, 0x11 };
     static constexpr uint8_t kExpectedTick[9] = { 0xA1, 0x68, 0x45, 0x6D, 0x00, 0x85, 0xC0, 0x74, 0x40 };
@@ -2829,8 +2844,9 @@ void MpHooks::Uninstall() {
     MH_DisableHook(reinterpret_cast<void*>(kAddrFlightIsVisible));
     MH_DisableHook(reinterpret_cast<void*>(kAddrFlightSetLeaderPilot));
     MH_DisableHook(reinterpret_cast<void*>(kAddrFlightAddPilot));
-    MH_Uninitialize();
     g_installed = false;
+    EscapePodHooks::Shutdown();
+    MH_Uninitialize();
     g_worldMgr = nullptr;
     g_projMgr = nullptr;
     g_hostLocalIdToNetId.clear();
