@@ -173,3 +173,75 @@ Out of **340** extracted global/method bindings:
 2. Capture vtable tag addresses for `CommandStop`, `CommandEscort`, and UI click-to-order call sites entering `0x005A4AA0` (`Ship CommandQueue::PushCommand`).
 3. Confirm the exact `Fire()` virtual slot across `SimpleBigGun` (`0x00667D58`), `SmallGun` (`0x00667EC4`), and `TurretModule` so `Strict Puppet Client` can suppress autonomous local shots while replaying Host shot events.
 4. Identify the Client-side `PhysicsBody` velocity/step suppression hook (likely in `0x00403A00..0x00404500` or `Timer::Update` sub-calls) for smooth snapshot interpolation.
+
+---
+
+## Pilot XP, Perks, PlayerTeam & Inventory (Spike 1 Verified)
+
+- **`EngineString` (4-byte handle)**:
+  - `EngineString::ctor(const char*)`: **`0x00451890`** (`__thiscall`)
+  - `EngineString::dtor()`: **`0x00451770`** (`__thiscall`)
+  - `EngineString::c_str()`: **`0x00451880`** (`__thiscall`, returns `*(ptr + 0x1C)` or `nullptr`)
+- **`TeamManager` & `PlayerTeam`**:
+  - `g_TeamMgr = *(void**)(g_Root + 0x4C)`
+  - `TeamManager::GetPlayerTeam`: **`0x00556E10`** (`void* __thiscall (void* teamMgr)`)
+  - `PlayerTeam + 0x10C`: `int32_t credits` (confirmed in `Lua_GetPlayerCredits @ 0x005670E0`)
+  - `PlayerTeam::GetMotherShip`: **`0x00548FE0`** (`void* __thiscall (void* playerTeam)`, reads `+0x14C`)
+- **`Carcass` / `Ship`**:
+  - `Carcass + 0x9C`: `EngineString name` (holds XML hull template name prior to `SetName()`, e.g. `mothership`, `excalibur_pl0`, `stormcrow_pl0`)
+  - `Carcass + 0x37C`: `const char* flatImage` (`<flat_image>` UI icon name, e.g. `Excalibur_player` — NOT the XML hull template name)
+  - `Carcass + 0xEE0`: `Inventory*` (`BigShip` cargo bay)
+  - `Carcass + 0xF5C`: `BigShipHangar*` (`BigShip` fighter hangar)
+  - `Ship::GetPilot`: **`0x005A1410`** (`void* __thiscall (void* ship)`)
+- **`Pilot`, Experience & Passive Perks**:
+  - `Pilot + 0x9C`: `EngineString pilotId`
+  - `Pilot + 0x59C`: `float m_experience` (confirmed across `Pilot::AddExperience @ 0x004E5900`, `Pilot::LearnPerk @ 0x004E7650`, and PerkUI `0x00515208`)
+  - `Pilot + 0x5AC`: `PilotPerks*` (`Pilot::GetPerks @ 0x004E5A10`)
+  - `Pilot + 0x6A0`: embedded `SpecialActionManager` (active/special abilities)
+  - `Pilot::GetSideName`: **`0x004E60E0`** (`const void* __thiscall (void* pilot)` -> `EngineString*`, confirmed in `Lua_Pilot_GetSide @ 0x00567790`)
+  - `Pilot::AddExperience`: **`0x004E5900`** (`void __thiscall (void* pilot, float amount)`)
+  - `Pilot::HasAnyPerk`: **`0x004E6570`** (`int __thiscall (void* pilot, const char* name)`)
+  - `Pilot::LearnPerk`: **`0x004E7650`** / `Pilot::UnlearnPerk`: **`0x004E7760`**
+  - `PilotPerks + 0x3C`: `uint8_t* perkNodesBase`, `+0x40`: `int32_t perkNodeCount`; each `PerkNode` stride **`0x4EC`**:
+    - `node + 0x3C`: `EngineString m_name`
+    - `node + 0x384`: `uint32_t m_acquired` (`!= 0` when learned; confirmed in `PilotPerks::HavePerk @ 0x004EC0C0`)
+  - `PilotPerks::FindPerkByName`: **`0x004EC030`**, `PilotPerks::HavePerk`: **`0x004EC0C0`**, `PilotPerks::AcquirePerk`: **`0x004EC4A0`** (`int __thiscall (void* perks, const void* engineStringPtr)`)
+- **Active Special-Action Perks (`SpecialActionDefManager` & `SpecialActionManager`)**:
+  - `GetSpecialActionDefManager`: **`0x0048F600`** (`void* __cdecl ()`)
+  - `[specDefMgr + 0x08]`: circular doubly-linked list sentinel (`node->next` at `+0x00`, `SpecialActionDef*` at `+0x08`):
+    - `def->vtbl[0x14/4]()`: `uint32_t actionType`
+    - `def->vtbl[0x20/4]()`: `int32_t level`
+    - `def->vtbl[0x30/4]()`: `EngineString36*` (`const char*` at `+0x1C`)
+  - `SpecialActionManager::FindByType`: **`0x005C1B20`** (`void* __thiscall (void* mgr, uint32_t actionType)`)
+  - `SpecialActionManager::AddAction`: **`0x005C28E0`** (`int __thiscall (void* mgr, void* specialActionDef)`)
+- **`Inventory` (`[mothership + 0xEE0]`)**:
+  - `inv + 0x3C`: `EngineList` (seek via `kAddrListSeek @ 0x0053D440`), `+0x44`: `int32_t slotCount`, `+0x48`: `void* currentNode` (`slot = *(void**)currentNode`)
+  - `InventorySlot`: `+0x3C` `void* itemObj` (alive if `*(int32_t*)(itemObj + 0x20) == 0`), `+0x70` `int32_t count`
+  - On `itemObj`: XML name at `itemObj + 0x9C` (`EngineString`), `<flat_image>` at `itemObj + 0x37C`, missile pack size at `itemObj + 0x7A0` if rocket module (`itemObj` `+0x04` interface `vtbl[1](0x15) != 0`)
+  - `Inventory::AddModule`: **`0x0059D290`** (`int __thiscall (void* inv, const char* name, int32_t count)`)
+  - `Inventory::AddShip`: **`0x0059DB20`** (`int __thiscall (void* inv, const char* hullName, int32_t count)`)
+
+---
+
+## Rescue Pods & Pilot Ejection (Spike 2 Verified)
+
+- **Fighter / Ship Ejection**:
+  - `Fighter::TryEject`: **`0x0059A3A0`** (wrapper `0x0059A770` in vtable `0x006651A0`)
+  - `Ship::TryEject`: **`0x0059B0A0`** (wrapper `0x0059B490` in vtable `0x006653A0`)
+  - Calls Lua `Case_Eject(pilotId)` (`1.0f` = eject in rescue pod, `2.0f` = instant death, `3.0f` = instant backup to base).
+  - **Vanilla `Data/Scripts/AI/Case_Eject.script` gotcha**: only returns `1` deterministically for `pilot:GetSide() == "Player"`; for any other side (including Partner `"MP_Ally_Team"` on Host), vanilla rolls `RANDF(100) < 30` and kills the pilot 70% of the time. Co-op Lua init must override `Case_Eject` to treat both `"Player"` and `"MP_Ally_Team"` symmetrically.
+  - On `1.0f`: spawns `ModuleFactory::CreateFloatingModule("rescuePod") @ 0x0058E080` -> `ModuleContainer*`, fetches `*(mc + 0x864)` (`RescuePodModule*`), binds pilot via `IRescuePod::SetPilot @ 0x005AD670(mod + 0x4D0, pilot)`, detaches pilot from destroyed ship (`0x005A20B0(0)`), and calls `Pilot::SetState @ 0x004E57A0(pilot, 2)` (`2` = in rescue pod).
+- **`RescuePodModule`** (size `0x5C8`, main vtable **`0x00667278`**):
+  - `+0x4D0`: embedded `IRescuePod` interface, vtable **`0x006671F4`**:
+    - `[0] (+0x00)`: `IRescuePod::SetPilot @ 0x005AD670` (`void __thiscall (void* iRescuePod, void* pilot)`) — sets `*(mod + 0x4D4) = pilot`, copies callsign (`pilot + 0xDC`) to `+0x550` (`const char*` at `+0x59C`) and `pilotId` (`pilot + 0x9C`) to `+0x4D8` (`const char*` at `+0x524`).
+    - `[1] (+0x04)`: `IRescuePod::GetPilot @ 0x004F0FC0` (`void* __thiscall (void* iRescuePod)`).
+    - `[2] (+0x08)`: `IRescuePod::DetachPilot @ 0x005AD230` (`void* __thiscall (void* iRescuePod)`) — releases and zeroes `*(mod + 0x4D4)` so subsequent module destruction does not trigger `Case_RescuePodDestruction` or kill the pilot.
+  - `+0x4D4`: `Pilot* m_pilot` (alive iff `m_pilot != nullptr && *(int32_t*)(m_pilot + 0x20) == 0`).
+  - `+0x524`: `const char* pilotName` (`pilotId`).
+  - `+0x59C`: `const char* pilotCallsign`.
+  - `RescuePodModule::OnDestruction`: **`0x005AD270`** (`void __thiscall (void* rescuePodMod)`) — called from `RescuePodModule::Destroy @ 0x005AD580` (`ModuleContainer::Die @ 0x00597000` -> `ModuleContainer::OnDestroy @ 0x005A0220`) and destructor `0x005AD4C0`. If `m_pilot` is live, invokes Lua `Case_RescuePodDestruction(pilotId)`.
+  - **Vanilla `Data/Scripts/AI/Case_RescuePodDestruction.script` gotcha**: returns `(pilot:GetSide() == "Player")`, sparing `"Player"` heroes in vanilla; our hook on `0x005AD270` acts as the authoritative combat permadeath trigger (`dead=1` in `FleetProfile`).
+- **Rescue Pod Pickup & Combat Damage**:
+  - `TractorBeam::Update @ 0x004CD040` passes picked-up `ModuleContainer` via `Inventory::AddModuleContainer @ 0x0059DBB0` -> `ModuleContainer::DetachModule @ 0x0059FFA0` -> `Inventory::AddItem @ 0x0059D980` -> type `0x2A` **`Inventory::AddRescuePod @ 0x0059D720`** (`int __thiscall (void* inv, void* rescuePodMod)`).
+  - Inside `Inventory::AddRescuePod @ 0x0059D720`: local `"Player"` pilots are detached, module destroyed (`0x0048EB70` on `mod + 0x1C`), restored via `Pilot::SetState(pilot, 1) @ 0x004E57A0` and `pilot->GetFlight(0x004E6030)->GetGroup(0x00551CF0)->Notify(0x00548110(pilot, 4))`. Non-`"Player"` pilots (including Partner `"MP_Ally_Team"`) fall into prisoner cargo branch `0x0059D820`, so Host hook intercepts `"MP_Ally_Team"` pods before vanilla.
+  - `ModuleContainer` (`vtable = 0x00665890`) inherits `Carcass::ApplyDamage @ 0x00592FE0` (`curHP` at `+0xD0`, calling `Carcass::Die @ 0x00597000` when `curHP <= 0`).

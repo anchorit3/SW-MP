@@ -5,7 +5,7 @@
 
 namespace swmp {
 
-constexpr uint16_t kProtocolVersion = 17;
+constexpr uint16_t kProtocolVersion = 18;
 
 enum class ArenaPreset : uint8_t {
     Fighters4v4      = 0,
@@ -67,6 +67,10 @@ enum class MsgType : uint8_t {
     UseSpecial     = 19,
     ShipLoadoutSync= 20,
     FlightSync      = 21,
+    RescuePodSpawn     = 22,
+    RescuePodPickupReq = 23,
+    RescuePodPickedUp  = 24,
+    RescuePodDestroyed = 25,
 };
 
 enum class OrderType : uint8_t {
@@ -270,6 +274,34 @@ struct MsgFlightSync {
     uint8_t   memberCount;
     uint8_t   reserved[3];
     uint32_t  memberNetIds[kMaxSyncedFlightMembers];
+};
+
+struct MsgRescuePodSpawn {
+    MsgHeader hdr;
+    uint32_t  podNetId;
+    uint8_t   ownerTeam; // 1 = Host (P1), 2 = Client (P2)
+    uint8_t   reserved[3];
+    float     pos[3];
+    char      pilotId[48];
+};
+
+struct MsgRescuePodPickupReq {
+    MsgHeader hdr;
+    uint32_t  podNetId;
+    uint32_t  collectorNetId;
+};
+
+struct MsgRescuePodPickedUp {
+    MsgHeader hdr;
+    uint32_t  podNetId;
+    uint32_t  collectorNetId;
+    char      pilotId[48];
+};
+
+struct MsgRescuePodDestroyed {
+    MsgHeader hdr;
+    uint32_t  podNetId;
+    char      pilotId[48];
 };
 
 #pragma pack(pop)
