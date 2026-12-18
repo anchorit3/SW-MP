@@ -173,3 +173,50 @@ Out of **340** extracted global/method bindings:
 2. Capture vtable tag addresses for `CommandStop`, `CommandEscort`, and UI click-to-order call sites entering `0x005A4AA0` (`Ship CommandQueue::PushCommand`).
 3. Confirm the exact `Fire()` virtual slot across `SimpleBigGun` (`0x00667D58`), `SmallGun` (`0x00667EC4`), and `TurretModule` so `Strict Puppet Client` can suppress autonomous local shots while replaying Host shot events.
 4. Identify the Client-side `PhysicsBody` velocity/step suppression hook (likely in `0x00403A00..0x00404500` or `Timer::Update` sub-calls) for smooth snapshot interpolation.
+
+---
+
+## Pilot XP, Perks, PlayerTeam & Inventory (Spike 1 Verified)
+
+- **`EngineString` (4-byte handle)**:
+  - `EngineString::ctor(const char*)`: **`0x00451890`** (`__thiscall`)
+  - `EngineString::dtor()`: **`0x00451770`** (`__thiscall`)
+  - `EngineString::c_str()`: **`0x00451880`** (`__thiscall`, returns `*(ptr + 0x1C)` or `nullptr`)
+- **`TeamManager` & `PlayerTeam`**:
+  - `g_TeamMgr = *(void**)(g_Root + 0x4C)`
+  - `TeamManager::GetPlayerTeam`: **`0x00556E10`** (`void* __thiscall (void* teamMgr)`)
+  - `PlayerTeam + 0x10C`: `int32_t credits` (confirmed in `Lua_GetPlayerCredits @ 0x005670E0`)
+  - `PlayerTeam::GetMotherShip`: **`0x00548FE0`** (`void* __thiscall (void* playerTeam)`, reads `+0x14C`)
+- **`Carcass` / `Ship`**:
+  - `Carcass + 0x9C`: `EngineString name` (holds XML hull template name prior to `SetName()`, e.g. `mothership`, `excalibur_pl0`, `stormcrow_pl0`)
+  - `Carcass + 0x37C`: `const char* flatImage` (`<flat_image>` UI icon name, e.g. `Excalibur_player` — NOT the XML hull template name)
+  - `Carcass + 0xEE0`: `Inventory*` (`BigShip` cargo bay)
+  - `Carcass + 0xF5C`: `BigShipHangar*` (`BigShip` fighter hangar)
+  - `Ship::GetPilot`: **`0x005A1410`** (`void* __thiscall (void* ship)`)
+- **`Pilot`, Experience & Passive Perks**:
+  - `Pilot + 0x9C`: `EngineString pilotId`
+  - `Pilot + 0x59C`: `float m_experience` (confirmed across `Pilot::AddExperience @ 0x004E5900`, `Pilot::LearnPerk @ 0x004E7650`, and PerkUI `0x00515208`)
+  - `Pilot + 0x5AC`: `PilotPerks*` (`Pilot::GetPerks @ 0x004E5A10`)
+  - `Pilot + 0x6A0`: embedded `SpecialActionManager` (active/special abilities)
+  - `Pilot::GetSideName`: **`0x004E60E0`** (`const void* __thiscall (void* pilot)` -> `EngineString*`, confirmed in `Lua_Pilot_GetSide @ 0x00567790`)
+  - `Pilot::AddExperience`: **`0x004E5900`** (`void __thiscall (void* pilot, float amount)`)
+  - `Pilot::HasAnyPerk`: **`0x004E6570`** (`int __thiscall (void* pilot, const char* name)`)
+  - `Pilot::LearnPerk`: **`0x004E7650`** / `Pilot::UnlearnPerk`: **`0x004E7760`**
+  - `PilotPerks + 0x3C`: `uint8_t* perkNodesBase`, `+0x40`: `int32_t perkNodeCount`; each `PerkNode` stride **`0x4EC`**:
+    - `node + 0x3C`: `EngineString m_name`
+    - `node + 0x384`: `uint32_t m_acquired` (`!= 0` when learned; confirmed in `PilotPerks::HavePerk @ 0x004EC0C0`)
+  - `PilotPerks::FindPerkByName`: **`0x004EC030`**, `PilotPerks::HavePerk`: **`0x004EC0C0`**, `PilotPerks::AcquirePerk`: **`0x004EC4A0`** (`int __thiscall (void* perks, const void* engineStringPtr)`)
+- **Active Special-Action Perks (`SpecialActionDefManager` & `SpecialActionManager`)**:
+  - `GetSpecialActionDefManager`: **`0x0048F600`** (`void* __cdecl ()`)
+  - `[specDefMgr + 0x08]`: circular doubly-linked list sentinel (`node->next` at `+0x00`, `SpecialActionDef*` at `+0x08`):
+    - `def->vtbl[0x14/4]()`: `uint32_t actionType`
+    - `def->vtbl[0x20/4]()`: `int32_t level`
+    - `def->vtbl[0x30/4]()`: `EngineString36*` (`const char*` at `+0x1C`)
+  - `SpecialActionManager::FindByType`: **`0x005C1B20`** (`void* __thiscall (void* mgr, uint32_t actionType)`)
+  - `SpecialActionManager::AddAction`: **`0x005C28E0`** (`int __thiscall (void* mgr, void* specialActionDef)`)
+- **`Inventory` (`[mothership + 0xEE0]`)**:
+  - `inv + 0x3C`: `EngineList` (seek via `kAddrListSeek @ 0x0053D440`), `+0x44`: `int32_t slotCount`, `+0x48`: `void* currentNode` (`slot = *(void**)currentNode`)
+  - `InventorySlot`: `+0x3C` `void* itemObj` (alive if `*(int32_t*)(itemObj + 0x20) == 0`), `+0x70` `int32_t count`
+  - On `itemObj`: XML name at `itemObj + 0x9C` (`EngineString`), `<flat_image>` at `itemObj + 0x37C`, missile pack size at `itemObj + 0x7A0` if rocket module (`itemObj` `+0x04` interface `vtbl[1](0x15) != 0`)
+  - `Inventory::AddModule`: **`0x0059D290`** (`int __thiscall (void* inv, const char* name, int32_t count)`)
+  - `Inventory::AddShip`: **`0x0059DB20`** (`int __thiscall (void* inv, const char* hullName, int32_t count)`)

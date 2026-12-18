@@ -1,4 +1,5 @@
 #include "MpHooks.h"
+#include "FleetTransfer.h"
 #include "../core/Logger.h"
 #include "../net/MpSession.h"
 
@@ -1344,6 +1345,7 @@ int __fastcall Hook_SetState(void* ecx, void*, int32_t state) {
 }
 
 int __fastcall Hook_MainTick(void* ecx, void*) {
+    FleetTransfer::TickSpike1Hotkeys();
     if (g_pendingAutoLoadArena) {
         if (++g_autoLoadWaitTicks >= 3) {
             g_pendingAutoLoadArena = false;
