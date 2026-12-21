@@ -33,7 +33,7 @@ jobs:
         run: cmake -S . -B build -A Win32
 
       - name: Build Release (Win32 x86)
-        run: cmake --build build --config Release --parallel
+        run: cmake --build build --config Release --parallel --target sw_mp sw_mp_launcher
 
       - name: Verify build artifacts
         run: |
@@ -44,15 +44,29 @@ jobs:
           }
           Get-Item build/sw_mp.dll, build/sw_mp_launcher.exe, build/WebView2Loader.dll | Format-Table Name, Length
 
-      - name: Run unit tests
+      - name: Build and run Debug unit tests
         run: |
-          foreach ($t in @("build/test_fleet_profile.exe", "build/test_coop_campaign_save.exe")) {
-            if (Test-Path $t) {
-              Write-Host "Running $t..."
-              & "./$t"
-              if ($LASTEXITCODE -ne 0) {
-                throw "Unit test failed ($LASTEXITCODE): $t"
-              }
+          $cmakeText = Get-Content -Raw "CMakeLists.txt"
+          $targets = [regex]::Matches($cmakeText, 'add_executable\(\s*(test_[A-Za-z0-9_]+)') |
+            ForEach-Object { $_.Groups[1].Value } |
+            Select-Object -Unique
+          if (-not $targets -or @($targets).Count -eq 0) {
+            throw "No test_* executables found in CMakeLists.txt"
+          }
+          Write-Host ("Discovered unit tests: " + ($targets -join ", "))
+          cmake --build build --config Debug --parallel --target $targets
+          if ($LASTEXITCODE -ne 0) {
+            throw "Debug unit test build failed ($LASTEXITCODE)"
+          }
+          foreach ($t in $targets) {
+            $exe = "build/$t.exe"
+            if (-not (Test-Path $exe)) {
+              throw "Expected unit test binary missing: $exe"
+            }
+            Write-Host "Running $exe (Debug, assertions enabled)..."
+            & "./$exe"
+            if ($LASTEXITCODE -ne 0) {
+              throw "Unit test failed ($LASTEXITCODE): $exe"
             }
           }
 
@@ -106,5 +120,6 @@ jobs:
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
+          token: ${{ secrets.GITHUB_TOKEN }}
           files: dist/SW-MP-${{ github.ref_name }}-win-x86.zip
           generate_release_notes: true
