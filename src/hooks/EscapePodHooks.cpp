@@ -100,6 +100,7 @@ std::atomic<bool> g_suppressPodDestruction{false};
 
 std::mutex g_pathMutex;
 std::wstring g_customProfilePath;
+std::atomic<PermadeathCallback> g_permadeathCallback{nullptr};
 
 bool EqualsIgnoreCase(const char* a, const char* b) {
     if (!a || !b) return false;
@@ -681,6 +682,7 @@ void* ReadRescuePodPilotPtrSEH(void* rescuePodMod) {
 void __fastcall Hook_RescuePodOnDestruction(void* rescuePodMod, void*) {
     bool triggerPermadeath = false;
     uint32_t podNetId = 0;
+    uint8_t ownerTeam = 1u;
     std::string pilotId;
 
     if (!g_suppressPodDestruction.load(std::memory_order_acquire) && rescuePodMod) {
@@ -694,6 +696,7 @@ void __fastcall Hook_RescuePodOnDestruction(void* rescuePodMod, void*) {
                     pod.destroyed = true;
                     triggerPermadeath = true;
                     podNetId = pod.podNetId;
+                    ownerTeam = pod.ownerTeam;
                     pilotId = pod.pilotId;
                 }
             }
@@ -704,6 +707,9 @@ void __fastcall Hook_RescuePodOnDestruction(void* rescuePodMod, void*) {
         MP_LOG_INFO("[POD] PERMADEATH: RescuePod #%u for pilot '%s' destroyed in combat!",
                     podNetId, pilotId.c_str());
         PersistPilotPermadeath(pilotId);
+        if (auto cb = g_permadeathCallback.load(std::memory_order_acquire)) {
+            cb(ownerTeam, pilotId.c_str());
+        }
         if (MpSession::IsHostSyncActive()) {
             MpSession::OnHostRescuePodDestroyed(podNetId, pilotId.c_str());
         }
@@ -1259,6 +1265,10 @@ std::wstring GetPermadeathProfilePath() {
     return ResolveActiveProfilePath();
 }
 
+void SetPermadeathCallback(PermadeathCallback cb) {
+    g_permadeathCallback.store(cb, std::memory_order_release);
+}
+
 void Tick() {
     // 1. Resolve ModuleContainer* and announce Host spawns over network
     struct NetAnnounce {
@@ -1390,6 +1400,7 @@ void OnClientRemotePodPickedUp(uint32_t podNetId, uint32_t collectorNetId, const
 void OnClientRemotePodDestroyed(uint32_t podNetId, const char* pilotId) {
     void* modulePtr = nullptr;
     void* containerPtr = nullptr;
+    uint8_t ownerTeam = 2u;
     std::string pid = pilotId ? pilotId : "";
     {
         std::lock_guard<std::mutex> lock(g_podMutex);
@@ -1400,6 +1411,7 @@ void OnClientRemotePodDestroyed(uint32_t podNetId, const char* pilotId) {
             pod.destroyed = true;
             modulePtr = pod.modulePtr;
             containerPtr = pod.containerPtr;
+            ownerTeam = pod.ownerTeam;
             if (pid.empty()) pid = pod.pilotId;
         }
     }
@@ -1417,6 +1429,9 @@ void OnClientRemotePodDestroyed(uint32_t podNetId, const char* pilotId) {
 
     MP_LOG_INFO("[POD] Synced PERMADEATH: RescuePod #%u ('%s') destroyed on Host", podNetId, pid.c_str());
     PersistPilotPermadeath(pid);
+    if (auto cb = g_permadeathCallback.load(std::memory_order_acquire)) {
+        cb(ownerTeam, pid.c_str());
+    }
 }
 
 } // namespace swmp::EscapePodHooks

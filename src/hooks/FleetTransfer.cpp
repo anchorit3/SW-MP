@@ -221,18 +221,9 @@ void ReadShipHullTemplateSEH(void* ship, char* dst, size_t dstCap) {
     if (!dst || dstCap == 0) return;
     dst[0] = '\0';
     if (!ship) return;
+    // Note: +0x37C is the UI <flat_image> icon name (not a carcasses.xml template ID).
+    // Callers handle "MP_*" runtime instance-name overrides explicitly.
     ReadEngineStringSEH(reinterpret_cast<const uint8_t*>(ship) + 0x9C, dst, dstCap);
-    // Only fall back to flat_image (+0x37C) if instance name (+0x9C) is empty or an MP_ netId override
-    if (dst[0] == '\0' || std::strncmp(dst, "MP_", 3) == 0) {
-        __try {
-            const auto* bytes = reinterpret_cast<const uint8_t*>(ship);
-            const char* flatImg = *reinterpret_cast<const char* const*>(bytes + 0x37C);
-            if (flatImg && flatImg[0] != '\0') {
-                CopySafeCstr(flatImg, dst, dstCap);
-            }
-        } __except (EXCEPTION_EXECUTE_HANDLER) {
-        }
-    }
 }
 
 void* ShipGetPilotSEH(void* ship) {
@@ -244,8 +235,8 @@ void* ShipGetPilotSEH(void* ship) {
     }
 }
 
-bool IsPilotSidePlayerSEH(void* pilot) {
-    if (!pilot) return false;
+bool IsPilotSideNamedSEH(void* pilot, const char* targetSide) {
+    if (!pilot || !targetSide || targetSide[0] == '\0') return false;
     char sideBuf[64] = {};
     __try {
         const void* sideStr = reinterpret_cast<FnPilotGetSideName>(kAddrPilotGetSideName)(pilot);
@@ -256,7 +247,64 @@ bool IsPilotSidePlayerSEH(void* pilot) {
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
     }
-    return EqualsIgnoreCase(sideBuf, "Player");
+    return EqualsIgnoreCase(sideBuf, targetSide);
+}
+
+bool IsPilotSidePlayerSEH(void* pilot) {
+    return IsPilotSideNamedSEH(pilot, "Player");
+}
+
+int CollectLivePilotsForSideSEH(const char* sideName, void* mothership, LivePilotSlot* outSlots, int maxSlots) {
+    if (!sideName || !outSlots || maxSlots <= 0) return 0;
+    int count = 0;
+
+    auto addUnique = [&](void* pilot, void* ship, bool isMs, bool docked) {
+        if (!pilot || count >= maxSlots) return;
+        for (int i = 0; i < count; ++i) {
+            if (outSlots[i].pilot == pilot) return;
+        }
+        outSlots[count++] = LivePilotSlot{pilot, ship, isMs, docked};
+    };
+
+    if (mothership) {
+        addUnique(ShipGetPilotSEH(mothership), mothership, true, false);
+        __try {
+            void* hangar = *reinterpret_cast<void* const*>(reinterpret_cast<const uint8_t*>(mothership) + 0xF5C);
+            if (hangar) {
+                auto fnGetShip = reinterpret_cast<FnHangarGetShip>(kAddrHangarGetShip);
+                for (int32_t s = 0; s < 16; ++s) {
+                    void* ship = fnGetShip(hangar, s);
+                    if (!ship || IsDeadCarcassSEH(ship) || !IsShipCarcassSEH(ship)) continue;
+                    addUnique(ShipGetPilotSEH(ship), ship, false, true);
+                }
+            }
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+        }
+    }
+
+    __try {
+        const uintptr_t root = *reinterpret_cast<const uintptr_t*>(kAddrGlobalRoot);
+        const uintptr_t sceneMgr = root ? *reinterpret_cast<const uintptr_t*>(root + 0x18) : 0u;
+        const uintptr_t head = sceneMgr ? *reinterpret_cast<const uintptr_t*>(sceneMgr + 0x24) : 0u;
+        uintptr_t node = head ? *reinterpret_cast<const uintptr_t*>(head + 0x08) : 0u;
+        for (int guard = 0; node && guard < 4096; ++guard) {
+            const uintptr_t itemPtr = *reinterpret_cast<const uintptr_t*>(node + 0x00);
+            const uintptr_t nextNode = *reinterpret_cast<const uintptr_t*>(node + 0x08);
+            if (itemPtr) {
+                void* carcass = reinterpret_cast<void*>(itemPtr - 8u);
+                if (carcass != mothership && !IsDeadCarcassSEH(carcass) && IsShipCarcassSEH(carcass)) {
+                    void* pilot = ShipGetPilotSEH(carcass);
+                    if (pilot && IsPilotSideNamedSEH(pilot, sideName)) {
+                        addUnique(pilot, carcass, false, IsDockedCarcassSEH(carcass));
+                    }
+                }
+            }
+            node = nextNode;
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+
+    return count;
 }
 
 int CollectLivePilotsSEH(void* mothership, LivePilotSlot* outSlots, int maxSlots) {
@@ -1162,6 +1210,106 @@ bool ExportLocalPlayerFleet(FleetProfile& outProfile) {
                     p.mountedModules.size(), p.passivePerks.size(), p.activePerks.size());
     }
     return true;
+}
+
+bool ReadLivePilotState(void* pilot, float& outXp,
+                        std::vector<std::string>& outPassive,
+                        std::vector<std::string>& outActive) {
+    outXp = 0.0f;
+    outPassive.clear();
+    outActive.clear();
+    if (!pilot) return false;
+
+    char passiveBuf[128][64] = {};
+    int passiveCount = 0;
+    ReadPilotXpAndPassivePerksSEH(pilot, outXp, passiveBuf, 128, passiveCount);
+    for (int k = 0; k < passiveCount; ++k) {
+        outPassive.emplace_back(passiveBuf[k]);
+    }
+
+    char activeBuf[64][64] = {};
+    int activeCount = 0;
+    CollectPilotActivePerksSEH(pilot, activeBuf, 64, activeCount);
+    std::unordered_set<std::string> seenActive;
+    for (int k = 0; k < activeCount; ++k) {
+        if (seenActive.insert(activeBuf[k]).second) {
+            outActive.emplace_back(activeBuf[k]);
+        }
+    }
+    return true;
+}
+
+bool ApplyPilotProfileToLiveShip(void* pilot, void* ship, const FleetPilotProfile& profile) {
+    if (!pilot) return false;
+    if (!profile.isMothershipPilot && ship && !profile.mountedModules.empty()) {
+        ApplyShipModulesVec(ship, profile.mountedModules);
+    }
+    for (const auto& perkName : profile.passivePerks) {
+        GrantPassivePerkSEH(pilot, perkName.c_str());
+    }
+    for (const auto& actName : profile.activePerks) {
+        GrantActivePerkSEH(pilot, actName.c_str());
+    }
+    WritePilotExperienceSEH(pilot, profile.experience);
+    return true;
+}
+
+bool ExportSideFleet(const char* sideName, void* mothershipOverride, FleetProfile& outProfile) {
+    if (!sideName || sideName[0] == '\0') return false;
+    if (EqualsIgnoreCase(sideName, "Player")) {
+        return ExportLocalPlayerFleet(outProfile);
+    }
+
+    FleetProfile fp{};
+    fp.schemaVersion = 1;
+    fp.revision = 1;
+    if (mothershipOverride) {
+        char hullBuf[128] = {};
+        ReadShipHullTemplateSEH(mothershipOverride, hullBuf, sizeof(hullBuf));
+        fp.mothershipHull = hullBuf;
+        fp.mothershipModules = ReadShipModulesVec(mothershipOverride);
+
+        RawInventorySlotInfo rawCargo[256] = {};
+        const int cargoCount = CollectMotherShipCargoSEH(mothershipOverride, rawCargo, 256);
+        for (int i = 0; i < cargoCount; ++i) {
+            FleetInventoryItem item{};
+            item.name = rawCargo[i].name;
+            item.isShip = rawCargo[i].isShip;
+            if (!item.isShip && rawCargo[i].isRocket && rawCargo[i].packSize > 1) {
+                item.count = std::max(1, rawCargo[i].rawCount / rawCargo[i].packSize);
+            } else {
+                item.count = rawCargo[i].rawCount;
+            }
+            fp.mothershipCargo.push_back(std::move(item));
+        }
+    }
+
+    LivePilotSlot liveSlots[32] = {};
+    const int pilotCount = CollectLivePilotsForSideSEH(sideName, mothershipOverride, liveSlots, 32);
+    for (int i = 0; i < pilotCount; ++i) {
+        const auto& slot = liveSlots[i];
+        FleetPilotProfile p{};
+        char pId[128] = {};
+        ReadEngineStringSEH(reinterpret_cast<const uint8_t*>(slot.pilot) + 0x9C, pId, sizeof(pId));
+        if (pId[0] == '\0') continue;
+        p.pilotId = pId;
+        p.isMothershipPilot = slot.isMothership;
+        p.docked = slot.docked;
+        p.dead = false;
+        if (slot.ship) {
+            char sHull[128] = {};
+            ReadShipHullTemplateSEH(slot.ship, sHull, sizeof(sHull));
+            p.shipHull = sHull;
+            if (!slot.isMothership) {
+                p.mountedModules = ReadShipModulesVec(slot.ship);
+            }
+        }
+        ReadLivePilotState(slot.pilot, p.experience, p.passivePerks, p.activePerks);
+        fp.pilots.push_back(std::move(p));
+    }
+
+    outProfile = std::move(fp);
+    return !outProfile.pilots.empty() || mothershipOverride != nullptr;
 }
 
 bool ImportLocalPlayerFleet(const FleetProfile& profile) {

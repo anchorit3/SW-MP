@@ -5,7 +5,7 @@
 
 namespace swmp {
 
-constexpr uint16_t kProtocolVersion = 18;
+constexpr uint16_t kProtocolVersion = 19;
 
 enum class ArenaPreset : uint8_t {
     Fighters4v4      = 0,
@@ -71,6 +71,10 @@ enum class MsgType : uint8_t {
     RescuePodPickupReq = 23,
     RescuePodPickedUp  = 24,
     RescuePodDestroyed = 25,
+    CampaignSaveHeader     = 26,
+    CampaignSaveChunk      = 27,
+    CampaignLaunchContract = 28,
+    CampaignContractResult = 29,
 };
 
 enum class OrderType : uint8_t {
@@ -302,6 +306,43 @@ struct MsgRescuePodDestroyed {
     MsgHeader hdr;
     uint32_t  podNetId;
     char      pilotId[48];
+};
+
+struct MsgCampaignSaveHeader {
+    MsgHeader hdr;
+    uint32_t  revision;
+    uint32_t  lastSyncedRevision;
+    uint64_t  contentHash;
+    uint32_t  totalBytes;
+    char      campaignId[48];
+};
+
+constexpr size_t kCampaignSaveChunkMaxBytes = 960;
+
+struct MsgCampaignSaveChunk {
+    MsgHeader hdr;
+    uint32_t  revision;
+    uint16_t  chunkIndex;
+    uint16_t  chunkCount;
+    uint16_t  payloadLen;
+    uint8_t   reserved[2];
+    char      data[kCampaignSaveChunkMaxBytes];
+};
+
+struct MsgCampaignLaunchContract {
+    MsgHeader hdr;
+    uint32_t  revision;
+    char      contractId[48];
+    char      levelName[48];
+};
+
+struct MsgCampaignContractResult {
+    MsgHeader hdr;
+    uint8_t   victory;
+    uint8_t   reserved[3];
+    uint32_t  newRevision;
+    int32_t   rewardEach;
+    char      contractId[48];
 };
 
 #pragma pack(pop)

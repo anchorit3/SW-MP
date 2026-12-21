@@ -70,10 +70,13 @@ target_link_libraries(enet_static PUBLIC
 add_library(sw_mp SHARED
     src/dllmain.cpp
     src/core/Logger.cpp
+    src/game/ContractCatalog.cpp
+    src/game/CoopCampaignSave.cpp
     src/game/FleetProfile.cpp
     src/game/HangarCatalog.cpp
     src/net/EnetTransport.cpp
     src/net/MpSession.cpp
+    src/hooks/CampaignHooks.cpp
     src/hooks/EscapePodHooks.cpp
     src/hooks/FleetTransfer.cpp
     src/hooks/MpHooks.cpp
@@ -225,5 +228,23 @@ if(NOT MINGW)
     )
     if(MSVC)
         target_compile_options(test_fleet_profile PRIVATE /W3 /MP /EHsc /utf-8)
+    endif()
+
+    add_executable(test_coop_campaign_save
+        tests/test_coop_campaign_save.cpp
+        src/game/ContractCatalog.cpp
+        src/game/CoopCampaignSave.cpp
+        src/game/FleetProfile.cpp
+    )
+    target_include_directories(test_coop_campaign_save PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    )
+    target_compile_definitions(test_coop_campaign_save PRIVATE
+        NOMINMAX
+        WIN32_LEAN_AND_MEAN
+        _CRT_SECURE_NO_WARNINGS
+    )
+    if(MSVC)
+        target_compile_options(test_coop_campaign_save PRIVATE /W3 /MP /EHsc /utf-8)
     endif()
 endif()
