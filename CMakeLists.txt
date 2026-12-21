@@ -70,9 +70,12 @@ target_link_libraries(enet_static PUBLIC
 add_library(sw_mp SHARED
     src/dllmain.cpp
     src/core/Logger.cpp
+    src/game/FleetProfile.cpp
     src/game/HangarCatalog.cpp
     src/net/EnetTransport.cpp
     src/net/MpSession.cpp
+    src/hooks/EscapePodHooks.cpp
+    src/hooks/FleetTransfer.cpp
     src/hooks/MpHooks.cpp
     src/ui/LobbyWindow.cpp
     src/ui/HangarWindow.cpp
@@ -206,3 +209,21 @@ add_custom_command(TARGET sw_mp_launcher POST_BUILD
         "${WEBVIEW2_DIR}/build/native/x86/WebView2Loader.dll"
         "$<TARGET_FILE_DIR:sw_mp_launcher>/WebView2Loader.dll"
 )
+
+if(NOT MINGW)
+    add_executable(test_fleet_profile
+        tests/test_fleet_profile.cpp
+        src/game/FleetProfile.cpp
+    )
+    target_include_directories(test_fleet_profile PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    )
+    target_compile_definitions(test_fleet_profile PRIVATE
+        NOMINMAX
+        WIN32_LEAN_AND_MEAN
+        _CRT_SECURE_NO_WARNINGS
+    )
+    if(MSVC)
+        target_compile_options(test_fleet_profile PRIVATE /W3 /MP /EHsc /utf-8)
+    endif()
+endif()

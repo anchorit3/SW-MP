@@ -4,6 +4,7 @@
 #include "Protocol.h"
 #include "../core/Logger.h"
 #include "../core/Version.h"
+#include "../hooks/EscapePodHooks.h"
 #include "../hooks/MpHooks.h"
 
 #ifndef NOMINMAX
@@ -44,6 +45,10 @@ enum class PendingOp : uint8_t {
     SendSpecial,
     SendShipLoadout,
     SendFlightSync,
+    SendRescuePodSpawn,
+    SendRescuePodPickupReq,
+    SendRescuePodPickedUp,
+    SendRescuePodDestroyed,
 };
 
 struct Action {
@@ -61,6 +66,10 @@ struct Action {
     bool        specialIsComplex = false;
     MsgShipLoadoutSync loadoutMsg{};
     MsgFlightSync flightMsg{};
+    MsgRescuePodSpawn podSpawnMsg{};
+    MsgRescuePodPickupReq podPickupReqMsg{};
+    MsgRescuePodPickedUp podPickedUpMsg{};
+    MsgRescuePodDestroyed podDestroyedMsg{};
 };
 
 struct RemoteShipTarget {
@@ -84,6 +93,10 @@ std::vector<MsgPlayerOrder> g_pendingRemoteOrders;
 std::vector<MsgUseSpecial> g_pendingRemoteSpecials;
 std::vector<MsgShipLoadoutSync> g_pendingRemoteLoadouts;
 std::vector<MsgFlightSync> g_pendingRemoteFlights;
+std::vector<MsgRescuePodSpawn> g_pendingClientPodSpawns;
+std::vector<MsgRescuePodPickupReq> g_pendingHostPodPickupReqs;
+std::vector<MsgRescuePodPickedUp> g_pendingClientPodPickups;
+std::vector<MsgRescuePodDestroyed> g_pendingClientPodDestroys;
 std::atomic<bool> g_pendingSendLocalLoadouts{false};
 int32_t g_pendingGameCreditDelta = 0;
 std::unordered_set<uint32_t> g_hostSeenAliveIds;
@@ -215,6 +228,11 @@ void ResetCombatStateLocked() {
     g_pendingRemoteSpecials.clear();
     g_pendingRemoteLoadouts.clear();
     g_pendingRemoteFlights.clear();
+    g_pendingClientPodSpawns.clear();
+    g_pendingHostPodPickupReqs.clear();
+    g_pendingClientPodPickups.clear();
+    g_pendingClientPodDestroys.clear();
+    EscapePodHooks::ResetState();
     g_pendingSendLocalLoadouts.store(false, std::memory_order_release);
     g_pendingGameCreditDelta = 0;
     MpHooks::ResetDockingStationState();
@@ -651,6 +669,30 @@ void ProcessAction(const Action& act) {
             g_transport->Broadcast(EnetTransport::kChanReliable, &act.flightMsg, sizeof(act.flightMsg), true);
         }
         break;
+
+    case PendingOp::SendRescuePodSpawn:
+        if (g_transport->IsConnected()) {
+            g_transport->Broadcast(EnetTransport::kChanReliable, &act.podSpawnMsg, sizeof(act.podSpawnMsg), true);
+        }
+        break;
+
+    case PendingOp::SendRescuePodPickupReq:
+        if (g_transport->IsConnected()) {
+            g_transport->Broadcast(EnetTransport::kChanReliable, &act.podPickupReqMsg, sizeof(act.podPickupReqMsg), true);
+        }
+        break;
+
+    case PendingOp::SendRescuePodPickedUp:
+        if (g_transport->IsConnected()) {
+            g_transport->Broadcast(EnetTransport::kChanReliable, &act.podPickedUpMsg, sizeof(act.podPickedUpMsg), true);
+        }
+        break;
+
+    case PendingOp::SendRescuePodDestroyed:
+        if (g_transport->IsConnected()) {
+            g_transport->Broadcast(EnetTransport::kChanReliable, &act.podDestroyedMsg, sizeof(act.podDestroyedMsg), true);
+        }
+        break;
     }
 }
 
@@ -1071,6 +1113,41 @@ void HandlePacket(uint32_t peerId, const std::vector<uint8_t>& payload) {
                     g_pendingRemoteFlights.push_back(msg);
                 }
             }
+        }
+        break;
+
+    case MsgType::RescuePodSpawn:
+        if (g_transport && !g_transport->IsHost() && g_syncEnabled && payload.size() >= sizeof(MsgRescuePodSpawn)) {
+            MsgRescuePodSpawn msg{};
+            std::memcpy(&msg, payload.data(), sizeof(msg));
+            msg.pilotId[sizeof(msg.pilotId) - 1] = '\0';
+            g_pendingClientPodSpawns.push_back(msg);
+        }
+        break;
+
+    case MsgType::RescuePodPickupReq:
+        if (g_transport && g_transport->IsHost() && g_syncEnabled && payload.size() >= sizeof(MsgRescuePodPickupReq)) {
+            MsgRescuePodPickupReq req{};
+            std::memcpy(&req, payload.data(), sizeof(req));
+            g_pendingHostPodPickupReqs.push_back(req);
+        }
+        break;
+
+    case MsgType::RescuePodPickedUp:
+        if (g_transport && !g_transport->IsHost() && g_syncEnabled && payload.size() >= sizeof(MsgRescuePodPickedUp)) {
+            MsgRescuePodPickedUp msg{};
+            std::memcpy(&msg, payload.data(), sizeof(msg));
+            msg.pilotId[sizeof(msg.pilotId) - 1] = '\0';
+            g_pendingClientPodPickups.push_back(msg);
+        }
+        break;
+
+    case MsgType::RescuePodDestroyed:
+        if (g_transport && !g_transport->IsHost() && g_syncEnabled && payload.size() >= sizeof(MsgRescuePodDestroyed)) {
+            MsgRescuePodDestroyed msg{};
+            std::memcpy(&msg, payload.data(), sizeof(msg));
+            msg.pilotId[sizeof(msg.pilotId) - 1] = '\0';
+            g_pendingClientPodDestroys.push_back(msg);
         }
         break;
     }
@@ -1667,6 +1744,10 @@ void MpSession::TickOnGameThread() {
     std::vector<MsgLootSpawn> clientLootSpawns;
     std::vector<MsgShipLoadoutSync> remoteLoadouts;
     std::vector<MsgFlightSync> remoteFlights;
+    std::vector<MsgRescuePodSpawn> clientPodSpawns;
+    std::vector<MsgRescuePodPickupReq> hostPodPickupReqs;
+    std::vector<MsgRescuePodPickedUp> clientPodPickups;
+    std::vector<MsgRescuePodDestroyed> clientPodDestroys;
     uint32_t customBudget = kDefaultBudgetCredits;
     int32_t creditDelta = 0;
 
@@ -1755,6 +1836,22 @@ void MpSession::TickOnGameThread() {
         if (!isHost && !g_pendingClientLootSpawns.empty()) {
             clientLootSpawns = std::move(g_pendingClientLootSpawns);
             g_pendingClientLootSpawns.clear();
+        }
+        if (!isHost && !g_pendingClientPodSpawns.empty()) {
+            clientPodSpawns = std::move(g_pendingClientPodSpawns);
+            g_pendingClientPodSpawns.clear();
+        }
+        if (isHost && !g_pendingHostPodPickupReqs.empty()) {
+            hostPodPickupReqs = std::move(g_pendingHostPodPickupReqs);
+            g_pendingHostPodPickupReqs.clear();
+        }
+        if (!isHost && !g_pendingClientPodPickups.empty()) {
+            clientPodPickups = std::move(g_pendingClientPodPickups);
+            g_pendingClientPodPickups.clear();
+        }
+        if (!isHost && !g_pendingClientPodDestroys.empty()) {
+            clientPodDestroys = std::move(g_pendingClientPodDestroys);
+            g_pendingClientPodDestroys.clear();
         }
     }
 
@@ -1908,6 +2005,25 @@ void MpSession::TickOnGameThread() {
             }
             if (!keepPtr) {
                 MpHooks::RemoveLootContainer(ptr);
+            }
+        }
+    }
+
+    // Apply queued RescuePod network events on the game thread
+    if (!spawnArena && !spawnCustom) {
+        if (!isHost) {
+            for (const auto& sp : clientPodSpawns) {
+                EscapePodHooks::SpawnClientProxyPod(sp.podNetId, sp.ownerTeam, sp.pilotId, sp.pos);
+            }
+            for (const auto& pu : clientPodPickups) {
+                EscapePodHooks::OnClientRemotePodPickedUp(pu.podNetId, pu.collectorNetId, pu.pilotId);
+            }
+            for (const auto& pd : clientPodDestroys) {
+                EscapePodHooks::OnClientRemotePodDestroyed(pd.podNetId, pd.pilotId);
+            }
+        } else {
+            for (const auto& req : hostPodPickupReqs) {
+                EscapePodHooks::HandleHostRemotePickup(req.podNetId, req.collectorNetId);
             }
         }
     }
@@ -2537,6 +2653,56 @@ void MpSession::OnLocalFlightChanged(const std::vector<uint32_t>& memberNetIds) 
     }
     g_pendingActions.push_back(act);
     MP_LOG_INFO("[FLIGHT] Local flight changed (%zu ships, leader=#%u)", cnt, memberNetIds[0]);
+}
+
+void MpSession::OnHostRescuePodSpawned(uint32_t podNetId, uint8_t ownerTeam, const float pos[3], const char* pilotId) {
+    if (!pos || !pilotId) return;
+    std::lock_guard<std::mutex> lock(g_stateMutex);
+    if (!g_syncEnabled || !g_transport || !g_transport->IsHost() || !g_transport->IsConnected()) return;
+    Action act{};
+    act.op = PendingOp::SendRescuePodSpawn;
+    act.podSpawnMsg.hdr = { MsgType::RescuePodSpawn, 0, kProtocolVersion };
+    act.podSpawnMsg.podNetId = podNetId;
+    act.podSpawnMsg.ownerTeam = ownerTeam;
+    act.podSpawnMsg.pos[0] = pos[0];
+    act.podSpawnMsg.pos[1] = pos[1];
+    act.podSpawnMsg.pos[2] = pos[2];
+    CopyStr(act.podSpawnMsg.pilotId, sizeof(act.podSpawnMsg.pilotId), pilotId);
+    g_pendingActions.push_back(act);
+}
+
+void MpSession::OnClientRescuePodPickupReq(uint32_t podNetId, uint32_t collectorNetId) {
+    std::lock_guard<std::mutex> lock(g_stateMutex);
+    if (!g_syncEnabled || !g_transport || g_transport->IsHost() || !g_transport->IsConnected()) return;
+    Action act{};
+    act.op = PendingOp::SendRescuePodPickupReq;
+    act.podPickupReqMsg.hdr = { MsgType::RescuePodPickupReq, 0, kProtocolVersion };
+    act.podPickupReqMsg.podNetId = podNetId;
+    act.podPickupReqMsg.collectorNetId = collectorNetId;
+    g_pendingActions.push_back(act);
+}
+
+void MpSession::OnHostRescuePodPickedUp(uint32_t podNetId, uint32_t collectorNetId, const char* pilotId) {
+    std::lock_guard<std::mutex> lock(g_stateMutex);
+    if (!g_syncEnabled || !g_transport || !g_transport->IsHost() || !g_transport->IsConnected()) return;
+    Action act{};
+    act.op = PendingOp::SendRescuePodPickedUp;
+    act.podPickedUpMsg.hdr = { MsgType::RescuePodPickedUp, 0, kProtocolVersion };
+    act.podPickedUpMsg.podNetId = podNetId;
+    act.podPickedUpMsg.collectorNetId = collectorNetId;
+    CopyStr(act.podPickedUpMsg.pilotId, sizeof(act.podPickedUpMsg.pilotId), pilotId ? pilotId : "");
+    g_pendingActions.push_back(act);
+}
+
+void MpSession::OnHostRescuePodDestroyed(uint32_t podNetId, const char* pilotId) {
+    std::lock_guard<std::mutex> lock(g_stateMutex);
+    if (!g_syncEnabled || !g_transport || !g_transport->IsHost() || !g_transport->IsConnected()) return;
+    Action act{};
+    act.op = PendingOp::SendRescuePodDestroyed;
+    act.podDestroyedMsg.hdr = { MsgType::RescuePodDestroyed, 0, kProtocolVersion };
+    act.podDestroyedMsg.podNetId = podNetId;
+    CopyStr(act.podDestroyedMsg.pilotId, sizeof(act.podDestroyedMsg.pilotId), pilotId ? pilotId : "");
+    g_pendingActions.push_back(act);
 }
 
 SessionSnapshot MpSession::GetSnapshot() {
