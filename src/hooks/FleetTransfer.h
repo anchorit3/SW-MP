@@ -20,6 +20,10 @@ bool ReadLivePilotState(void* pilot, float& outXp,
                         std::vector<std::string>& outPassive,
                         std::vector<std::string>& outActive);
 
+/// Registers/clears XML carcass template names for runtime "MP_*" instance tags.
+void RegisterRuntimeHullTemplate(const char* runtimeName, const char* xmlHull);
+void ClearRuntimeHullTemplates();
+
 /// Imports a saved FleetProfile onto the live local player's fleet on the current map.
 bool ImportLocalPlayerFleet(const FleetProfile& profile);
 

@@ -47,9 +47,11 @@ int main() {
     assert(swmp::LoadCoopCampaignFromFile(tmpPath, fromDisk));
     assert(swmp::ComputeCampaignContentHash(save) == swmp::ComputeCampaignContentHash(fromDisk));
 
-    // Reject missing campaign header
+    // Reject missing campaign header and malformed numeric values
     swmp::CoopCampaignSave bad{};
     assert(!swmp::DeserializeCoopCampaignSave("[Meta]\nschema=1\n", bad));
+    const std::string badRevStr = std::string(serialized).replace(serialized.find("revision=1"), 10, "revision=2abc");
+    assert(!swmp::DeserializeCoopCampaignSave(badRevStr, bad));
 
     // 3. Revision sync & divergence conflict matrix
     const uint64_t h1 = 0x1111ull;
@@ -113,6 +115,20 @@ int main() {
             assert(p.dead);
         }
     }
+
+    // 6. Lower credits, cleared cargo, unread P2 credits (-1), and odd reward split (30001 -> 15000/15001)
+    swmp::FleetProfile spentP1;
+    spentP1.credits = 2000; // spent 3000 during contract
+    spentP1.mothershipCargo.clear(); // emptied hold completely
+    swmp::FleetProfile unreadP2;
+    unreadP2.credits = -1; // non-local team credits unreadable on Host
+    const int32_t p1Before = afterDeath.player1Fleet.credits;
+    const int32_t p2Before = afterDeath.player2Fleet.credits;
+    assert(p1Before == 20000 && p2Before == 20000);
+    swmp::ApplyContractVictory(afterDeath, "coop_contract_02", 30001, &spentP1, &unreadP2);
+    assert(afterDeath.player1Fleet.credits == 2000 + 15000);
+    assert(afterDeath.player2Fleet.credits == p2Before + 15001);
+    assert(afterDeath.player1Fleet.mothershipCargo.empty());
 
     _wremove(tmpPath.c_str());
     std::printf("[PASS] test_coop_campaign_save: all assertions passed (%zu bytes serialized)\n", serialized.size());

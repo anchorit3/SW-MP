@@ -61,6 +61,14 @@ enum class ContractPhase : uint8_t {
     Completed,
 };
 
+struct PendingRemoteLaunch {
+    bool active = false;
+    std::string contractId;
+    std::string levelName;
+    uint32_t expectedRevision = 0;
+    ULONGLONG requestedAtMs = 0;
+};
+
 bool g_installed = false;
 std::mutex g_mutex;
 ContractPhase g_phase = ContractPhase::Idle;
@@ -69,12 +77,47 @@ std::wstring g_activeSavePath;
 std::string g_activeContractId;
 std::string g_activeLevelName;
 bool g_activeIsHostSide = true;
+bool g_sawLiveEnemyInContract = false;
+bool g_sawLiveMothershipInContract = false;
 ULONGLONG g_phaseStartedMs = 0;
 ULONGLONG g_lastCheckMs = 0;
 std::unordered_map<std::string, std::string> g_spawnedHullByPilotId;
 std::vector<uint32_t> g_expectedEnemyNetIds;
 uint32_t g_pendingRemoteSaveRev = 0;
 uint64_t g_pendingRemoteSaveHash = 0;
+PendingRemoteLaunch g_pendingRemoteLaunch{};
+
+void BroadcastSaveToClient(const CoopCampaignSave& save) {
+    if (!MpSession::IsHostSyncActive()) return;
+    const std::string blob = SerializeCoopCampaignSave(save);
+    MsgCampaignSaveHeader hdr{};
+    hdr.revision = save.revision;
+    hdr.lastSyncedRevision = save.lastSyncedRevision;
+    hdr.contentHash = ComputeCampaignContentHash(save);
+    hdr.totalBytes = static_cast<uint32_t>(blob.size());
+    std::strncpy(hdr.campaignId, save.campaignId.c_str(), sizeof(hdr.campaignId) - 1);
+    MpSession::SendCampaignSaveHeader(hdr);
+    MpSession::SendCampaignSaveBlob(save.revision, blob);
+}
+
+bool IsGameWindowFocused() {
+    HWND fg = GetForegroundWindow();
+    if (!fg) return false;
+    DWORD fgPid = 0;
+    GetWindowThreadProcessId(fg, &fgPid);
+    return fgPid == GetCurrentProcessId();
+}
+
+bool EnsureDirectoryOk(const std::string& path) {
+    if (CreateDirectoryA(path.c_str(), nullptr)) return true;
+    const DWORD err = GetLastError();
+    return err == ERROR_ALREADY_EXISTS;
+}
+
+bool FileExistsA(const std::string& path) {
+    const DWORD attr = GetFileAttributesA(path.c_str());
+    return attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY) == 0;
+}
 
 bool EqualsIgnoreCase(const char* a, const char* b) {
     if (!a || !b) return false;
@@ -164,14 +207,18 @@ bool EnsureContractLevelFiles() {
     const std::string dirLocPl     = dirLoc + "\\Polish";
     const std::string dirLocEn     = dirLoc + "\\English";
 
-    CreateDirectoryA(dirData.c_str(), nullptr);
-    CreateDirectoryA(dirScripts.c_str(), nullptr);
-    CreateDirectoryA(dirGui.c_str(), nullptr);
-    CreateDirectoryA(dirSplash.c_str(), nullptr);
-    CreateDirectoryA(dirPreCache.c_str(), nullptr);
-    CreateDirectoryA(dirLoc.c_str(), nullptr);
-    CreateDirectoryA(dirLocPl.c_str(), nullptr);
-    CreateDirectoryA(dirLocEn.c_str(), nullptr);
+    bool dirsOk = true;
+    dirsOk &= EnsureDirectoryOk(dirData);
+    dirsOk &= EnsureDirectoryOk(dirScripts);
+    dirsOk &= EnsureDirectoryOk(dirGui);
+    dirsOk &= EnsureDirectoryOk(dirSplash);
+    dirsOk &= EnsureDirectoryOk(dirPreCache);
+    dirsOk &= EnsureDirectoryOk(dirLoc);
+    dirsOk &= EnsureDirectoryOk(dirLocPl);
+    dirsOk &= EnsureDirectoryOk(dirLocEn);
+    if (!dirsOk) {
+        MP_LOG_ERROR("[CAMPAIGN] Failed to create contract directories under '%s'", dirData.c_str());
+    }
 
     static constexpr const char* kSplashSpl =
         "[SystemInformation]\r\n"
@@ -250,7 +297,7 @@ bool EnsureContractLevelFiles() {
         "c2_ast3    = CreateCarcass(\"Asteroid_10\", Vector3(-160, -22, 610), Vector3(0.3, -0.5, 0.7));\r\n"
         "c2_buoy1   = CreateCarcass(\"buoy_1\", Vector3(0, 0, 340), Vector3(0, 1, 0));\r\n\r\n"
         "CreateNavPoint(\"Posterunek Piratow\", Vector3(0, 0, 540), \"nav_default.dds\", RGB(255, 90, 70), c2_outpost);\r\n"
-        "CreateNavPoint(\"Strefa Zbiórki\", Vector3(0, 0, 0), \"nav_default.dds\", RGB(90, 240, 150));\r\n\r\n"
+        "CreateNavPoint(\"Strefa Zbiorki\", Vector3(0, 0, 0), \"nav_default.dds\", RGB(90, 240, 150));\r\n\r\n"
         "Player_Team = CreateTeam(PLAYER_TEAM);\r\n"
         "Player_Group = Player_Team:CreateGroup(PLAYER_GROUP);\r\n"
         "Ally_Team = CreateTeam(\"MP_Ally_Team\");\r\n"
@@ -313,16 +360,27 @@ bool EnsureContractLevelFiles() {
         "#M_coop_contract_02_short_desc\t=\tAssault the pirate outpost.\r\n"
         "#M_coop_contract_02_desc\t=\tEliminate the pirate outpost defenders.\r\n";
 
+    auto writeIfMissing = [](const std::string& path, const char* content) -> bool {
+        if (FileExistsA(path)) return true;
+        if (!WriteTextFileAtomicA(path, content)) {
+            MP_LOG_ERROR("[CAMPAIGN] Failed to write contract asset '%s'", path.c_str());
+            return false;
+        }
+        return true;
+    };
+
     auto writeOne = [&](const char* id, const char* script, const char* locPl, const char* locEn) -> bool {
         const std::string dir = dirScripts + "\\" + id;
-        CreateDirectoryA(dir.c_str(), nullptr);
-        bool ok = true;
-        ok &= WriteTextFileAtomicA(dir + "\\level.lst", kLevelLst);
-        ok &= WriteTextFileAtomicA(dir + "\\mission.script", script);
-        ok &= WriteTextFileAtomicA(dirSplash + "\\" + id + ".spl", kSplashSpl);
-        ok &= WriteTextFileAtomicA(dirPreCache + "\\" + id + ".txtcache", kPreCacheTxt);
-        ok &= WriteTextFileAtomicA(dirLocPl + "\\" + id + ".loc", locPl);
-        ok &= WriteTextFileAtomicA(dirLocEn + "\\" + id + ".loc", locEn);
+        bool ok = EnsureDirectoryOk(dir);
+        if (!ok) {
+            MP_LOG_ERROR("[CAMPAIGN] Failed to create contract script dir '%s'", dir.c_str());
+        }
+        ok &= writeIfMissing(dir + "\\level.lst", kLevelLst);
+        ok &= writeIfMissing(dir + "\\mission.script", script);
+        ok &= writeIfMissing(dirSplash + "\\" + id + ".spl", kSplashSpl);
+        ok &= writeIfMissing(dirPreCache + "\\" + id + ".txtcache", kPreCacheTxt);
+        ok &= writeIfMissing(dirLocPl + "\\" + id + ".loc", locPl);
+        ok &= writeIfMissing(dirLocEn + "\\" + id + ".loc", locEn);
         return ok;
     };
 
@@ -559,21 +617,36 @@ void ApplyShipDamageSEH(void* ship, float dmg, uint32_t dmgType) {
 void OnCampaignPilotPermadeath(uint8_t ownerTeam, const char* pilotId) {
     if (!pilotId || !pilotId[0]) return;
     std::wstring path;
+    CoopCampaignSave saveCopy{};
+    bool changed = false;
     {
         std::lock_guard<std::mutex> lock(g_mutex);
-        if (g_phase != ContractPhase::Active || g_activeSavePath.empty()) return;
-        path = g_activeSavePath;
+        // Host is authoritative for campaign save revisions; clients wait for synced save.
+        if (g_phase != ContractPhase::Active || !g_activeIsHostSide || g_activeSavePath.empty()) return;
         FleetProfile& fleet = (ownerTeam == 2u) ? g_activeSave.player2Fleet : g_activeSave.player1Fleet;
         for (auto& p : fleet.pilots) {
             if (EqualsIgnoreCaseStr(p.pilotId, pilotId)) {
-                p.dead = true;
+                if (!p.dead) {
+                    p.dead = true;
+                    changed = true;
+                }
                 break;
             }
         }
+        if (!changed) return;
+        ++fleet.revision;
+        ++g_activeSave.revision;
+        g_activeSave.lastSyncedRevision = g_activeSave.revision;
+        saveCopy = g_activeSave;
+        path = g_activeSavePath;
     }
-    if (RecordCampaignPilotPermadeath(path, ownerTeam, pilotId)) {
-        MP_LOG_INFO("[CAMPAIGN] Immediate permadeath recorded for team=%u pilot='%s' (%ls)",
-                    ownerTeam, pilotId, path.c_str());
+    if (SaveCoopCampaignToFile(path, saveCopy)) {
+        BroadcastSaveToClient(saveCopy);
+        MP_LOG_INFO("[CAMPAIGN] Immediate permadeath recorded rev=%u for team=%u pilot='%s' (%ls)",
+                    saveCopy.revision, ownerTeam, pilotId, path.c_str());
+    } else {
+        MP_LOG_ERROR("[CAMPAIGN] Failed to persist permadeath rev=%u for team=%u pilot='%s' (%ls)",
+                     saveCopy.revision, ownerTeam, pilotId, path.c_str());
     }
 }
 
@@ -602,19 +675,27 @@ void RestoreKnownXmlHulls(FleetProfile& fp) {
 }
 
 void SpawnActiveContractEntities() {
-    const ContractDefinition* contract = FindContractById(g_activeContractId);
+    std::string contractId;
+    CoopCampaignSave saveSnap;
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        contractId = g_activeContractId;
+        saveSnap = g_activeSave;
+    }
+    const ContractDefinition* contract = FindContractById(contractId);
     if (!contract) {
-        MP_LOG_ERROR("[CAMPAIGN] Unknown contract '%s' during spawn", g_activeContractId.c_str());
+        MP_LOG_ERROR("[CAMPAIGN] Unknown contract '%s' during spawn", contractId.c_str());
+        std::lock_guard<std::mutex> lock(g_mutex);
         g_phase = ContractPhase::Idle;
         return;
     }
 
-    g_spawnedHullByPilotId.clear();
-    g_expectedEnemyNetIds.clear();
+    std::unordered_map<std::string, std::string> localHulls;
+    std::vector<uint32_t> expectedEnemies;
+    FleetTransfer::ClearRuntimeHullTemplates();
 
     std::string lua;
     lua += "if MP_CONTRACT_TAG == \"" + EscapeLuaString(contract->levelName) + "\" and MP_CONTRACT_SPAWNED == 0 then\n";
-    lua += "  MP_CONTRACT_SPAWNED = 1;\n";
     lua += "  local pTeam = CreateTeam(PLAYER_TEAM);\n";
     lua += "  local pGrp  = pTeam:CreateGroup(PLAYER_GROUP);\n";
     lua += "  local aTeam = CreateTeam(\"MP_Ally_Team\");\n";
@@ -631,7 +712,10 @@ void SpawnActiveContractEntities() {
                 break;
             }
         }
-        g_spawnedHullByPilotId[ToLowerAscii(msPilot)] = msHull;
+        localHulls[ToLowerAscii(msPilot)] = msHull;
+        char msTag[32] = {};
+        std::snprintf(msTag, sizeof(msTag), "MP_%u", baseNetId);
+        FleetTransfer::RegisterRuntimeHullTemplate(msTag, msHull.c_str());
 
         const float baseX = isP1 ? -140.0f : 140.0f;
         const float baseZ = -220.0f;
@@ -641,12 +725,14 @@ void SpawnActiveContractEntities() {
             "  local ms_%u = CreateCarcass(\"%s\", Vector3(%.1f, 0, %.1f), Vector3(0, 0, 1));\n"
             "  if ms_%u and ms_%u.SetName then\n"
             "    ms_%u:SetName(\"MP_%u\");\n"
+            "%s"
             "    local mpl_%u = CreatePilot(\"%s\");\n"
             "    if mpl_%u then ms_%u:AssignPilot(mpl_%u); end\n"
             "    local mfl_%u = %s:CreateFlight(%s);\n"
             "    if mfl_%u then mfl_%u:AddShip(ms_%u); end\n",
             baseNetId, EscapeLuaString(msHull).c_str(), baseX, baseZ,
             baseNetId, baseNetId, baseNetId, baseNetId,
+            isP1 ? "    MP_CONTRACT_SPAWNED = 1;\n" : "",
             baseNetId, EscapeLuaString(msPilot).c_str(),
             baseNetId, baseNetId, baseNetId,
             baseNetId, grpVar, isP1 ? "PLAYER_MOTHERSHIP" : "\"MP_2001_MS\"",
@@ -673,7 +759,10 @@ void SpawnActiveContractEntities() {
         for (const auto& p : fleet.pilots) {
             if (p.isMothershipPilot || p.dead || p.pilotId.empty()) continue;
             const std::string hull = p.shipHull.empty() ? "excalibur_pl0" : p.shipHull;
-            g_spawnedHullByPilotId[ToLowerAscii(p.pilotId)] = hull;
+            localHulls[ToLowerAscii(p.pilotId)] = hull;
+            char fTag[32] = {};
+            std::snprintf(fTag, sizeof(fTag), "MP_%u", nextId);
+            FleetTransfer::RegisterRuntimeHullTemplate(fTag, hull.c_str());
             const float fx = baseX + (fIdx % 2 == 0 ? -45.0f : 45.0f);
             const float fz = baseZ + 65.0f + static_cast<float>(fIdx / 2) * 35.0f;
             char fseg[768] = {};
@@ -699,12 +788,15 @@ void SpawnActiveContractEntities() {
         }
     };
 
-    emitFleetLua(g_activeSave.player1Fleet, "pGrp", true,  1001u);
-    emitFleetLua(g_activeSave.player2Fleet, "aGrp", false, 2001u);
+    emitFleetLua(saveSnap.player1Fleet, "pGrp", true,  1001u);
+    emitFleetLua(saveSnap.player2Fleet, "aGrp", false, 2001u);
 
     // Spawn contract enemies
     for (const auto& e : contract->enemies) {
-        g_expectedEnemyNetIds.push_back(e.netId);
+        expectedEnemies.push_back(e.netId);
+        char eTag[32] = {};
+        std::snprintf(eTag, sizeof(eTag), "MP_%u", e.netId);
+        FleetTransfer::RegisterRuntimeHullTemplate(eTag, e.hull);
         char eseg[512] = {};
         std::snprintf(
             eseg, sizeof(eseg),
@@ -728,18 +820,38 @@ void SpawnActiveContractEntities() {
     lua += "end\n";
 
     if (!MpHooks::RunLuaString(lua.c_str())) {
+        MpHooks::RunLuaString("MP_CONTRACT_SPAWNED = 0;");
         MP_LOG_ERROR("[CAMPAIGN] Failed to run Lua spawn script for '%s'", contract->contractId.c_str());
         return;
     }
 
     // Verify P1 Mothership exists on this map before marking Active (guards against premature load frame)
-    if (!FindCarcassByExactNameSEH("MP_1001")) {
+    void* ms1 = FindCarcassByExactNameSEH("MP_1001");
+    if (!ms1) {
+        MpHooks::RunLuaString("MP_CONTRACT_SPAWNED = 0;");
         return;
     }
 
+    // Verify ALL expected contract enemies spawned alive so missing hulls never trigger instant victory!
+    for (uint32_t netId : expectedEnemies) {
+        char tag[32] = {};
+        std::snprintf(tag, sizeof(tag), "MP_%u", netId);
+        void* e = FindCarcassByExactNameSEH(tag);
+        if (!e || !IsCarcassAliveAndNotDyingSEH(e)) {
+            MP_LOG_ERROR("[CAMPAIGN] Contract '%s' spawn aborted: enemy '%s' missing or invalid!",
+                         contract->contractId.c_str(), tag);
+            std::lock_guard<std::mutex> lock(g_mutex);
+            g_phase = ContractPhase::Idle;
+            g_expectedEnemyNetIds.clear();
+            g_sawLiveEnemyInContract = false;
+            g_sawLiveMothershipInContract = false;
+            return;
+        }
+    }
+
     // Apply saved credits, modules, passive/active perks, and XP onto live P1 & P2 fleets
-    WriteLocalPlayerCreditsSEH(g_activeSave.player1Fleet.credits);
-    MpHooks::SetPlayerCreditsNative(static_cast<uint32_t>(std::max(0, g_activeSave.player1Fleet.credits)));
+    WriteLocalPlayerCreditsSEH(saveSnap.player1Fleet.credits);
+    MpHooks::SetPlayerCreditsNative(static_cast<uint32_t>(std::max(0, saveSnap.player1Fleet.credits)));
 
     auto applyFleet = [](const FleetProfile& fleet) {
         for (const auto& p : fleet.pilots) {
@@ -751,20 +863,40 @@ void SpawnActiveContractEntities() {
             }
         }
     };
-    applyFleet(g_activeSave.player1Fleet);
-    applyFleet(g_activeSave.player2Fleet);
+    applyFleet(saveSnap.player1Fleet);
+    applyFleet(saveSnap.player2Fleet);
 
-    g_phase = ContractPhase::Active;
-    g_phaseStartedMs = GetTickCount64();
-    g_lastCheckMs = g_phaseStartedMs;
+    const bool sawMs = IsCarcassAliveAndNotDyingSEH(ms1) ||
+                       IsCarcassAliveAndNotDyingSEH(FindCarcassByExactNameSEH("MP_2001"));
+    const ULONGLONG now = GetTickCount64();
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        g_spawnedHullByPilotId = std::move(localHulls);
+        g_expectedEnemyNetIds = std::move(expectedEnemies);
+        g_sawLiveEnemyInContract = !g_expectedEnemyNetIds.empty();
+        g_sawLiveMothershipInContract = sawMs;
+        g_phase = ContractPhase::Active;
+        g_phaseStartedMs = now;
+        g_lastCheckMs = now;
+    }
     MP_LOG_INFO("[CAMPAIGN] Contract '%s' ACTIVE (rev=%u, P1_Cr=%d, P2_Cr=%d, enemies=%zu)",
-                contract->contractId.c_str(), g_activeSave.revision,
-                g_activeSave.player1Fleet.credits, g_activeSave.player2Fleet.credits,
-                g_expectedEnemyNetIds.size());
+                contract->contractId.c_str(), saveSnap.revision,
+                saveSnap.player1Fleet.credits, saveSnap.player2Fleet.credits,
+                contract->enemies.size());
 }
 
 void CompleteActiveContractVictory() {
-    const ContractDefinition* contract = FindContractById(g_activeContractId);
+    std::string contractId;
+    std::wstring savePath;
+    CoopCampaignSave saveSnap;
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        if (g_phase != ContractPhase::Active) return;
+        contractId = g_activeContractId;
+        savePath = g_activeSavePath;
+        saveSnap = g_activeSave;
+    }
+    const ContractDefinition* contract = FindContractById(contractId);
     if (!contract) return;
 
     void* ms1 = FindCarcassByExactNameSEH("MP_1001");
@@ -774,50 +906,101 @@ void CompleteActiveContractVictory() {
     FleetProfile expP2{};
     const bool ok1 = FleetTransfer::ExportSideFleet("Player", ms1, expP1);
     const bool ok2 = FleetTransfer::ExportSideFleet("MP_Ally_Team", ms2, expP2);
-    if (ok1) RestoreKnownXmlHulls(expP1);
-    if (ok2) RestoreKnownXmlHulls(expP2);
-
-    ApplyContractVictory(g_activeSave, contract->contractId, contract->rewardCreditsTotal,
-                         ok1 ? &expP1 : nullptr, ok2 ? &expP2 : nullptr);
-    g_activeSave.lastSyncedRevision = g_activeSave.revision;
-
-    if (!g_activeSavePath.empty()) {
-        SaveCoopCampaignToFile(g_activeSavePath, g_activeSave);
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        if (ok1) RestoreKnownXmlHulls(expP1);
+        if (ok2) RestoreKnownXmlHulls(expP2);
     }
 
-    WriteLocalPlayerCreditsSEH(g_activeSave.player1Fleet.credits);
-    MpHooks::SetPlayerCreditsNative(static_cast<uint32_t>(std::max(0, g_activeSave.player1Fleet.credits)));
+    ApplyContractVictory(saveSnap, contract->contractId, contract->rewardCreditsTotal,
+                         ok1 ? &expP1 : nullptr, ok2 ? &expP2 : nullptr);
+    saveSnap.lastSyncedRevision = saveSnap.revision;
 
-    const int32_t rewardEach = contract->rewardCreditsTotal / 2;
-    MP_LOG_INFO("[CAMPAIGN] Contract '%s' VICTORY! Saved rev=%u (P1=%d Cr, P2=%d Cr, +each=%d Cr)",
-                contract->contractId.c_str(), g_activeSave.revision,
-                g_activeSave.player1Fleet.credits, g_activeSave.player2Fleet.credits, rewardEach);
+    if (!savePath.empty()) {
+        SaveCoopCampaignToFile(savePath, saveSnap);
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        g_activeSave = saveSnap;
+        g_phase = ContractPhase::Completed;
+    }
+
+    WriteLocalPlayerCreditsSEH(saveSnap.player1Fleet.credits);
+    MpHooks::SetPlayerCreditsNative(static_cast<uint32_t>(std::max(0, saveSnap.player1Fleet.credits)));
+
+    const int32_t half1 = contract->rewardCreditsTotal / 2;
+    const int32_t half2 = contract->rewardCreditsTotal - half1;
+    MP_LOG_INFO("[CAMPAIGN] Contract '%s' VICTORY! Saved rev=%u (P1=%d Cr [+%d], P2=%d Cr [+%d])",
+                contract->contractId.c_str(), saveSnap.revision,
+                saveSnap.player1Fleet.credits, half1,
+                saveSnap.player2Fleet.credits, half2);
 
     if (MpSession::IsHostSyncActive()) {
-        const std::string blob = SerializeCoopCampaignSave(g_activeSave);
-        MsgCampaignSaveHeader hdr{};
-        hdr.revision = g_activeSave.revision;
-        hdr.lastSyncedRevision = g_activeSave.lastSyncedRevision;
-        hdr.contentHash = ComputeCampaignContentHash(g_activeSave);
-        hdr.totalBytes = static_cast<uint32_t>(blob.size());
-        std::strncpy(hdr.campaignId, g_activeSave.campaignId.c_str(), sizeof(hdr.campaignId) - 1);
-        MpSession::SendCampaignSaveHeader(hdr);
-        MpSession::SendCampaignSaveBlob(g_activeSave.revision, blob);
-        MpSession::SendCampaignContractResult(true, g_activeSave.revision, rewardEach, contract->contractId.c_str());
+        BroadcastSaveToClient(saveSnap);
+        MpSession::SendCampaignContractResult(true, saveSnap.revision, half2, contract->contractId.c_str());
     }
-
-    g_phase = ContractPhase::Completed;
 
     // Show non-blocking summary only in interactive play (not E2E automated exit)
     char envBuf[16] = {};
     const bool automated = (GetEnvironmentVariableA("SW_MP_CAMPAIGN_MVP_TEST", envBuf, sizeof(envBuf)) > 0 && envBuf[0] != '\0');
     if (!automated) {
         char lua[512] = {};
+        if (half1 == half2) {
+            std::snprintf(
+                lua, sizeof(lua),
+                "if ShowMsgBox then ShowMsgBox(\"KONTRAKT WYKONANY\", "
+                "\"%s ukonczony!|Nagroda: +%d Cr dla kazdego gracza.|Zapis kampanii: rev %u\", nil, nil) end\n",
+                EscapeLuaString(contract->title).c_str(), half1, saveSnap.revision);
+        } else {
+            std::snprintf(
+                lua, sizeof(lua),
+                "if ShowMsgBox then ShowMsgBox(\"KONTRAKT WYKONANY\", "
+                "\"%s ukonczony!|Nagroda: P1 +%d Cr, P2 +%d Cr.|Zapis kampanii: rev %u\", nil, nil) end\n",
+                EscapeLuaString(contract->title).c_str(), half1, half2, saveSnap.revision);
+        }
+        MpHooks::RunLuaString(lua);
+    }
+}
+
+void CompleteActiveContractDefeat() {
+    std::string contractId;
+    std::wstring savePath;
+    CoopCampaignSave saveSnap;
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        if (g_phase != ContractPhase::Active) return;
+        contractId = g_activeContractId;
+        savePath = g_activeSavePath;
+        g_activeSave.activeContractId.clear();
+        ++g_activeSave.revision;
+        g_activeSave.lastSyncedRevision = g_activeSave.revision;
+        saveSnap = g_activeSave;
+        g_phase = ContractPhase::Completed;
+    }
+
+    const ContractDefinition* contract = FindContractById(contractId);
+    const std::string title = contract ? contract->title : contractId;
+    if (!savePath.empty()) {
+        SaveCoopCampaignToFile(savePath, saveSnap);
+    }
+    MP_LOG_INFO("[CAMPAIGN] Contract '%s' DEFEAT! Both Motherships lost. Saved rev=%u",
+                contractId.c_str(), saveSnap.revision);
+
+    if (MpSession::IsHostSyncActive()) {
+        BroadcastSaveToClient(saveSnap);
+        MpSession::SendCampaignContractResult(false, saveSnap.revision, 0, contractId.c_str());
+    }
+
+    char envBuf[16] = {};
+    const bool automated = (GetEnvironmentVariableA("SW_MP_CAMPAIGN_MVP_TEST", envBuf, sizeof(envBuf)) > 0 && envBuf[0] != '\0');
+    if (!automated) {
+        char lua[512] = {};
         std::snprintf(
             lua, sizeof(lua),
-            "if ShowMsgBox then ShowMsgBox(\"KONTRAKT WYKONANY\", "
-            "\"%s ukonczony!|Nagroda: +%d Cr dla kazdego gracza.|Zapis kampanii: rev %u\", nil, nil) end\n",
-            EscapeLuaString(contract->title).c_str(), rewardEach, g_activeSave.revision);
+            "if ShowMsgBox then ShowMsgBox(\"KONTRAKT PRZEGRANY\", "
+            "\"%s nieudany - obie bazy utracone.|Zapis kampanii: rev %u\", nil, nil) end\n",
+            EscapeLuaString(title).c_str(), saveSnap.revision);
         MpHooks::RunLuaString(lua);
     }
 }
@@ -1035,6 +1218,84 @@ void Tick() {
 
 } // namespace CampaignMvpTest
 
+bool StartContractInternal(const std::string& contractId,
+                           const std::wstring& savePath,
+                           bool isHostSide,
+                           bool allowCreateStarter) {
+    const ContractDefinition* contract = FindContractById(contractId);
+    if (!contract) {
+        MP_LOG_ERROR("[CAMPAIGN] StartContract: unknown id '%s'", contractId.c_str());
+        return false;
+    }
+
+    EnsureContractLevelFiles();
+    const std::string lstPath = "DATA\\Scripts\\" + contract->levelName + "\\level.lst";
+    if (!VfsFileExistsSEH(lstPath.c_str())) {
+        MP_LOG_ERROR("[CAMPAIGN] VFS cannot see '%s'", lstPath.c_str());
+        return false;
+    }
+
+    CoopCampaignSave save{};
+    if (!LoadCoopCampaignFromFile(savePath, save)) {
+        if (!allowCreateStarter) {
+            MP_LOG_ERROR("[CAMPAIGN] Refusing to create starter save on client for '%s' (missing %ls)",
+                         contract->contractId.c_str(), savePath.c_str());
+            return false;
+        }
+        save = CreateStarterCampaignSave("coop_mvp_01", "Player1", "Player2");
+        if (!SaveCoopCampaignToFile(savePath, save)) {
+            MP_LOG_ERROR("[CAMPAIGN] Failed to create starter save at %ls", savePath.c_str());
+            return false;
+        }
+        MP_LOG_INFO("[CAMPAIGN] Created starter campaign save at %ls", savePath.c_str());
+    }
+
+    save.activeContractId = contract->contractId;
+    if (!SaveCoopCampaignToFile(savePath, save)) {
+        MP_LOG_ERROR("[CAMPAIGN] Failed to update active_contract in %ls", savePath.c_str());
+        return false;
+    }
+
+    const uint32_t rev = save.revision;
+    if (isHostSide && MpSession::IsHostSyncActive()) {
+        // Send authoritative save BEFORE telling client to launch the contract.
+        BroadcastSaveToClient(save);
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        g_activeSave = std::move(save);
+        g_activeSavePath = savePath;
+        g_activeContractId = contract->contractId;
+        g_activeLevelName = contract->levelName;
+        g_activeIsHostSide = isHostSide;
+        g_phase = ContractPhase::LoadingLevel;
+        g_phaseStartedMs = GetTickCount64();
+        g_lastCheckMs = g_phaseStartedMs;
+        g_expectedEnemyNetIds.clear();
+        g_spawnedHullByPilotId.clear();
+        g_sawLiveEnemyInContract = false;
+        g_sawLiveMothershipInContract = false;
+    }
+
+    if (!LoadNamedLevelSEH(contract->levelName.c_str())) {
+        MP_LOG_ERROR("[CAMPAIGN] LoadNamedLevelSEH('%s') failed", contract->levelName.c_str());
+        std::lock_guard<std::mutex> lock(g_mutex);
+        g_phase = ContractPhase::Idle;
+        return false;
+    }
+
+    if (isHostSide && MpSession::IsHostSyncActive()) {
+        MpSession::SendCampaignLaunchContract(contract->contractId.c_str(),
+                                              contract->levelName.c_str(),
+                                              rev);
+    }
+
+    MP_LOG_INFO("[CAMPAIGN] Loading contract '%s' (%s, rev=%u)...",
+                contract->contractId.c_str(), contract->levelName.c_str(), rev);
+    return true;
+}
+
 } // namespace
 
 std::wstring GetDefaultCampaignSavePath() {
@@ -1053,69 +1314,19 @@ bool Install() {
 void Shutdown() {
     if (!g_installed) return;
     EscapePodHooks::SetPermadeathCallback(nullptr);
+    FleetTransfer::ClearRuntimeHullTemplates();
     std::lock_guard<std::mutex> lock(g_mutex);
     g_phase = ContractPhase::Idle;
     g_expectedEnemyNetIds.clear();
     g_spawnedHullByPilotId.clear();
+    g_sawLiveEnemyInContract = false;
+    g_sawLiveMothershipInContract = false;
+    g_pendingRemoteLaunch = PendingRemoteLaunch{};
     g_installed = false;
 }
 
 bool StartContract(const std::string& contractId, const std::wstring& savePath, bool isHostSide) {
-    const ContractDefinition* contract = FindContractById(contractId);
-    if (!contract) {
-        MP_LOG_ERROR("[CAMPAIGN] StartContract: unknown id '%s'", contractId.c_str());
-        return false;
-    }
-
-    EnsureContractLevelFiles();
-    const std::string lstPath = "DATA\\Scripts\\" + contract->levelName + "\\level.lst";
-    if (!VfsFileExistsSEH(lstPath.c_str())) {
-        MP_LOG_ERROR("[CAMPAIGN] VFS cannot see '%s'", lstPath.c_str());
-        return false;
-    }
-
-    CoopCampaignSave save{};
-    if (!LoadCoopCampaignFromFile(savePath, save)) {
-        save = CreateStarterCampaignSave("coop_mvp_01", "Player1", "Player2");
-        if (!SaveCoopCampaignToFile(savePath, save)) {
-            MP_LOG_ERROR("[CAMPAIGN] Failed to create starter save at %ls", savePath.c_str());
-            return false;
-        }
-        MP_LOG_INFO("[CAMPAIGN] Created starter campaign save at %ls", savePath.c_str());
-    }
-
-    save.activeContractId = contract->contractId;
-    SaveCoopCampaignToFile(savePath, save);
-
-    {
-        std::lock_guard<std::mutex> lock(g_mutex);
-        g_activeSave = std::move(save);
-        g_activeSavePath = savePath;
-        g_activeContractId = contract->contractId;
-        g_activeLevelName = contract->levelName;
-        g_activeIsHostSide = isHostSide;
-        g_phase = ContractPhase::LoadingLevel;
-        g_phaseStartedMs = GetTickCount64();
-        g_expectedEnemyNetIds.clear();
-        g_spawnedHullByPilotId.clear();
-    }
-
-    if (!LoadNamedLevelSEH(contract->levelName.c_str())) {
-        MP_LOG_ERROR("[CAMPAIGN] LoadNamedLevelSEH('%s') failed", contract->levelName.c_str());
-        std::lock_guard<std::mutex> lock(g_mutex);
-        g_phase = ContractPhase::Idle;
-        return false;
-    }
-
-    if (isHostSide && MpSession::IsHostSyncActive()) {
-        MpSession::SendCampaignLaunchContract(contract->contractId.c_str(),
-                                              contract->levelName.c_str(),
-                                              g_activeSave.revision);
-    }
-
-    MP_LOG_INFO("[CAMPAIGN] Loading contract '%s' (%s, rev=%u)...",
-                contract->contractId.c_str(), contract->levelName.c_str(), g_activeSave.revision);
-    return true;
+    return StartContractInternal(contractId, savePath, isHostSide, true);
 }
 
 void Tick() {
@@ -1123,31 +1334,89 @@ void Tick() {
 
     const ULONGLONG now = GetTickCount64();
 
-    // 1. State machine for pending contract load / spawn / victory check
-    if (g_phase == ContractPhase::LoadingLevel) {
-        if ((now - g_phaseStartedMs >= 1600u) && IsLuaStateAliveSEH()) {
+    // 0. Pending remote launch timeout guard (client waiting for pre-launch save from Host)
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        if (g_pendingRemoteLaunch.active && (now - g_pendingRemoteLaunch.requestedAtMs > 15000u)) {
+            MP_LOG_ERROR("[CAMPAIGN] Timed out waiting for pre-launch save rev=%u for contract '%s'",
+                         g_pendingRemoteLaunch.expectedRevision, g_pendingRemoteLaunch.contractId.c_str());
+            g_pendingRemoteLaunch = PendingRemoteLaunch{};
+        }
+    }
+
+    // 1. State machine for pending contract load / spawn / victory / defeat checks
+    ContractPhase phase;
+    bool isHostSide = true;
+    ULONGLONG phaseStartedMs = 0;
+    ULONGLONG lastCheckMs = 0;
+    bool sawLiveEnemy = false;
+    bool sawLiveMs = false;
+    std::vector<uint32_t> expectedEnemies;
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        phase = g_phase;
+        isHostSide = g_activeIsHostSide;
+        phaseStartedMs = g_phaseStartedMs;
+        lastCheckMs = g_lastCheckMs;
+        sawLiveEnemy = g_sawLiveEnemyInContract;
+        sawLiveMs = g_sawLiveMothershipInContract;
+        if (phase == ContractPhase::Active && isHostSide) {
+            expectedEnemies = g_expectedEnemyNetIds;
+        }
+    }
+
+    if (phase == ContractPhase::LoadingLevel) {
+        if ((now - phaseStartedMs >= 1600u) && IsLuaStateAliveSEH()) {
+            std::lock_guard<std::mutex> lock(g_mutex);
             g_phase = ContractPhase::SpawningFleets;
             g_phaseStartedMs = now;
+            g_lastCheckMs = 0;
+        } else if (now - phaseStartedMs > 20000u) {
+            MP_LOG_ERROR("[CAMPAIGN] LoadingLevel timed out after 20s; returning to Idle");
+            std::lock_guard<std::mutex> lock(g_mutex);
+            g_phase = ContractPhase::Idle;
         }
-    } else if (g_phase == ContractPhase::SpawningFleets) {
-        if (now - g_lastCheckMs >= 200u) {
-            g_lastCheckMs = now;
+    } else if (phase == ContractPhase::SpawningFleets) {
+        if (now - phaseStartedMs > 15000u) {
+            MP_LOG_ERROR("[CAMPAIGN] SpawningFleets timed out after 15s; returning to Idle");
+            std::lock_guard<std::mutex> lock(g_mutex);
+            g_phase = ContractPhase::Idle;
+        } else if (now - lastCheckMs >= 200u) {
+            {
+                std::lock_guard<std::mutex> lock(g_mutex);
+                g_lastCheckMs = now;
+            }
             SpawnActiveContractEntities();
         }
-    } else if (g_phase == ContractPhase::Active && g_activeIsHostSide) {
-        if (now - g_lastCheckMs >= 500u && !g_expectedEnemyNetIds.empty()) {
-            g_lastCheckMs = now;
-            int aliveEnemies = 0;
-            for (uint32_t netId : g_expectedEnemyNetIds) {
-                char tag[32] = {};
-                std::snprintf(tag, sizeof(tag), "MP_%u", netId);
-                void* e = FindCarcassByExactNameSEH(tag);
-                if (e && IsCarcassAliveAndNotDyingSEH(e)) {
-                    ++aliveEnemies;
+    } else if (phase == ContractPhase::Active && isHostSide) {
+        if (now - lastCheckMs >= 500u) {
+            {
+                std::lock_guard<std::mutex> lock(g_mutex);
+                g_lastCheckMs = now;
+            }
+            if (sawLiveMs) {
+                void* ms1 = FindCarcassByExactNameSEH("MP_1001");
+                void* ms2 = FindCarcassByExactNameSEH("MP_2001");
+                const bool anyMsAlive = (ms1 && IsCarcassAliveAndNotDyingSEH(ms1)) ||
+                                        (ms2 && IsCarcassAliveAndNotDyingSEH(ms2));
+                if (!anyMsAlive) {
+                    CompleteActiveContractDefeat();
+                    return;
                 }
             }
-            if (aliveEnemies == 0) {
-                CompleteActiveContractVictory();
+            if (sawLiveEnemy && !expectedEnemies.empty()) {
+                int aliveEnemies = 0;
+                for (uint32_t netId : expectedEnemies) {
+                    char tag[32] = {};
+                    std::snprintf(tag, sizeof(tag), "MP_%u", netId);
+                    void* e = FindCarcassByExactNameSEH(tag);
+                    if (e && IsCarcassAliveAndNotDyingSEH(e)) {
+                        ++aliveEnemies;
+                    }
+                }
+                if (aliveEnemies == 0) {
+                    CompleteActiveContractVictory();
+                }
             }
         }
     }
@@ -1155,30 +1424,56 @@ void Tick() {
     // 2. Automated two-process MVP E2E test
     CampaignMvpTest::Tick();
 
-    // 3. Manual hotkeys (Ctrl+F5 = Contract 1, Ctrl+F6 = Contract 2, Ctrl+F7 = Save)
-    if (CampaignMvpTest::GetMode() == CampaignMvpTest::Mode::None) {
+    // 3. Opt-in manual hotkeys (SW_MP_CAMPAIGN_HOTKEYS=1), focused Host/offline only
+    static int s_hotkeysEnabled = -1;
+    if (s_hotkeysEnabled < 0) {
+        char buf[16] = {};
+        s_hotkeysEnabled = (GetEnvironmentVariableA("SW_MP_CAMPAIGN_HOTKEYS", buf, sizeof(buf)) > 0 &&
+                            std::strcmp(buf, "1") == 0) ? 1 : 0;
+    }
+    if (s_hotkeysEnabled == 1 &&
+        CampaignMvpTest::GetMode() == CampaignMvpTest::Mode::None &&
+        !MpSession::IsClientSyncActive() &&
+        IsGameWindowFocused()) {
         static bool s_prevF5 = false, s_prevF6 = false, s_prevF7 = false;
         const bool ctrl = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
         const bool f5 = ctrl && ((GetAsyncKeyState(VK_F5) & 0x8000) != 0);
         const bool f6 = ctrl && ((GetAsyncKeyState(VK_F6) & 0x8000) != 0);
         const bool f7 = ctrl && ((GetAsyncKeyState(VK_F7) & 0x8000) != 0);
 
-        if (f5 && !s_prevF5) {
+        ContractPhase curPhase;
+        {
+            std::lock_guard<std::mutex> lock(g_mutex);
+            curPhase = g_phase;
+        }
+        const bool canLaunch = (curPhase == ContractPhase::Idle || curPhase == ContractPhase::Completed);
+
+        if (f5 && !s_prevF5 && canLaunch) {
             StartContract("coop_contract_01", GetDefaultCampaignSavePath(), true);
         }
-        if (f6 && !s_prevF6) {
+        if (f6 && !s_prevF6 && canLaunch) {
             StartContract("coop_contract_02", GetDefaultCampaignSavePath(), true);
         }
-        if (f7 && !s_prevF7 && g_phase == ContractPhase::Active) {
+        if (f7 && !s_prevF7 && curPhase == ContractPhase::Active) {
             void* ms1 = FindCarcassByExactNameSEH("MP_1001");
             FleetProfile expP1{};
             if (FleetTransfer::ExportSideFleet("Player", ms1, expP1)) {
-                RestoreKnownXmlHulls(expP1);
-                g_activeSave.player1Fleet = std::move(expP1);
-                ++g_activeSave.revision;
-                SaveCoopCampaignToFile(g_activeSavePath, g_activeSave);
-                MP_LOG_INFO("[CAMPAIGN] Manual save rev=%u -> %ls",
-                            g_activeSave.revision, g_activeSavePath.c_str());
+                CoopCampaignSave saveCopy{};
+                std::wstring pathCopy;
+                {
+                    std::lock_guard<std::mutex> lock(g_mutex);
+                    RestoreKnownXmlHulls(expP1);
+                    g_activeSave.player1Fleet = std::move(expP1);
+                    ++g_activeSave.revision;
+                    g_activeSave.lastSyncedRevision = g_activeSave.revision;
+                    saveCopy = g_activeSave;
+                    pathCopy = g_activeSavePath;
+                }
+                if (SaveCoopCampaignToFile(pathCopy, saveCopy)) {
+                    BroadcastSaveToClient(saveCopy);
+                    MP_LOG_INFO("[CAMPAIGN] Manual save rev=%u -> %ls",
+                                saveCopy.revision, pathCopy.c_str());
+                }
             }
         }
         s_prevF5 = f5;
@@ -1198,8 +1493,11 @@ void OnRemoteCampaignSaveHeader(const MsgCampaignSaveHeader& hdr) {
     const CampaignSyncDecision decision = ResolveCampaignSaveSync(
         localRev, localSync, localHash, hdr.revision, hdr.lastSyncedRevision, hdr.contentHash);
 
-    g_pendingRemoteSaveRev = hdr.revision;
-    g_pendingRemoteSaveHash = hdr.contentHash;
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        g_pendingRemoteSaveRev = hdr.revision;
+        g_pendingRemoteSaveHash = hdr.contentHash;
+    }
     MP_LOG_INFO("[CAMPAIGN] Save sync header rev=%u (local=%u lastSync=%u) -> decision=%d",
                 hdr.revision, localRev, localSync, static_cast<int>(decision));
     if (decision == CampaignSyncDecision::ConflictBothChanged) {
@@ -1218,7 +1516,14 @@ void OnRemoteCampaignSaveReceived(uint32_t revision, const std::string& serializ
     CoopCampaignSave local{};
     const bool haveLocal = LoadCoopCampaignFromFile(path, local);
     const uint64_t incHash = ComputeCampaignContentHash(incoming);
-    if (g_pendingRemoteSaveRev == revision && g_pendingRemoteSaveHash != 0 && incHash != g_pendingRemoteSaveHash) {
+    uint32_t expectedRev = 0;
+    uint64_t expectedHash = 0;
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        expectedRev = g_pendingRemoteSaveRev;
+        expectedHash = g_pendingRemoteSaveHash;
+    }
+    if (expectedRev == revision && expectedHash != 0 && incHash != expectedHash) {
         MP_LOG_ERROR("[CAMPAIGN] Remote save hash mismatch (rev=%u)", revision);
         return;
     }
@@ -1228,30 +1533,65 @@ void OnRemoteCampaignSaveReceived(uint32_t revision, const std::string& serializ
         haveLocal ? ComputeCampaignContentHash(local) : 0ull,
         incoming.revision, incoming.lastSyncedRevision, incHash);
 
+    bool syncedOk = false;
+    uint32_t syncedRev = haveLocal ? local.revision : 0u;
     if (dec == CampaignSyncDecision::UseRemoteNewer || !haveLocal) {
         incoming.lastSyncedRevision = incoming.revision;
-        SaveCoopCampaignToFile(path, incoming);
-        g_activeSave = std::move(incoming);
-        g_activeSavePath = path;
-        MP_LOG_INFO("[CAMPAIGN] Auto-synced remote campaign save rev=%u -> %ls", revision, path.c_str());
+        if (SaveCoopCampaignToFile(path, incoming)) {
+            syncedRev = incoming.revision;
+            syncedOk = true;
+            std::lock_guard<std::mutex> lock(g_mutex);
+            g_activeSave = std::move(incoming);
+            g_activeSavePath = path;
+            MP_LOG_INFO("[CAMPAIGN] Auto-synced remote campaign save rev=%u -> %ls", revision, path.c_str());
+        }
+    } else if (dec == CampaignSyncDecision::Equal) {
+        syncedOk = true;
     } else if (dec == CampaignSyncDecision::ConflictBothChanged) {
         MP_LOG_ERROR("[CAMPAIGN] Refusing auto-overwrite on diverged campaign save (local=%u, remote=%u)",
                      local.revision, incoming.revision);
     }
+
+    PendingRemoteLaunch toLaunch{};
+    if (syncedOk) {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        if (g_pendingRemoteLaunch.active && syncedRev >= g_pendingRemoteLaunch.expectedRevision) {
+            toLaunch = g_pendingRemoteLaunch;
+            g_pendingRemoteLaunch = PendingRemoteLaunch{};
+        }
+    }
+    if (toLaunch.active) {
+        MP_LOG_INFO("[CAMPAIGN] Pre-launch save rev=%u ready; starting remote contract '%s'",
+                    syncedRev, toLaunch.contractId.c_str());
+        StartContractInternal(toLaunch.contractId, path, false, false);
+    }
 }
 
-void OnRemoteContractLaunch(const std::string& contractId, const std::string& /*levelName*/, uint32_t revision) {
-    MP_LOG_INFO("[CAMPAIGN] Remote launch request: '%s' (rev=%u)", contractId.c_str(), revision);
-    StartContract(contractId, GetDefaultCampaignSavePath(), false);
+void OnRemoteContractLaunch(const std::string& contractId, const std::string& levelName, uint32_t revision) {
+    MP_LOG_INFO("[CAMPAIGN] Remote launch request: '%s' (expected rev=%u)", contractId.c_str(), revision);
+    const std::wstring path = GetDefaultCampaignSavePath();
+    CoopCampaignSave local{};
+    if (LoadCoopCampaignFromFile(path, local) && local.revision == revision) {
+        StartContractInternal(contractId, path, false, false);
+        return;
+    }
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        g_pendingRemoteLaunch.active = true;
+        g_pendingRemoteLaunch.contractId = contractId;
+        g_pendingRemoteLaunch.levelName = levelName;
+        g_pendingRemoteLaunch.expectedRevision = revision;
+        g_pendingRemoteLaunch.requestedAtMs = GetTickCount64();
+    }
+    MP_LOG_INFO("[CAMPAIGN] Queued remote contract '%s' awaiting synced save rev=%u",
+                contractId.c_str(), revision);
 }
 
 void OnRemoteContractResult(bool victory, uint32_t newRevision, int32_t rewardEach, const std::string& contractId) {
-    MP_LOG_INFO("[CAMPAIGN] Remote contract '%s' result: victory=%d rev=%u rewardEach=%d",
+    MP_LOG_INFO("[CAMPAIGN] Remote contract '%s' result: victory=%d rev=%u rewardP2=%d",
                 contractId.c_str(), victory ? 1 : 0, newRevision, rewardEach);
-    if (victory) {
-        std::lock_guard<std::mutex> lock(g_mutex);
-        g_phase = ContractPhase::Completed;
-    }
+    std::lock_guard<std::mutex> lock(g_mutex);
+    g_phase = ContractPhase::Completed;
 }
 
 } // namespace swmp::CampaignHooks

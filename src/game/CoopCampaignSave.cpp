@@ -83,10 +83,12 @@ std::vector<std::string> SplitCsv(const std::string& s) {
 }
 
 bool ParseUint32(const std::string& s, uint32_t& outVal) {
+    const std::string t = Trim(s);
+    if (t.empty() || t[0] == '-' || t[0] == '+') return false;
     try {
         size_t idx = 0;
-        const unsigned long v = std::stoul(s, &idx, 10);
-        if (idx == 0) return false;
+        const unsigned long long v = std::stoull(t, &idx, 10);
+        if (idx != t.size() || v > 0xFFFFFFFFull) return false;
         outVal = static_cast<uint32_t>(v);
         return true;
     } catch (...) {
@@ -95,10 +97,12 @@ bool ParseUint32(const std::string& s, uint32_t& outVal) {
 }
 
 bool ParseInt32(const std::string& s, int32_t& outVal) {
+    const std::string t = Trim(s);
+    if (t.empty()) return false;
     try {
         size_t idx = 0;
-        const long v = std::stol(s, &idx, 10);
-        if (idx == 0) return false;
+        const long long v = std::stoll(t, &idx, 10);
+        if (idx != t.size() || v < INT32_MIN || v > INT32_MAX) return false;
         outVal = static_cast<int32_t>(v);
         return true;
     } catch (...) {
@@ -149,10 +153,10 @@ void MergeExportedFleet(FleetProfile& dst, const FleetProfile& src, int32_t rewa
     if (!src.mothershipModules.empty()) {
         dst.mothershipModules = src.mothershipModules;
     }
-    if (!src.mothershipCargo.empty()) {
-        dst.mothershipCargo = src.mothershipCargo;
-    }
-    if (src.credits > dst.credits) {
+    // Always sync cargo unconditionally so emptying the hold is persisted.
+    dst.mothershipCargo = src.mothershipCargo;
+    // Values < 0 mean side credits could not be read from the engine (e.g. non-local team on Host).
+    if (src.credits >= 0) {
         dst.credits = src.credits;
     }
     dst.credits += rewardShare;
@@ -173,9 +177,8 @@ void MergeExportedFleet(FleetProfile& dst, const FleetProfile& src, int32_t rewa
                 if (sp.experience > dp.experience) {
                     dp.experience = sp.experience;
                 }
-                if (!sp.mountedModules.empty()) {
-                    dp.mountedModules = sp.mountedModules;
-                }
+                // Always sync mounted modules so unmounting in hangar is persisted.
+                dp.mountedModules = sp.mountedModules;
                 if (!sp.passivePerks.empty()) {
                     for (const auto& pk : sp.passivePerks) {
                         bool has = false;
@@ -334,18 +337,18 @@ bool DeserializeCoopCampaignSave(const std::string& text, CoopCampaignSave& outS
         const std::string key = Trim(trimmed.substr(0, eq));
         const std::string val = Trim(trimmed.substr(eq + 1));
 
-        if (key == "schema") ParseUint32(val, tmp.schemaVersion);
-        else if (key == "revision") ParseUint32(val, tmp.revision);
-        else if (key == "last_synced_revision") ParseUint32(val, tmp.lastSyncedRevision);
+        if (key == "schema") { if (!ParseUint32(val, tmp.schemaVersion)) return false; }
+        else if (key == "revision") { if (!ParseUint32(val, tmp.revision)) return false; }
+        else if (key == "last_synced_revision") { if (!ParseUint32(val, tmp.lastSyncedRevision)) return false; }
         else if (key == "campaign_id") tmp.campaignId = val;
         else if (key == "pair_key") tmp.pairKey = val;
         else if (key == "player1_name") tmp.player1Name = val;
         else if (key == "player2_name") tmp.player2Name = val;
         else if (key == "active_contract") tmp.activeContractId = val;
         else if (key == "completed") tmp.completedContracts = SplitCsv(val);
-        else if (key == "shared_credits") ParseInt32(val, tmp.sharedCreditsPool);
-        else if (key == "player1_debt") ParseInt32(val, tmp.player1Debt);
-        else if (key == "player2_debt") ParseInt32(val, tmp.player2Debt);
+        else if (key == "shared_credits") { if (!ParseInt32(val, tmp.sharedCreditsPool)) return false; }
+        else if (key == "player1_debt") { if (!ParseInt32(val, tmp.player1Debt)) return false; }
+        else if (key == "player2_debt") { if (!ParseInt32(val, tmp.player2Debt)) return false; }
     }
 
     if (tmp.schemaVersion == 0 || tmp.revision == 0) return false;

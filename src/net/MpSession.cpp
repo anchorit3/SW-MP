@@ -115,6 +115,7 @@ std::vector<IncomingCampaignSave> g_pendingCampaignSaves;
 std::vector<MsgCampaignLaunchContract> g_pendingCampaignLaunches;
 std::vector<MsgCampaignContractResult> g_pendingCampaignResults;
 uint32_t g_rxSaveRev = 0;
+uint32_t g_rxSaveTotalBytes = 0;
 uint16_t g_rxSaveChunkCount = 0;
 std::vector<std::string> g_rxSaveChunks;
 std::vector<bool> g_rxSaveHave;
@@ -258,6 +259,7 @@ void ResetCombatStateLocked() {
     g_pendingCampaignLaunches.clear();
     g_pendingCampaignResults.clear();
     g_rxSaveRev = 0;
+    g_rxSaveTotalBytes = 0;
     g_rxSaveChunkCount = 0;
     g_rxSaveChunks.clear();
     g_rxSaveHave.clear();
@@ -1206,22 +1208,39 @@ void HandlePacket(uint32_t peerId, const std::vector<uint8_t>& payload) {
 
     case MsgType::CampaignSaveHeader:
         if (g_transport && payload.size() >= sizeof(MsgCampaignSaveHeader)) {
+            if (g_transport->IsHost()) {
+                MP_LOG_INFO("[CAMPAIGN][WARN] Ignoring CampaignSaveHeader from client peer #%u", peerId);
+                break;
+            }
             MsgCampaignSaveHeader msg{};
             std::memcpy(&msg, payload.data(), sizeof(msg));
             msg.campaignId[sizeof(msg.campaignId) - 1] = '\0';
+            g_rxSaveRev = msg.revision;
+            g_rxSaveTotalBytes = msg.totalBytes;
+            g_rxSaveChunkCount = 0;
+            g_rxSaveChunks.clear();
+            g_rxSaveHave.clear();
             g_pendingCampaignSaveHeaders.push_back(msg);
         }
         break;
 
     case MsgType::CampaignSaveChunk:
         if (g_transport && payload.size() >= sizeof(MsgCampaignSaveChunk)) {
+            if (g_transport->IsHost()) {
+                MP_LOG_INFO("[CAMPAIGN][WARN] Ignoring CampaignSaveChunk from client peer #%u", peerId);
+                break;
+            }
             MsgCampaignSaveChunk msg{};
             std::memcpy(&msg, payload.data(), sizeof(msg));
             if (msg.chunkCount > 0 && msg.chunkCount <= 512 &&
                 msg.chunkIndex < msg.chunkCount &&
                 msg.payloadLen <= kCampaignSaveChunkMaxBytes) {
-                if (msg.revision != g_rxSaveRev || msg.chunkCount != g_rxSaveChunkCount) {
-                    g_rxSaveRev = msg.revision;
+                if (g_rxSaveRev != msg.revision) {
+                    MP_LOG_INFO("[CAMPAIGN][WARN] Ignoring chunk for unexpected save rev=%u (expected=%u)",
+                                msg.revision, g_rxSaveRev);
+                    break;
+                }
+                if (g_rxSaveChunkCount != msg.chunkCount) {
                     g_rxSaveChunkCount = msg.chunkCount;
                     g_rxSaveChunks.assign(msg.chunkCount, {});
                     g_rxSaveHave.assign(msg.chunkCount, false);
@@ -1235,8 +1254,14 @@ void HandlePacket(uint32_t peerId, const std::vector<uint8_t>& payload) {
                 if (complete) {
                     std::string full;
                     for (const auto& part : g_rxSaveChunks) full += part;
-                    g_pendingCampaignSaves.push_back({ g_rxSaveRev, std::move(full) });
+                    if (g_rxSaveTotalBytes != 0 && full.size() != g_rxSaveTotalBytes) {
+                        MP_LOG_ERROR("[CAMPAIGN] Reassembled save rev=%u size mismatch (%zu != %u)",
+                                     g_rxSaveRev, full.size(), g_rxSaveTotalBytes);
+                    } else {
+                        g_pendingCampaignSaves.push_back({ g_rxSaveRev, std::move(full) });
+                    }
                     g_rxSaveRev = 0;
+                    g_rxSaveTotalBytes = 0;
                     g_rxSaveChunkCount = 0;
                     g_rxSaveChunks.clear();
                     g_rxSaveHave.clear();
@@ -2854,7 +2879,7 @@ void MpSession::OnHostRescuePodDestroyed(uint32_t podNetId, const char* pilotId)
 
 void MpSession::SendCampaignSaveHeader(const MsgCampaignSaveHeader& msg) {
     std::lock_guard<std::mutex> lock(g_stateMutex);
-    if (!g_transport || !g_transport->IsConnected()) return;
+    if (!g_transport || !g_transport->IsConnected() || !g_transport->IsHost()) return;
     Action act{};
     act.op = PendingOp::SendCampaignSaveHeader;
     act.campaignSaveHeaderMsg = msg;
@@ -2864,11 +2889,15 @@ void MpSession::SendCampaignSaveHeader(const MsgCampaignSaveHeader& msg) {
 
 void MpSession::SendCampaignSaveBlob(uint32_t revision, const std::string& serializedSave) {
     std::lock_guard<std::mutex> lock(g_stateMutex);
-    if (!g_transport || !g_transport->IsConnected() || serializedSave.empty()) return;
+    if (!g_transport || !g_transport->IsConnected() || !g_transport->IsHost()) return;
     const size_t total = serializedSave.size();
     const uint16_t chunkCount = static_cast<uint16_t>(
         (total + kCampaignSaveChunkMaxBytes - 1) / kCampaignSaveChunkMaxBytes);
-    if (chunkCount == 0 || chunkCount > 512) return;
+    if (total == 0 || chunkCount == 0 || chunkCount > 512) {
+        MP_LOG_ERROR("[CAMPAIGN] Campaign save too large or empty (%zu bytes, %u chunks) - cannot send",
+                     total, static_cast<unsigned>(chunkCount));
+        return;
+    }
     for (uint16_t i = 0; i < chunkCount; ++i) {
         const size_t off = static_cast<size_t>(i) * kCampaignSaveChunkMaxBytes;
         const size_t len = (std::min)(kCampaignSaveChunkMaxBytes, total - off);

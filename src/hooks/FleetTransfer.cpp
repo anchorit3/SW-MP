@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <mutex>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -217,13 +218,85 @@ bool IsDockedCarcassSEH(void* carcass) {
     }
 }
 
+std::mutex g_runtimeHullMutex;
+std::unordered_map<std::string, std::string> g_runtimeHullByTag;
+
+std::string ToLowerKey(const char* s) {
+    std::string out;
+    if (!s) return out;
+    out.reserve(std::strlen(s));
+    for (; *s; ++s) {
+        out.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(*s))));
+    }
+    return out;
+}
+
+bool LookupRuntimeHullTemplate(const char* runtimeName, char* dst, size_t dstCap) {
+    if (!runtimeName || !runtimeName[0] || !dst || dstCap == 0) return false;
+    const std::string key = ToLowerKey(runtimeName);
+    std::lock_guard<std::mutex> lock(g_runtimeHullMutex);
+    auto it = g_runtimeHullByTag.find(key);
+    if (it == g_runtimeHullByTag.end() || it->second.empty()) return false;
+    CopySafeCstr(it->second.c_str(), dst, dstCap);
+    return dst[0] != '\0';
+}
+
+bool MapFlatImageToXmlHull(const char* flatImg, char* dst, size_t dstCap) {
+    if (!flatImg || !flatImg[0] || !dst || dstCap == 0) return false;
+    if (EqualsIgnoreCase(flatImg, "mothership_icon")) {
+        CopySafeCstr("Mothership", dst, dstCap);
+        return true;
+    }
+    if (EqualsIgnoreCase(flatImg, "wyvern_icon")) {
+        CopySafeCstr("Wyvern_pl0", dst, dstCap);
+        return true;
+    }
+    if (EqualsIgnoreCase(flatImg, "yacht_icon")) {
+        CopySafeCstr("Yacht_pl0", dst, dstCap);
+        return true;
+    }
+    if (EqualsIgnoreCase(flatImg, "butcher")) {
+        CopySafeCstr("Butcher_pl0", dst, dstCap);
+        return true;
+    }
+    const size_t len = std::strlen(flatImg);
+    static constexpr const char* kPlayerSuffix = "_player";
+    const size_t sufLen = std::strlen(kPlayerSuffix);
+    if (len > sufLen && EqualsIgnoreCase(flatImg + (len - sufLen), kPlayerSuffix)) {
+        std::string mapped(flatImg, len - sufLen);
+        mapped += "_pl0";
+        CopySafeCstr(mapped.c_str(), dst, dstCap);
+        return true;
+    }
+    return false;
+}
+
 void ReadShipHullTemplateSEH(void* ship, char* dst, size_t dstCap) {
     if (!dst || dstCap == 0) return;
     dst[0] = '\0';
     if (!ship) return;
     // Note: +0x37C is the UI <flat_image> icon name (not a carcasses.xml template ID).
-    // Callers handle "MP_*" runtime instance-name overrides explicitly.
     ReadEngineStringSEH(reinterpret_cast<const uint8_t*>(ship) + 0x9C, dst, dstCap);
+    if (dst[0] == '\0' || std::strncmp(dst, "MP_", 3) == 0) {
+        char mapped[128] = {};
+        if (dst[0] != '\0' && LookupRuntimeHullTemplate(dst, mapped, sizeof(mapped))) {
+            CopySafeCstr(mapped, dst, dstCap);
+            return;
+        }
+        char flatBuf[128] = {};
+        __try {
+            const auto* bytes = reinterpret_cast<const uint8_t*>(ship);
+            const char* flatImg = *reinterpret_cast<const char* const*>(bytes + 0x37C);
+            if (flatImg && flatImg[0] != '\0') {
+                CopySafeCstr(flatImg, flatBuf, sizeof(flatBuf));
+            }
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+            flatBuf[0] = '\0';
+        }
+        if (flatBuf[0] != '\0' && MapFlatImageToXmlHull(flatBuf, mapped, sizeof(mapped))) {
+            CopySafeCstr(mapped, dst, dstCap);
+        }
+    }
 }
 
 void* ShipGetPilotSEH(void* ship) {
@@ -1135,6 +1208,7 @@ bool ExportLocalPlayerFleet(FleetProfile& outProfile) {
     FleetProfile fp{};
     fp.schemaVersion = 1;
     fp.revision = 1;
+    fp.credits = -1; // stays -1 if ReadTeamCreditsSEH fails
     ReadTeamCreditsSEH(playerTeam, fp.credits);
 
     char msHull[128] = {};
@@ -1263,6 +1337,8 @@ bool ExportSideFleet(const char* sideName, void* mothershipOverride, FleetProfil
     FleetProfile fp{};
     fp.schemaVersion = 1;
     fp.revision = 1;
+    // Non-local teams (e.g. MP_Ally_Team) have no PlayerTeam+0x10C credits field on Host.
+    fp.credits = -1;
     if (mothershipOverride) {
         char hullBuf[128] = {};
         ReadShipHullTemplateSEH(mothershipOverride, hullBuf, sizeof(hullBuf));
@@ -1310,6 +1386,18 @@ bool ExportSideFleet(const char* sideName, void* mothershipOverride, FleetProfil
 
     outProfile = std::move(fp);
     return !outProfile.pilots.empty() || mothershipOverride != nullptr;
+}
+
+void RegisterRuntimeHullTemplate(const char* runtimeName, const char* xmlHull) {
+    if (!runtimeName || !runtimeName[0] || !xmlHull || !xmlHull[0]) return;
+    if (std::strncmp(xmlHull, "MP_", 3) == 0) return;
+    std::lock_guard<std::mutex> lock(g_runtimeHullMutex);
+    g_runtimeHullByTag[ToLowerKey(runtimeName)] = xmlHull;
+}
+
+void ClearRuntimeHullTemplates() {
+    std::lock_guard<std::mutex> lock(g_runtimeHullMutex);
+    g_runtimeHullByTag.clear();
 }
 
 bool ImportLocalPlayerFleet(const FleetProfile& profile) {
