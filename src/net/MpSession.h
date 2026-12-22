@@ -50,6 +50,8 @@ struct SessionSnapshot {
     bool        hasRemoteFleet = false;
     ArenaPreset customMode = ArenaPreset::CoopCustomHangar;
     std::string remotePlayerName;
+    std::string remoteVersion;
+    bool        protocolMismatch = false;
     uint64_t    hangarRevision = 0;
 };
 

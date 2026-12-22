@@ -39,5 +39,6 @@ if [[ "${1:-}" == "--deploy" ]]; then
     GAME="${SW_GAME_DIR:-$HOME/.local/share/Steam/steamapps/common/Star Wolves}"
     cp -n "$GAME/sw_mp.dll" "$GAME/sw_mp.dll.bak-prebuilt" 2>/dev/null || true
     cp "$BUILD/sw_mp.dll" "$GAME/sw_mp.dll"
+    cp -rf "$ROOT/mod_data" "$GAME/"
     echo "Deployed to $GAME"
 fi

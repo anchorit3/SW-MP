@@ -12,3 +12,5 @@ dist/
 build-linux-dll/
 scripts/local.env
 scripts/127.0.0.1
+build-linux-tests/
+build-linux-tools/

@@ -1,26 +1,17 @@
-;*******************************************
-; SwMpLobby - in-game multiplayer lobby (SW-MP mod)
-; Screen is created by sw_mp.dll (id 0x1C); see docs/RE_MAP.md
-;*******************************************
 [SwMpLobby]
 class=GUIWindow
-
 hot_key1=DIK_ESCAPE
 hot_key1_action=A_RETURN
-
 align=AL_CLIENT
 exclusive=0
-
 child=1
 object1=pSwMpLobby
 
 [pSwMpLobby]
 class=GUIPanel
-
 width=800
 height=600
 align=ALH_CENTER ALV_CENTER
-
 child=3
 object1=pBackPanel
 object2=pBG
@@ -39,7 +30,6 @@ autosize=1
 left=-50
 top=-25
 align=ALX_RELATIVE ALY_RELATIVE
-
 child=2
 object1=pBackPanel_Right
 object2=pBackPanel_Center
@@ -62,15 +52,13 @@ align=ALX_RELATIVE ALY_RELATIVE
 
 [pMainPanel]
 class=GUIPanel
-
-left=100
-top=50
-width=600
-height=500
-
-texture=info_fon
-
-child=19
+left=20
+top=20
+width=760
+height=560
+texture=edit_image
+stretch=1
+child=22
 object1=pTitle
 object2=pLblName
 object3=pPanelName
@@ -78,68 +66,47 @@ object4=pLblIp
 object5=pPanelIp
 object6=pLblPort
 object7=pPanelPort
-object8=pStatIdle
-object9=pStatHosting
-object10=pStatConnecting
-object11=pStatConnected
-object12=pMenuLobby
-object13=pHr
-object14=pHint
-object15=pHintBack
-object16=pReady00
-object17=pReady01
-object18=pReady10
-object19=pReady11
+object8=pHint
+object9=pHr
+object10=pMenuLobby
+object11=pStatus
+object12=pDetail
+object13=pNextStep
+object14=pHr2
+object15=pYouTitle
+object16=pYouFleet
+object17=pYouReady
+object18=pYouNotReady
+object19=pPartnerTitle
+object20=pPartnerFleet
+object21=pPartnerReady
+object22=pPartnerNotReady
 
 [pTitle]
 class=GUIText
-
 left=0
-top=30
-
+top=24
 align=ALH_CENTER
 aligment=ALH_CENTER
-
-caption=Multiplayer lobby
-
-fontcolor=IntStd
+caption=...
+fontcolor=White
 fontsize=10
 fontname=int00
 
-;--- labels ---
 [pLblName]
 class=GUIText
-left=60
-top=84
-caption=Player name
+left=50
+top=68
+caption=...
 fontcolor=IntGreen
 fontsize=10
-fontname=int00
+fontname=int01
 
-[pLblIp]
-class=GUIText
-left=60
-top=124
-caption=Host IP address
-fontcolor=IntGreen
-fontsize=10
-fontname=int00
-
-[pLblPort]
-class=GUIText
-left=60
-top=164
-caption=Port
-fontcolor=IntGreen
-fontsize=10
-fontname=int00
-
-;--- edit fields ---
 [pPanelName]
 class=GUIPanel
-left=240
-top=80
-width=300
+left=210
+top=64
+width=240
 height=25
 texture=edit_image
 stretch=1
@@ -158,11 +125,20 @@ fontsize=10
 fontname=int01
 textdy=3
 
+[pLblIp]
+class=GUIText
+left=50
+top=102
+caption=...
+fontcolor=IntGreen
+fontsize=10
+fontname=int01
+
 [pPanelIp]
 class=GUIPanel
-left=240
-top=120
-width=300
+left=210
+top=98
+width=240
 height=25
 texture=edit_image
 stretch=1
@@ -181,11 +157,20 @@ fontsize=10
 fontname=int01
 textdy=3
 
+[pLblPort]
+class=GUIText
+left=480
+top=102
+caption=...
+fontcolor=IntGreen
+fontsize=10
+fontname=int01
+
 [pPanelPort]
 class=GUIPanel
-left=240
-top=160
-width=120
+left=530
+top=98
+width=100
 height=25
 texture=edit_image
 stretch=1
@@ -204,60 +189,22 @@ fontsize=10
 fontname=int01
 textdy=3
 
-;--- connection status (sw_mp.dll toggles visibility) ---
-[pStatIdle]
+[pHint]
 class=GUIText
 left=0
-top=205
+top=134
 align=ALH_CENTER
 aligment=ALH_CENTER
-caption=Status: not connected. Host a game or join a friend.
-fontcolor=IntStd
+caption=...
+fontcolor=IntBlue
 fontsize=10
 fontname=int01
-visible=1
-
-[pStatHosting]
-class=GUIText
-left=0
-top=205
-align=ALH_CENTER
-aligment=ALH_CENTER
-caption=Status: hosting, waiting for the other player...
-fontcolor=IntGreen
-fontsize=10
-fontname=int01
-visible=0
-
-[pStatConnecting]
-class=GUIText
-left=0
-top=205
-align=ALH_CENTER
-aligment=ALH_CENTER
-caption=Status: connecting to host...
-fontcolor=IntGreen
-fontsize=10
-fontname=int01
-visible=0
-
-[pStatConnected]
-class=GUIText
-left=0
-top=205
-align=ALH_CENTER
-aligment=ALH_CENTER
-caption=Status: connected!
-fontcolor=White
-fontsize=10
-fontname=int01
-visible=0
 
 [pHr]
 class=GUIPanel
-left=100
-top=235
-width=400
+left=80
+top=158
+width=600
 height=5
 child=2
 object1=pHrL
@@ -267,144 +214,185 @@ object2=pHrR
 class=GUIPanel
 left=0
 top=0
-width=200
+width=300
 height=5
 texture=DesignLineLeft
 stretch=1
 
 [pHrR]
 class=GUIPanel
-left=200
+left=300
 top=0
-width=200
+width=300
 height=5
 texture=DesignLineRight
 stretch=1
 
-;--- actions (same GUIMenu look as the main menu) ---
 [pMenuLobby]
 class=GUIMenu
-
-left=200
-top=245
-width=300
-height=200
-
+left=40
+top=176
+width=330
+height=343
 fontcolor=IntStd
 fontsize=10
 fontname=int00
-
 hilight_fcolor=White
 down_texture=item_select_bg
 hilight_texture=item_select_bg
-
 stretch=1
-
 down_fcolor=White
 gray_fcolor=Gray
 check_fcolor=White
-
-showhint=1
-
-textdx=30
-
-item_count=6
-
-item_height=34
-item_spacing=3
+showhint=0
+textdx=20
+item_count=9
+item_height=32
+item_spacing=5
 item_aligment=ALH_LEFT ALV_TOP
-
-item0_caption=Host game
-item0_hint=Wait for a friend to connect to you
+item0_caption=...
 item0_enabled=1
-
-item1_caption=Join game
-item1_hint=Connect to the IP address above
+item1_caption=...
 item1_enabled=1
-
-item2_caption=Disconnect
-item2_hint=Close the current connection
+item2_caption=...
 item2_enabled=1
-
-item3_caption=Ready / Not ready
-item3_hint=Toggle your ready state (both players must be ready)
+item3_caption=...
 item3_enabled=1
-
-item4_caption=Start match
-item4_hint=Host only: start the match when both players are ready
+item4_caption=...
 item4_enabled=1
-
-item5_caption=Back
-item5_hint=Return to the main menu
+item5_caption=...
 item5_enabled=1
-item5_action=A_RETURN
+item6_caption=...
+item6_enabled=1
+item7_caption=...
+item7_enabled=1
+item8_caption=...
+item8_enabled=1
+item8_action=A_RETURN
 
-[pHint]
+[pStatus]
 class=GUIText
-left=0
-top=515
-align=ALH_CENTER
-aligment=ALH_CENTER
-caption=Click a field to type. Both players need the same port open.
-fontcolor=IntGreen
+left=410
+top=184
+caption=...
+fontcolor=White
 fontsize=10
 fontname=int01
 
-[pHintBack]
+[pDetail]
 class=GUIText
-left=0
-top=535
-align=ALH_CENTER
-aligment=ALH_CENTER
-caption=Esc = back
-fontcolor=IntGreen
+left=410
+top=208
+caption=...
+fontcolor=IntBlue
 fontsize=10
 fontname=int01
 
-[pReady00]
+[pNextStep]
 class=GUIText
+left=410
+top=236
+caption=...
+fontcolor=Yellow
+fontsize=10
+fontname=int01
+
+[pHr2]
+class=GUIPanel
+left=410
+top=268
+width=310
+height=5
+child=2
+object1=pHr2L
+object2=pHr2R
+
+[pHr2L]
+class=GUIPanel
 left=0
-top=218
-align=ALH_CENTER
-aligment=ALH_CENTER
-caption=You: not ready   |   Other player: not ready
+top=0
+width=155
+height=5
+texture=DesignLineLeft
+stretch=1
+
+[pHr2R]
+class=GUIPanel
+left=155
+top=0
+width=155
+height=5
+texture=DesignLineRight
+stretch=1
+
+[pYouTitle]
+class=GUIText
+left=410
+top=288
+caption=...
+fontcolor=White
+fontsize=10
+fontname=int01
+
+[pYouFleet]
+class=GUIText
+left=410
+top=312
+caption=...
 fontcolor=IntStd
 fontsize=10
 fontname=int01
-visible=0
 
-[pReady01]
+[pYouReady]
 class=GUIText
-left=0
-top=218
-align=ALH_CENTER
-aligment=ALH_CENTER
-caption=You: not ready   |   Other player: READY
+left=410
+top=336
+caption=...
+fontcolor=IntGreen
+fontsize=10
+fontname=int01
+
+[pYouNotReady]
+class=GUIText
+left=410
+top=336
+caption=...
+fontcolor=IntRedSign
+fontsize=10
+fontname=int01
+
+[pPartnerTitle]
+class=GUIText
+left=410
+top=388
+caption=...
+fontcolor=White
+fontsize=10
+fontname=int01
+
+[pPartnerFleet]
+class=GUIText
+left=410
+top=412
+caption=...
 fontcolor=IntStd
 fontsize=10
 fontname=int01
-visible=0
 
-[pReady10]
+[pPartnerReady]
 class=GUIText
-left=0
-top=218
-align=ALH_CENTER
-aligment=ALH_CENTER
-caption=You: READY   |   Other player: not ready
+left=410
+top=436
+caption=...
 fontcolor=IntGreen
 fontsize=10
 fontname=int01
-visible=0
 
-[pReady11]
+[pPartnerNotReady]
 class=GUIText
-left=0
-top=218
-align=ALH_CENTER
-aligment=ALH_CENTER
-caption=You: READY   |   Other player: READY
-fontcolor=IntGreen
+left=410
+top=436
+caption=...
+fontcolor=IntRedSign
 fontsize=10
 fontname=int01
-visible=0

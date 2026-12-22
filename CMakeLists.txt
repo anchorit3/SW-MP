@@ -70,16 +70,24 @@ target_link_libraries(enet_static PUBLIC
 add_library(sw_mp SHARED
     src/dllmain.cpp
     src/core/Logger.cpp
+    src/core/TextEncoding.cpp
     src/game/ContractCatalog.cpp
     src/game/CoopCampaignSave.cpp
+    src/game/FleetEditor.cpp
     src/game/FleetProfile.cpp
     src/game/HangarCatalog.cpp
+    src/game/LobbyProfile.cpp
     src/net/EnetTransport.cpp
     src/net/MpSession.cpp
     src/hooks/ActivePauseController.cpp
     src/hooks/CampaignHooks.cpp
     src/hooks/EscapePodHooks.cpp
+    src/hooks/FleetScreen.cpp
     src/hooks/FleetTransfer.cpp
+    src/hooks/GuiKit.cpp
+    src/hooks/LobbyModel.cpp
+    src/hooks/LobbyScreen.cpp
+    src/hooks/LobbyText.cpp
     src/hooks/MpHooks.cpp
     src/ui/LobbyWindow.cpp
     src/ui/HangarWindow.cpp
@@ -188,5 +196,23 @@ if(NOT MINGW)
     )
     if(MSVC)
         target_compile_options(test_coop_campaign_save PRIVATE /W3 /MP /EHsc /utf-8)
+    endif()
+
+    add_executable(test_lobby_model
+        tests/test_lobby_model.cpp
+        src/game/FleetEditor.cpp
+        src/game/HangarCatalog.cpp
+        src/game/LobbyProfile.cpp
+    )
+    target_include_directories(test_lobby_model PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    )
+    target_compile_definitions(test_lobby_model PRIVATE
+        NOMINMAX
+        WIN32_LEAN_AND_MEAN
+        _CRT_SECURE_NO_WARNINGS
+    )
+    if(MSVC)
+        target_compile_options(test_lobby_model PRIVATE /W3 /MP /EHsc /utf-8)
     endif()
 endif()

@@ -196,6 +196,8 @@ bool              g_hasRemoteFleet = false;
 uint32_t          g_budgetCredits = kDefaultBudgetCredits;
 ArenaPreset       g_customMode = ArenaPreset::CoopCustomHangar;
 std::string       g_remotePlayerName;
+std::string       g_remoteVersion;
+bool              g_protocolMismatch = false;
 uint64_t          g_hangarRevision = 1;
 bool              g_hasPendingCustomSpawn = false;
 uint32_t          g_pendingCustomSeq = 0;
@@ -496,6 +498,8 @@ void ProcessAction(const Action& act) {
         g_remoteReady = false;
         g_hasRemoteFleet = false;
         g_remotePlayerName.clear();
+        g_remoteVersion.clear();
+        g_protocolMismatch = false;
         ++g_hangarRevision;
         if (g_transport->StartHost(act.port, 4)) {
             MP_LOG_INFO("[NET] Hosting on UDP port %u as '%s'", act.port, g_playerName.c_str());
@@ -517,6 +521,8 @@ void ProcessAction(const Action& act) {
         g_remoteReady = false;
         g_hasRemoteFleet = false;
         g_remotePlayerName.clear();
+        g_remoteVersion.clear();
+        g_protocolMismatch = false;
         ++g_hangarRevision;
         if (g_transport->Connect(g_targetIp, act.port)) {
             MP_LOG_INFO("[NET] Connecting to %s:%u as '%s'", g_targetIp.c_str(), act.port, g_playerName.c_str());
@@ -537,6 +543,8 @@ void ProcessAction(const Action& act) {
         g_remoteReady = false;
         g_hasRemoteFleet = false;
         g_remotePlayerName.clear();
+        g_remoteVersion.clear();
+        g_protocolMismatch = false;
         ++g_hangarRevision;
         RefreshHookFlagsLocked();
         MP_LOG_INFO("[NET] Disconnected");
@@ -766,6 +774,7 @@ void HandlePacket(uint32_t peerId, const std::vector<uint8_t>& payload) {
     MsgHeader hdr{};
     std::memcpy(&hdr, payload.data(), sizeof(MsgHeader));
     if (hdr.version != kProtocolVersion) {
+        g_protocolMismatch = true;
         MP_LOG_ERROR("[NET] Protocol version mismatch (%u != %u)", hdr.version, kProtocolVersion);
         return;
     }
@@ -776,7 +785,9 @@ void HandlePacket(uint32_t peerId, const std::vector<uint8_t>& payload) {
             MsgHello msg{};
             std::memcpy(&msg, payload.data(), sizeof(msg));
             msg.playerName[sizeof(msg.playerName) - 1] = '\0';
+            msg.swMpVersion[sizeof(msg.swMpVersion) - 1] = '\0';
             g_peerNames[peerId] = msg.playerName;
+            g_remoteVersion = msg.swMpVersion;
             MP_LOG_INFO("[NET] Peer #%u identified as '%s'", peerId, msg.playerName);
             if (g_transport && g_transport->IsHost()) {
                 if (g_lastKnownPauseMode >= 0) {
@@ -1364,6 +1375,8 @@ void PumpNetworkOnce() {
             g_remoteReady = false;
             g_hasRemoteFleet = false;
             g_remotePlayerName.clear();
+            g_remoteVersion.clear();
+            g_protocolMismatch = false;
             ++g_hangarRevision;
             RefreshHookFlagsLocked();
             MP_LOG_INFO("[NET] Peer #%u ('%s') disconnected", ev.peerId, nm.c_str());
@@ -1530,6 +1543,8 @@ void MpSession::InitFromEnv() {
         g_remoteReady = false;
         g_hasRemoteFleet = false;
         g_remotePlayerName.clear();
+        g_remoteVersion.clear();
+        g_protocolMismatch = false;
         g_hangarRevision = 1;
         RefreshHookFlagsLocked();
 
@@ -1699,7 +1714,7 @@ void MpSession::RequestSetReady(bool ready) {
 
 void MpSession::RequestSetBudget(uint32_t budgetCredits, ArenaPreset customMode) {
     std::lock_guard<std::mutex> lock(g_stateMutex);
-    if (!g_transport || !g_transport->IsHost()) {
+    if (g_transport && g_transport->IsActive() && !g_transport->IsHost()) {
         return;
     }
     const uint32_t clampedBudget = std::clamp(budgetCredits, kMinBudgetCredits, kMaxBudgetCredits);
@@ -3020,6 +3035,8 @@ SessionSnapshot MpSession::GetSnapshot() {
         snap.hasRemoteFleet     = g_hasRemoteFleet;
         snap.customMode         = g_customMode;
         snap.remotePlayerName   = g_remotePlayerName;
+        snap.remoteVersion      = g_remoteVersion;
+        snap.protocolMismatch   = g_protocolMismatch;
         snap.hangarRevision     = g_hangarRevision;
     }
     snap.recentLogs = Logger::GetRecentLines(&snap.logRevision);
