@@ -75,6 +75,7 @@ enum class MsgType : uint8_t {
     CampaignSaveChunk      = 27,
     CampaignLaunchContract = 28,
     CampaignContractResult = 29,
+    CampaignClientCredits  = 30,
 };
 
 enum class OrderType : uint8_t {
@@ -332,6 +333,7 @@ struct MsgCampaignSaveChunk {
 struct MsgCampaignLaunchContract {
     MsgHeader hdr;
     uint32_t  revision;
+    uint64_t  contentHash;
     char      contractId[48];
     char      levelName[48];
 };
@@ -343,6 +345,11 @@ struct MsgCampaignContractResult {
     uint32_t  newRevision;
     int32_t   rewardEach;
     char      contractId[48];
+};
+
+struct MsgCampaignClientCredits {
+    MsgHeader hdr;
+    int32_t   credits;
 };
 
 #pragma pack(pop)

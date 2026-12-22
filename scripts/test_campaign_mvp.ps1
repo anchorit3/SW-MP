@@ -154,7 +154,7 @@ public class CampaignMvpRunner32 {
         exit 1
     }
     $save1Text = (Get-Content $savePath) -join "`n"
-    if (-not ($save1Text -match "(?m)^revision=2\r?$") -or -not ($save1Text -match "(?m)^completed=coop_contract_01\r?$")) {
+    if (-not ($save1Text -match "(?m)^revision=3\r?$") -or -not ($save1Text -match "(?m)^completed=coop_contract_01\r?$")) {
         Write-Host "SESSION1 SAVE CHECK FAILED!" -ForegroundColor Red
         Write-Host $save1Text
         exit 1
@@ -181,7 +181,7 @@ public class CampaignMvpRunner32 {
     Write-Host $save2Text
 
     $checksOk = $true
-    if (-not ($save2Text -match "(?m)^revision=3\r?$")) { Write-Host "FAIL: revision=3 missing" -ForegroundColor Red; $checksOk = $false }
+    if (-not ($save2Text -match "(?m)^revision=5\r?$")) { Write-Host "FAIL: revision=5 missing" -ForegroundColor Red; $checksOk = $false }
     if (-not ($save2Text -match "(?m)^completed=coop_contract_01,coop_contract_02\r?$")) { Write-Host "FAIL: completed contracts missing" -ForegroundColor Red; $checksOk = $false }
     if (-not ($save2Text -match "(?m)^credits=45000\r?$")) { Write-Host "FAIL: credits=45000 missing" -ForegroundColor Red; $checksOk = $false }
     if (-not ($save2Text -match "Hard_to_Kill")) { Write-Host "FAIL: Ace Hard_to_Kill missing" -ForegroundColor Red; $checksOk = $false }

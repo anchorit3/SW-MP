@@ -26,7 +26,8 @@ bool StartContract(const std::string& contractId, const std::wstring& savePath, 
 /// Network callbacks invoked by MpSession on the game main thread.
 void OnRemoteCampaignSaveHeader(const MsgCampaignSaveHeader& hdr);
 void OnRemoteCampaignSaveReceived(uint32_t revision, const std::string& serializedSave);
-void OnRemoteContractLaunch(const std::string& contractId, const std::string& levelName, uint32_t revision);
+void OnRemoteContractLaunch(const std::string& contractId, const std::string& levelName, uint32_t revision, uint64_t contentHash);
 void OnRemoteContractResult(bool victory, uint32_t newRevision, int32_t rewardEach, const std::string& contractId);
+void OnRemoteClientCredits(int32_t credits);
 
 } // namespace swmp::CampaignHooks

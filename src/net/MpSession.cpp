@@ -54,6 +54,7 @@ enum class PendingOp : uint8_t {
     SendCampaignSaveChunk,
     SendCampaignLaunchContract,
     SendCampaignContractResult,
+    SendCampaignClientCredits,
 };
 
 struct Action {
@@ -79,6 +80,7 @@ struct Action {
     MsgCampaignSaveChunk campaignSaveChunkMsg{};
     MsgCampaignLaunchContract campaignLaunchMsg{};
     MsgCampaignContractResult campaignResultMsg{};
+    MsgCampaignClientCredits campaignClientCreditsMsg{};
 };
 
 struct RemoteShipTarget {
@@ -114,6 +116,7 @@ struct IncomingCampaignSave {
 std::vector<IncomingCampaignSave> g_pendingCampaignSaves;
 std::vector<MsgCampaignLaunchContract> g_pendingCampaignLaunches;
 std::vector<MsgCampaignContractResult> g_pendingCampaignResults;
+std::vector<int32_t> g_pendingClientCredits;
 uint32_t g_rxSaveRev = 0;
 uint32_t g_rxSaveTotalBytes = 0;
 uint16_t g_rxSaveChunkCount = 0;
@@ -258,6 +261,7 @@ void ResetCombatStateLocked() {
     g_pendingCampaignSaves.clear();
     g_pendingCampaignLaunches.clear();
     g_pendingCampaignResults.clear();
+    g_pendingClientCredits.clear();
     g_rxSaveRev = 0;
     g_rxSaveTotalBytes = 0;
     g_rxSaveChunkCount = 0;
@@ -746,6 +750,12 @@ void ProcessAction(const Action& act) {
     case PendingOp::SendCampaignContractResult:
         if (g_transport->IsConnected()) {
             g_transport->Broadcast(EnetTransport::kChanReliable, &act.campaignResultMsg, sizeof(act.campaignResultMsg), true);
+        }
+        break;
+
+    case PendingOp::SendCampaignClientCredits:
+        if (g_transport->IsConnected()) {
+            g_transport->Broadcast(EnetTransport::kChanReliable, &act.campaignClientCreditsMsg, sizeof(act.campaignClientCreditsMsg), true);
         }
         break;
     }
@@ -1286,6 +1296,16 @@ void HandlePacket(uint32_t peerId, const std::vector<uint8_t>& payload) {
             std::memcpy(&msg, payload.data(), sizeof(msg));
             msg.contractId[sizeof(msg.contractId) - 1] = '\0';
             g_pendingCampaignResults.push_back(msg);
+        }
+        break;
+
+    case MsgType::CampaignClientCredits:
+        if (g_transport && g_transport->IsHost() && payload.size() >= sizeof(MsgCampaignClientCredits)) {
+            MsgCampaignClientCredits msg{};
+            std::memcpy(&msg, payload.data(), sizeof(msg));
+            if (msg.credits >= 0) {
+                g_pendingClientCredits.push_back(msg.credits);
+            }
         }
         break;
     }
@@ -1890,6 +1910,7 @@ void MpSession::TickOnGameThread() {
     std::vector<IncomingCampaignSave> campaignSaves;
     std::vector<MsgCampaignLaunchContract> campaignLaunches;
     std::vector<MsgCampaignContractResult> campaignResults;
+    std::vector<int32_t> clientCreditsUpdates;
     uint32_t customBudget = kDefaultBudgetCredits;
     int32_t creditDelta = 0;
 
@@ -2010,6 +2031,10 @@ void MpSession::TickOnGameThread() {
         if (!isHost && !g_pendingCampaignResults.empty()) {
             campaignResults = std::move(g_pendingCampaignResults);
             g_pendingCampaignResults.clear();
+        }
+        if (isHost && !g_pendingClientCredits.empty()) {
+            clientCreditsUpdates = std::move(g_pendingClientCredits);
+            g_pendingClientCredits.clear();
         }
     }
 
@@ -2194,10 +2219,13 @@ void MpSession::TickOnGameThread() {
         CampaignHooks::OnRemoteCampaignSaveReceived(sv.revision, sv.data);
     }
     for (const auto& lc : campaignLaunches) {
-        CampaignHooks::OnRemoteContractLaunch(lc.contractId, lc.levelName, lc.revision);
+        CampaignHooks::OnRemoteContractLaunch(lc.contractId, lc.levelName, lc.revision, lc.contentHash);
     }
     for (const auto& rs : campaignResults) {
         CampaignHooks::OnRemoteContractResult(rs.victory != 0u, rs.newRevision, rs.rewardEach, rs.contractId);
+    }
+    for (int32_t cr : clientCreditsUpdates) {
+        CampaignHooks::OnRemoteClientCredits(cr);
     }
 
     // Apply remote flight group merges/splits before executing orders
@@ -2891,13 +2919,13 @@ void MpSession::SendCampaignSaveBlob(uint32_t revision, const std::string& seria
     std::lock_guard<std::mutex> lock(g_stateMutex);
     if (!g_transport || !g_transport->IsConnected() || !g_transport->IsHost()) return;
     const size_t total = serializedSave.size();
-    const uint16_t chunkCount = static_cast<uint16_t>(
-        (total + kCampaignSaveChunkMaxBytes - 1) / kCampaignSaveChunkMaxBytes);
-    if (total == 0 || chunkCount == 0 || chunkCount > 512) {
-        MP_LOG_ERROR("[CAMPAIGN] Campaign save too large or empty (%zu bytes, %u chunks) - cannot send",
-                     total, static_cast<unsigned>(chunkCount));
+    const size_t chunkCountSz = (total + kCampaignSaveChunkMaxBytes - 1) / kCampaignSaveChunkMaxBytes;
+    if (total == 0 || chunkCountSz == 0 || chunkCountSz > 512) {
+        MP_LOG_ERROR("[CAMPAIGN] Campaign save too large or empty (%zu bytes, %zu chunks) - cannot send",
+                     total, chunkCountSz);
         return;
     }
+    const uint16_t chunkCount = static_cast<uint16_t>(chunkCountSz);
     for (uint16_t i = 0; i < chunkCount; ++i) {
         const size_t off = static_cast<size_t>(i) * kCampaignSaveChunkMaxBytes;
         const size_t len = (std::min)(kCampaignSaveChunkMaxBytes, total - off);
@@ -2913,13 +2941,14 @@ void MpSession::SendCampaignSaveBlob(uint32_t revision, const std::string& seria
     }
 }
 
-void MpSession::SendCampaignLaunchContract(const char* contractId, const char* levelName, uint32_t revision) {
+void MpSession::SendCampaignLaunchContract(const char* contractId, const char* levelName, uint32_t revision, uint64_t contentHash) {
     std::lock_guard<std::mutex> lock(g_stateMutex);
     if (!g_transport || !g_transport->IsConnected() || !g_transport->IsHost()) return;
     Action act{};
     act.op = PendingOp::SendCampaignLaunchContract;
     act.campaignLaunchMsg.hdr = { MsgType::CampaignLaunchContract, 0, kProtocolVersion };
     act.campaignLaunchMsg.revision = revision;
+    act.campaignLaunchMsg.contentHash = contentHash;
     CopyStr(act.campaignLaunchMsg.contractId, sizeof(act.campaignLaunchMsg.contractId), contractId ? contractId : "");
     CopyStr(act.campaignLaunchMsg.levelName, sizeof(act.campaignLaunchMsg.levelName), levelName ? levelName : "");
     g_pendingActions.push_back(act);
@@ -2935,6 +2964,16 @@ void MpSession::SendCampaignContractResult(bool victory, uint32_t newRevision, i
     act.campaignResultMsg.newRevision = newRevision;
     act.campaignResultMsg.rewardEach = rewardEach;
     CopyStr(act.campaignResultMsg.contractId, sizeof(act.campaignResultMsg.contractId), contractId ? contractId : "");
+    g_pendingActions.push_back(act);
+}
+
+void MpSession::SendCampaignClientCredits(int32_t credits) {
+    std::lock_guard<std::mutex> lock(g_stateMutex);
+    if (!g_transport || !g_transport->IsConnected() || g_transport->IsHost() || credits < 0) return;
+    Action act{};
+    act.op = PendingOp::SendCampaignClientCredits;
+    act.campaignClientCreditsMsg.hdr = { MsgType::CampaignClientCredits, 0, kProtocolVersion };
+    act.campaignClientCreditsMsg.credits = credits;
     g_pendingActions.push_back(act);
 }
 

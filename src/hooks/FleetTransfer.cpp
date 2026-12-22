@@ -243,30 +243,46 @@ bool LookupRuntimeHullTemplate(const char* runtimeName, char* dst, size_t dstCap
 
 bool MapFlatImageToXmlHull(const char* flatImg, char* dst, size_t dstCap) {
     if (!flatImg || !flatImg[0] || !dst || dstCap == 0) return false;
-    if (EqualsIgnoreCase(flatImg, "mothership_icon")) {
-        CopySafeCstr("Mothership", dst, dstCap);
-        return true;
+    struct ExactMap { const char* icon; const char* hull; };
+    static constexpr ExactMap kExact[] = {
+        { "mothership_icon",  "Mothership" },
+        { "wyvern_icon",      "Wyvern_pl0" },
+        { "yacht_icon",       "Yacht_pl0" },
+        { "butcher",          "Butcher_pl0" },
+        { "MP_Mship_Heretic", "Mothership_heretic" },
+        { "MP_Mship_Tri",     "Mothership_tri" },
+        { "MP_Mship_Pir",     "Mothership_pir" },
+        { "MP_Mship_Pat",     "Mothership_pat" },
+        { "MP_Mship_Nav",     "Mothership_nav" },
+        { "MP_Mship_Ino",     "Mothership_ino" },
+        { "MP_Mship_Uss",     "Mothership_uss" },
+        { "MP_Mship_Lan",     "Mothership_lan" },
+    };
+    for (const auto& e : kExact) {
+        if (EqualsIgnoreCase(flatImg, e.icon)) {
+            CopySafeCstr(e.hull, dst, dstCap);
+            return true;
+        }
     }
-    if (EqualsIgnoreCase(flatImg, "wyvern_icon")) {
-        CopySafeCstr("Wyvern_pl0", dst, dstCap);
-        return true;
-    }
-    if (EqualsIgnoreCase(flatImg, "yacht_icon")) {
-        CopySafeCstr("Yacht_pl0", dst, dstCap);
-        return true;
-    }
-    if (EqualsIgnoreCase(flatImg, "butcher")) {
-        CopySafeCstr("Butcher_pl0", dst, dstCap);
-        return true;
-    }
+    struct SuffixMap { const char* iconSuffix; const char* hullSuffix; };
+    static constexpr SuffixMap kSuffixes[] = {
+        { "_player",   "_pl0" },
+        { "_pirate",   "_pir0" },
+        { "_patrol",   "_pat0" },
+        { "_uss",      "_uss0" },
+        { "_triada",   "_tri0" },
+        { "_inoco",    "_ino0" },
+        { "_military", "_nav0" },
+    };
     const size_t len = std::strlen(flatImg);
-    static constexpr const char* kPlayerSuffix = "_player";
-    const size_t sufLen = std::strlen(kPlayerSuffix);
-    if (len > sufLen && EqualsIgnoreCase(flatImg + (len - sufLen), kPlayerSuffix)) {
-        std::string mapped(flatImg, len - sufLen);
-        mapped += "_pl0";
-        CopySafeCstr(mapped.c_str(), dst, dstCap);
-        return true;
+    for (const auto& s : kSuffixes) {
+        const size_t sufLen = std::strlen(s.iconSuffix);
+        if (len > sufLen && EqualsIgnoreCase(flatImg + (len - sufLen), s.iconSuffix)) {
+            std::string mapped(flatImg, len - sufLen);
+            mapped += s.hullSuffix;
+            CopySafeCstr(mapped.c_str(), dst, dstCap);
+            return true;
+        }
     }
     return false;
 }
@@ -275,7 +291,6 @@ void ReadShipHullTemplateSEH(void* ship, char* dst, size_t dstCap) {
     if (!dst || dstCap == 0) return;
     dst[0] = '\0';
     if (!ship) return;
-    // Note: +0x37C is the UI <flat_image> icon name (not a carcasses.xml template ID).
     ReadEngineStringSEH(reinterpret_cast<const uint8_t*>(ship) + 0x9C, dst, dstCap);
     if (dst[0] == '\0' || std::strncmp(dst, "MP_", 3) == 0) {
         char mapped[128] = {};
@@ -1208,7 +1223,7 @@ bool ExportLocalPlayerFleet(FleetProfile& outProfile) {
     FleetProfile fp{};
     fp.schemaVersion = 1;
     fp.revision = 1;
-    fp.credits = -1; // stays -1 if ReadTeamCreditsSEH fails
+    fp.credits = 0;
     ReadTeamCreditsSEH(playerTeam, fp.credits);
 
     char msHull[128] = {};
@@ -1408,8 +1423,10 @@ bool ImportLocalPlayerFleet(const FleetProfile& profile) {
         return false;
     }
 
-    WriteTeamCreditsSEH(playerTeam, profile.credits);
-    MpHooks::SetPlayerCreditsNative(static_cast<uint32_t>(std::max(0, profile.credits)));
+    if (profile.credits >= 0) {
+        WriteTeamCreditsSEH(playerTeam, profile.credits);
+        MpHooks::SetPlayerCreditsNative(static_cast<uint32_t>(profile.credits));
+    }
 
     if (!profile.mothershipModules.empty()) {
         ApplyShipModulesVec(mothership, profile.mothershipModules);

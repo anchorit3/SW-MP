@@ -66,6 +66,7 @@ struct PendingRemoteLaunch {
     std::string contractId;
     std::string levelName;
     uint32_t expectedRevision = 0;
+    uint64_t expectedHash = 0;
     ULONGLONG requestedAtMs = 0;
 };
 
@@ -81,6 +82,8 @@ bool g_sawLiveEnemyInContract = false;
 bool g_sawLiveMothershipInContract = false;
 ULONGLONG g_phaseStartedMs = 0;
 ULONGLONG g_lastCheckMs = 0;
+int32_t g_lastReportedClientCredits = -1;
+int32_t g_lastSentClientCredits = -1;
 std::unordered_map<std::string, std::string> g_spawnedHullByPilotId;
 std::vector<uint32_t> g_expectedEnemyNetIds;
 uint32_t g_pendingRemoteSaveRev = 0;
@@ -674,19 +677,58 @@ void RestoreKnownXmlHulls(FleetProfile& fp) {
     }
 }
 
+void AbortActiveContract(const char* reason) {
+    std::string contractId;
+    std::wstring savePath;
+    CoopCampaignSave saveSnap{};
+    bool wasHost = true;
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        contractId = g_activeContractId;
+        savePath = g_activeSavePath;
+        wasHost = g_activeIsHostSide;
+        if (wasHost && !g_activeSave.activeContractId.empty()) {
+            g_activeSave.lastSyncedRevision = (std::max)(g_activeSave.lastSyncedRevision, g_activeSave.revision);
+            g_activeSave.activeContractId.clear();
+            ++g_activeSave.revision;
+        }
+        saveSnap = g_activeSave;
+        g_phase = ContractPhase::Idle;
+        g_expectedEnemyNetIds.clear();
+        g_sawLiveEnemyInContract = false;
+        g_sawLiveMothershipInContract = false;
+        g_lastReportedClientCredits = -1;
+        g_lastSentClientCredits = -1;
+    }
+
+    MP_LOG_ERROR("[CAMPAIGN] Aborting contract '%s': %s",
+                 contractId.c_str(), reason ? reason : "unknown");
+    if (wasHost) {
+        if (!savePath.empty() && saveSnap.revision > 0) {
+            SaveCoopCampaignToFile(savePath, saveSnap);
+        }
+        if (MpSession::IsHostSyncActive()) {
+            if (saveSnap.revision > 0) {
+                BroadcastSaveToClient(saveSnap);
+            }
+            MpSession::SendCampaignContractResult(false, saveSnap.revision, 0, contractId.c_str());
+        }
+    }
+}
+
 void SpawnActiveContractEntities() {
     std::string contractId;
     CoopCampaignSave saveSnap;
+    bool isHostSide = true;
     {
         std::lock_guard<std::mutex> lock(g_mutex);
         contractId = g_activeContractId;
         saveSnap = g_activeSave;
+        isHostSide = g_activeIsHostSide;
     }
     const ContractDefinition* contract = FindContractById(contractId);
     if (!contract) {
-        MP_LOG_ERROR("[CAMPAIGN] Unknown contract '%s' during spawn", contractId.c_str());
-        std::lock_guard<std::mutex> lock(g_mutex);
-        g_phase = ContractPhase::Idle;
+        AbortActiveContract("unknown contract definition");
         return;
     }
 
@@ -695,13 +737,14 @@ void SpawnActiveContractEntities() {
     FleetTransfer::ClearRuntimeHullTemplates();
 
     std::string lua;
-    lua += "if MP_CONTRACT_TAG == \"" + EscapeLuaString(contract->levelName) + "\" and MP_CONTRACT_SPAWNED == 0 then\n";
+    lua += "if MP_CONTRACT_TAG == \"" + EscapeLuaString(contract->levelName) + "\" then\n";
     lua += "  local pTeam = CreateTeam(PLAYER_TEAM);\n";
     lua += "  local pGrp  = pTeam:CreateGroup(PLAYER_GROUP);\n";
     lua += "  local aTeam = CreateTeam(\"MP_Ally_Team\");\n";
     lua += "  local aGrp  = aTeam:CreateGroup(\"MP_Ally_Group\");\n";
     lua += "  local eTeam = CreateTeam(\"MP_Enemy_Team\");\n";
     lua += "  local eGrp  = eTeam:CreateGroup(\"MP_Enemy_Group\");\n";
+    bool emittedAny = false;
 
     auto emitFleetLua = [&](const FleetProfile& fleet, const char* grpVar, bool isP1, uint32_t baseNetId) {
         const std::string msHull = fleet.mothershipHull.empty() ? "mothership" : fleet.mothershipHull;
@@ -717,43 +760,44 @@ void SpawnActiveContractEntities() {
         std::snprintf(msTag, sizeof(msTag), "MP_%u", baseNetId);
         FleetTransfer::RegisterRuntimeHullTemplate(msTag, msHull.c_str());
 
+        if (!FindCarcassByExactNameSEH(msTag)) {
+            emittedAny = true;
+            const float baseX = isP1 ? -140.0f : 140.0f;
+            const float baseZ = -220.0f;
+            char seg[1024] = {};
+            std::snprintf(
+                seg, sizeof(seg),
+                "  local ms_%u = CreateCarcass(\"%s\", Vector3(%.1f, 0, %.1f), Vector3(0, 0, 1));\n"
+                "  if ms_%u and ms_%u.SetName then\n"
+                "    ms_%u:SetName(\"MP_%u\");\n"
+                "    local mpl_%u = CreatePilot(\"%s\");\n"
+                "    if mpl_%u then ms_%u:AssignPilot(mpl_%u); end\n"
+                "    local mfl_%u = %s:CreateFlight(%s);\n"
+                "    if mfl_%u then mfl_%u:AddShip(ms_%u); end\n",
+                baseNetId, EscapeLuaString(msHull).c_str(), baseX, baseZ,
+                baseNetId, baseNetId, baseNetId, baseNetId,
+                baseNetId, EscapeLuaString(msPilot).c_str(),
+                baseNetId, baseNetId, baseNetId,
+                baseNetId, grpVar, isP1 ? "PLAYER_MOTHERSHIP" : "\"MP_2001_MS\"",
+                baseNetId, baseNetId, baseNetId);
+            lua += seg;
+
+            for (const auto& item : fleet.mothershipCargo) {
+                if (item.name.empty() || item.count <= 0) continue;
+                char cseg[256] = {};
+                std::snprintf(cseg, sizeof(cseg),
+                              "    ms_%u:%s(\"%s\", %d);\n",
+                              baseNetId,
+                              item.isShip ? "AddShipToInventory" : "AddModuleToInventory",
+                              EscapeLuaString(item.name).c_str(),
+                              item.count);
+                lua += cseg;
+            }
+            lua += "  end\n";
+        }
+
         const float baseX = isP1 ? -140.0f : 140.0f;
         const float baseZ = -220.0f;
-        char seg[1024] = {};
-        std::snprintf(
-            seg, sizeof(seg),
-            "  local ms_%u = CreateCarcass(\"%s\", Vector3(%.1f, 0, %.1f), Vector3(0, 0, 1));\n"
-            "  if ms_%u and ms_%u.SetName then\n"
-            "    ms_%u:SetName(\"MP_%u\");\n"
-            "%s"
-            "    local mpl_%u = CreatePilot(\"%s\");\n"
-            "    if mpl_%u then ms_%u:AssignPilot(mpl_%u); end\n"
-            "    local mfl_%u = %s:CreateFlight(%s);\n"
-            "    if mfl_%u then mfl_%u:AddShip(ms_%u); end\n",
-            baseNetId, EscapeLuaString(msHull).c_str(), baseX, baseZ,
-            baseNetId, baseNetId, baseNetId, baseNetId,
-            isP1 ? "    MP_CONTRACT_SPAWNED = 1;\n" : "",
-            baseNetId, EscapeLuaString(msPilot).c_str(),
-            baseNetId, baseNetId, baseNetId,
-            baseNetId, grpVar, isP1 ? "PLAYER_MOTHERSHIP" : "\"MP_2001_MS\"",
-            baseNetId, baseNetId, baseNetId);
-        lua += seg;
-
-        // Cargo items onto Mothership
-        for (const auto& item : fleet.mothershipCargo) {
-            if (item.name.empty() || item.count <= 0) continue;
-            char cseg[256] = {};
-            std::snprintf(cseg, sizeof(cseg),
-                          "    ms_%u:%s(\"%s\", %d);\n",
-                          baseNetId,
-                          item.isShip ? "AddShipToInventory" : "AddModuleToInventory",
-                          EscapeLuaString(item.name).c_str(),
-                          item.count);
-            lua += cseg;
-        }
-        lua += "  end\n";
-
-        // Fighter wings
         uint32_t nextId = baseNetId + 1u;
         int fIdx = 0;
         for (const auto& p : fleet.pilots) {
@@ -763,26 +807,29 @@ void SpawnActiveContractEntities() {
             char fTag[32] = {};
             std::snprintf(fTag, sizeof(fTag), "MP_%u", nextId);
             FleetTransfer::RegisterRuntimeHullTemplate(fTag, hull.c_str());
-            const float fx = baseX + (fIdx % 2 == 0 ? -45.0f : 45.0f);
-            const float fz = baseZ + 65.0f + static_cast<float>(fIdx / 2) * 35.0f;
-            char fseg[768] = {};
-            std::snprintf(
-                fseg, sizeof(fseg),
-                "  local fs_%u = CreateCarcass(\"%s\", Vector3(%.1f, 0, %.1f), Vector3(0, 0, 1));\n"
-                "  if fs_%u and fs_%u.SetName then\n"
-                "    fs_%u:SetName(\"MP_%u\");\n"
-                "    local fpl_%u = CreatePilot(\"%s\");\n"
-                "    if fpl_%u then fs_%u:AssignPilot(fpl_%u); end\n"
-                "    local ffl_%u = %s:CreateFlight(\"MP_FLT_%u\");\n"
-                "    if ffl_%u then ffl_%u:AddShip(fs_%u); end\n"
-                "  end\n",
-                nextId, EscapeLuaString(hull).c_str(), fx, fz,
-                nextId, nextId, nextId, nextId,
-                nextId, EscapeLuaString(p.pilotId).c_str(),
-                nextId, nextId, nextId,
-                nextId, grpVar, nextId,
-                nextId, nextId, nextId);
-            lua += fseg;
+            if (!FindCarcassByExactNameSEH(fTag)) {
+                emittedAny = true;
+                const float fx = baseX + (fIdx % 2 == 0 ? -45.0f : 45.0f);
+                const float fz = baseZ + 65.0f + static_cast<float>(fIdx / 2) * 35.0f;
+                char fseg[768] = {};
+                std::snprintf(
+                    fseg, sizeof(fseg),
+                    "  local fs_%u = CreateCarcass(\"%s\", Vector3(%.1f, 0, %.1f), Vector3(0, 0, 1));\n"
+                    "  if fs_%u and fs_%u.SetName then\n"
+                    "    fs_%u:SetName(\"MP_%u\");\n"
+                    "    local fpl_%u = CreatePilot(\"%s\");\n"
+                    "    if fpl_%u then fs_%u:AssignPilot(fpl_%u); end\n"
+                    "    local ffl_%u = %s:CreateFlight(\"MP_FLT_%u\");\n"
+                    "    if ffl_%u then ffl_%u:AddShip(fs_%u); end\n"
+                    "  end\n",
+                    nextId, EscapeLuaString(hull).c_str(), fx, fz,
+                    nextId, nextId, nextId, nextId,
+                    nextId, EscapeLuaString(p.pilotId).c_str(),
+                    nextId, nextId, nextId,
+                    nextId, grpVar, nextId,
+                    nextId, nextId, nextId);
+                lua += fseg;
+            }
             ++nextId;
             ++fIdx;
         }
@@ -791,67 +838,64 @@ void SpawnActiveContractEntities() {
     emitFleetLua(saveSnap.player1Fleet, "pGrp", true,  1001u);
     emitFleetLua(saveSnap.player2Fleet, "aGrp", false, 2001u);
 
-    // Spawn contract enemies
     for (const auto& e : contract->enemies) {
         expectedEnemies.push_back(e.netId);
         char eTag[32] = {};
         std::snprintf(eTag, sizeof(eTag), "MP_%u", e.netId);
         FleetTransfer::RegisterRuntimeHullTemplate(eTag, e.hull);
-        char eseg[512] = {};
-        std::snprintf(
-            eseg, sizeof(eseg),
-            "  local es_%u = CreateCarcass(\"%s\", Vector3(%.1f, %.1f, %.1f), Vector3(0, 0, -1));\n"
-            "  if es_%u and es_%u.SetName then\n"
-            "    es_%u:SetName(\"MP_%u\");\n"
-            "    local epl_%u = CreatePilot(\"%s\");\n"
-            "    if epl_%u then es_%u:AssignPilot(epl_%u); end\n"
-            "    local efl_%u = eGrp:CreateFlight(\"MP_EN_%u\");\n"
-            "    if efl_%u then efl_%u:AddShip(es_%u); end\n"
-            "  end\n",
-            e.netId, EscapeLuaString(e.hull).c_str(), e.x, e.y, e.z,
-            e.netId, e.netId, e.netId, e.netId,
-            e.netId, EscapeLuaString(e.pilotId).c_str(),
-            e.netId, e.netId, e.netId,
-            e.netId, e.netId,
-            e.netId, e.netId, e.netId);
-        lua += eseg;
+        if (!FindCarcassByExactNameSEH(eTag)) {
+            emittedAny = true;
+            char eseg[512] = {};
+            std::snprintf(
+                eseg, sizeof(eseg),
+                "  local es_%u = CreateCarcass(\"%s\", Vector3(%.1f, %.1f, %.1f), Vector3(0, 0, -1));\n"
+                "  if es_%u and es_%u.SetName then\n"
+                "    es_%u:SetName(\"MP_%u\");\n"
+                "    local epl_%u = CreatePilot(\"%s\");\n"
+                "    if epl_%u then es_%u:AssignPilot(epl_%u); end\n"
+                "    local efl_%u = eGrp:CreateFlight(\"MP_EN_%u\");\n"
+                "    if efl_%u then efl_%u:AddShip(es_%u); end\n"
+                "  end\n",
+                e.netId, EscapeLuaString(e.hull).c_str(), e.x, e.y, e.z,
+                e.netId, e.netId, e.netId, e.netId,
+                e.netId, EscapeLuaString(e.pilotId).c_str(),
+                e.netId, e.netId, e.netId,
+                e.netId, e.netId,
+                e.netId, e.netId, e.netId);
+            lua += eseg;
+        }
     }
 
     lua += "end\n";
 
-    if (!MpHooks::RunLuaString(lua.c_str())) {
-        MpHooks::RunLuaString("MP_CONTRACT_SPAWNED = 0;");
+    if (emittedAny && !MpHooks::RunLuaString(lua.c_str())) {
         MP_LOG_ERROR("[CAMPAIGN] Failed to run Lua spawn script for '%s'", contract->contractId.c_str());
         return;
     }
 
-    // Verify P1 Mothership exists on this map before marking Active (guards against premature load frame)
     void* ms1 = FindCarcassByExactNameSEH("MP_1001");
     if (!ms1) {
-        MpHooks::RunLuaString("MP_CONTRACT_SPAWNED = 0;");
         return;
     }
 
-    // Verify ALL expected contract enemies spawned alive so missing hulls never trigger instant victory!
     for (uint32_t netId : expectedEnemies) {
         char tag[32] = {};
         std::snprintf(tag, sizeof(tag), "MP_%u", netId);
         void* e = FindCarcassByExactNameSEH(tag);
         if (!e || !IsCarcassAliveAndNotDyingSEH(e)) {
-            MP_LOG_ERROR("[CAMPAIGN] Contract '%s' spawn aborted: enemy '%s' missing or invalid!",
+            MP_LOG_ERROR("[CAMPAIGN] Contract '%s' enemy '%s' missing or invalid after spawn",
                          contract->contractId.c_str(), tag);
-            std::lock_guard<std::mutex> lock(g_mutex);
-            g_phase = ContractPhase::Idle;
-            g_expectedEnemyNetIds.clear();
-            g_sawLiveEnemyInContract = false;
-            g_sawLiveMothershipInContract = false;
+            AbortActiveContract("expected enemy failed to spawn");
             return;
         }
     }
 
-    // Apply saved credits, modules, passive/active perks, and XP onto live P1 & P2 fleets
-    WriteLocalPlayerCreditsSEH(saveSnap.player1Fleet.credits);
-    MpHooks::SetPlayerCreditsNative(static_cast<uint32_t>(std::max(0, saveSnap.player1Fleet.credits)));
+    const int32_t localCredits = isHostSide ? saveSnap.player1Fleet.credits : saveSnap.player2Fleet.credits;
+    WriteLocalPlayerCreditsSEH(localCredits);
+    MpHooks::SetPlayerCreditsNative(static_cast<uint32_t>(std::max(0, localCredits)));
+    if (!isHostSide && localCredits >= 0) {
+        MpSession::SendCampaignClientCredits(localCredits);
+    }
 
     auto applyFleet = [](const FleetProfile& fleet) {
         for (const auto& p : fleet.pilots) {
@@ -875,6 +919,9 @@ void SpawnActiveContractEntities() {
         g_expectedEnemyNetIds = std::move(expectedEnemies);
         g_sawLiveEnemyInContract = !g_expectedEnemyNetIds.empty();
         g_sawLiveMothershipInContract = sawMs;
+        if (!isHostSide) {
+            g_lastSentClientCredits = localCredits;
+        }
         g_phase = ContractPhase::Active;
         g_phaseStartedMs = now;
         g_lastCheckMs = now;
@@ -889,12 +936,14 @@ void CompleteActiveContractVictory() {
     std::string contractId;
     std::wstring savePath;
     CoopCampaignSave saveSnap;
+    int32_t clientCr = -1;
     {
         std::lock_guard<std::mutex> lock(g_mutex);
         if (g_phase != ContractPhase::Active) return;
         contractId = g_activeContractId;
         savePath = g_activeSavePath;
         saveSnap = g_activeSave;
+        clientCr = g_lastReportedClientCredits;
     }
     const ContractDefinition* contract = FindContractById(contractId);
     if (!contract) return;
@@ -906,6 +955,9 @@ void CompleteActiveContractVictory() {
     FleetProfile expP2{};
     const bool ok1 = FleetTransfer::ExportSideFleet("Player", ms1, expP1);
     const bool ok2 = FleetTransfer::ExportSideFleet("MP_Ally_Team", ms2, expP2);
+    if (clientCr >= 0) {
+        expP2.credits = clientCr;
+    }
     {
         std::lock_guard<std::mutex> lock(g_mutex);
         if (ok1) RestoreKnownXmlHulls(expP1);
@@ -913,7 +965,7 @@ void CompleteActiveContractVictory() {
     }
 
     ApplyContractVictory(saveSnap, contract->contractId, contract->rewardCreditsTotal,
-                         ok1 ? &expP1 : nullptr, ok2 ? &expP2 : nullptr);
+                         ok1 ? &expP1 : nullptr, (ok2 || clientCr >= 0) ? &expP2 : nullptr);
     saveSnap.lastSyncedRevision = saveSnap.revision;
 
     if (!savePath.empty()) {
@@ -1082,8 +1134,8 @@ void Tick() {
                     Fail("Session 2 could not load campaign_mvp_test.save");
                     return;
                 }
-                if (existing.revision != 2 || !HasCompletedContract(existing, "coop_contract_01")) {
-                    Fail("Session 2 save precondition failed (expected rev=2 & coop_contract_01 completed)");
+                if (existing.revision != 3 || !HasCompletedContract(existing, "coop_contract_01")) {
+                    Fail("Session 2 save precondition failed (expected rev=3 & coop_contract_01 completed)");
                     return;
                 }
                 if (!StartContract("coop_contract_02", g_savePath, true)) {
@@ -1184,7 +1236,7 @@ void Tick() {
                 return;
             }
             if (mode == Mode::Session1) {
-                if (saved.revision != 2 || !HasCompletedContract(saved, "coop_contract_01") ||
+                if (saved.revision != 3 || !HasCompletedContract(saved, "coop_contract_01") ||
                     saved.player1Fleet.credits != 20000 || saved.player2Fleet.credits != 20000) {
                     Fail("Session 1 final save assertions failed");
                     return;
@@ -1192,7 +1244,7 @@ void Tick() {
                 MP_LOG_INFO("[CAMPAIGN-MVP-E2E] SESSION1 RESULT: PASS (rev=%u, P1=%d, P2=%d)",
                             saved.revision, saved.player1Fleet.credits, saved.player2Fleet.credits);
             } else {
-                if (saved.revision != 3 ||
+                if (saved.revision != 5 ||
                     !HasCompletedContract(saved, "coop_contract_01") ||
                     !HasCompletedContract(saved, "coop_contract_02") ||
                     saved.player1Fleet.credits != 45000 || saved.player2Fleet.credits != 45000) {
@@ -1250,15 +1302,21 @@ bool StartContractInternal(const std::string& contractId,
         MP_LOG_INFO("[CAMPAIGN] Created starter campaign save at %ls", savePath.c_str());
     }
 
-    save.activeContractId = contract->contractId;
+    if (isHostSide && save.activeContractId != contract->contractId) {
+        save.lastSyncedRevision = (std::max)(save.lastSyncedRevision, save.revision);
+        save.activeContractId = contract->contractId;
+        ++save.revision;
+    } else if (!isHostSide) {
+        save.activeContractId = contract->contractId;
+    }
     if (!SaveCoopCampaignToFile(savePath, save)) {
         MP_LOG_ERROR("[CAMPAIGN] Failed to update active_contract in %ls", savePath.c_str());
         return false;
     }
 
     const uint32_t rev = save.revision;
+    const uint64_t hash = ComputeCampaignContentHash(save);
     if (isHostSide && MpSession::IsHostSyncActive()) {
-        // Send authoritative save BEFORE telling client to launch the contract.
         BroadcastSaveToClient(save);
     }
 
@@ -1276,19 +1334,19 @@ bool StartContractInternal(const std::string& contractId,
         g_spawnedHullByPilotId.clear();
         g_sawLiveEnemyInContract = false;
         g_sawLiveMothershipInContract = false;
+        g_lastReportedClientCredits = -1;
+        g_lastSentClientCredits = -1;
     }
 
     if (!LoadNamedLevelSEH(contract->levelName.c_str())) {
-        MP_LOG_ERROR("[CAMPAIGN] LoadNamedLevelSEH('%s') failed", contract->levelName.c_str());
-        std::lock_guard<std::mutex> lock(g_mutex);
-        g_phase = ContractPhase::Idle;
+        AbortActiveContract("LoadNamedLevelSEH failed");
         return false;
     }
 
     if (isHostSide && MpSession::IsHostSyncActive()) {
         MpSession::SendCampaignLaunchContract(contract->contractId.c_str(),
                                               contract->levelName.c_str(),
-                                              rev);
+                                              rev, hash);
     }
 
     MP_LOG_INFO("[CAMPAIGN] Loading contract '%s' (%s, rev=%u)...",
@@ -1321,6 +1379,8 @@ void Shutdown() {
     g_spawnedHullByPilotId.clear();
     g_sawLiveEnemyInContract = false;
     g_sawLiveMothershipInContract = false;
+    g_lastReportedClientCredits = -1;
+    g_lastSentClientCredits = -1;
     g_pendingRemoteLaunch = PendingRemoteLaunch{};
     g_installed = false;
 }
@@ -1372,21 +1432,34 @@ void Tick() {
             g_phaseStartedMs = now;
             g_lastCheckMs = 0;
         } else if (now - phaseStartedMs > 20000u) {
-            MP_LOG_ERROR("[CAMPAIGN] LoadingLevel timed out after 20s; returning to Idle");
-            std::lock_guard<std::mutex> lock(g_mutex);
-            g_phase = ContractPhase::Idle;
+            AbortActiveContract("LoadingLevel timed out after 20s");
         }
     } else if (phase == ContractPhase::SpawningFleets) {
         if (now - phaseStartedMs > 15000u) {
-            MP_LOG_ERROR("[CAMPAIGN] SpawningFleets timed out after 15s; returning to Idle");
-            std::lock_guard<std::mutex> lock(g_mutex);
-            g_phase = ContractPhase::Idle;
+            AbortActiveContract("SpawningFleets timed out after 15s");
         } else if (now - lastCheckMs >= 200u) {
             {
                 std::lock_guard<std::mutex> lock(g_mutex);
                 g_lastCheckMs = now;
             }
             SpawnActiveContractEntities();
+        }
+    } else if (phase == ContractPhase::Active && !isHostSide) {
+        if (now - lastCheckMs >= 500u) {
+            int32_t lastSent = -1;
+            {
+                std::lock_guard<std::mutex> lock(g_mutex);
+                g_lastCheckMs = now;
+                lastSent = g_lastSentClientCredits;
+            }
+            int32_t curCredits = -1;
+            if (ReadLocalPlayerCreditsSEH(curCredits) && curCredits >= 0 && curCredits != lastSent) {
+                {
+                    std::lock_guard<std::mutex> lock(g_mutex);
+                    g_lastSentClientCredits = curCredits;
+                }
+                MpSession::SendCampaignClientCredits(curCredits);
+            }
         }
     } else if (phase == ContractPhase::Active && isHostSide) {
         if (now - lastCheckMs >= 500u) {
@@ -1535,10 +1608,12 @@ void OnRemoteCampaignSaveReceived(uint32_t revision, const std::string& serializ
 
     bool syncedOk = false;
     uint32_t syncedRev = haveLocal ? local.revision : 0u;
+    uint64_t syncedHash = haveLocal ? ComputeCampaignContentHash(local) : 0ull;
     if (dec == CampaignSyncDecision::UseRemoteNewer || !haveLocal) {
         incoming.lastSyncedRevision = incoming.revision;
         if (SaveCoopCampaignToFile(path, incoming)) {
             syncedRev = incoming.revision;
+            syncedHash = incHash;
             syncedOk = true;
             std::lock_guard<std::mutex> lock(g_mutex);
             g_activeSave = std::move(incoming);
@@ -1555,7 +1630,9 @@ void OnRemoteCampaignSaveReceived(uint32_t revision, const std::string& serializ
     PendingRemoteLaunch toLaunch{};
     if (syncedOk) {
         std::lock_guard<std::mutex> lock(g_mutex);
-        if (g_pendingRemoteLaunch.active && syncedRev >= g_pendingRemoteLaunch.expectedRevision) {
+        if (g_pendingRemoteLaunch.active &&
+            syncedRev == g_pendingRemoteLaunch.expectedRevision &&
+            (g_pendingRemoteLaunch.expectedHash == 0 || syncedHash == g_pendingRemoteLaunch.expectedHash)) {
             toLaunch = g_pendingRemoteLaunch;
             g_pendingRemoteLaunch = PendingRemoteLaunch{};
         }
@@ -1567,11 +1644,13 @@ void OnRemoteCampaignSaveReceived(uint32_t revision, const std::string& serializ
     }
 }
 
-void OnRemoteContractLaunch(const std::string& contractId, const std::string& levelName, uint32_t revision) {
+void OnRemoteContractLaunch(const std::string& contractId, const std::string& levelName, uint32_t revision, uint64_t contentHash) {
     MP_LOG_INFO("[CAMPAIGN] Remote launch request: '%s' (expected rev=%u)", contractId.c_str(), revision);
     const std::wstring path = GetDefaultCampaignSavePath();
     CoopCampaignSave local{};
-    if (LoadCoopCampaignFromFile(path, local) && local.revision == revision) {
+    if (LoadCoopCampaignFromFile(path, local) &&
+        local.revision == revision &&
+        (contentHash == 0 || ComputeCampaignContentHash(local) == contentHash)) {
         StartContractInternal(contractId, path, false, false);
         return;
     }
@@ -1581,6 +1660,7 @@ void OnRemoteContractLaunch(const std::string& contractId, const std::string& le
         g_pendingRemoteLaunch.contractId = contractId;
         g_pendingRemoteLaunch.levelName = levelName;
         g_pendingRemoteLaunch.expectedRevision = revision;
+        g_pendingRemoteLaunch.expectedHash = contentHash;
         g_pendingRemoteLaunch.requestedAtMs = GetTickCount64();
     }
     MP_LOG_INFO("[CAMPAIGN] Queued remote contract '%s' awaiting synced save rev=%u",
@@ -1591,7 +1671,18 @@ void OnRemoteContractResult(bool victory, uint32_t newRevision, int32_t rewardEa
     MP_LOG_INFO("[CAMPAIGN] Remote contract '%s' result: victory=%d rev=%u rewardP2=%d",
                 contractId.c_str(), victory ? 1 : 0, newRevision, rewardEach);
     std::lock_guard<std::mutex> lock(g_mutex);
-    g_phase = ContractPhase::Completed;
+    if (victory) {
+        g_phase = ContractPhase::Completed;
+    } else {
+        g_phase = ContractPhase::Idle;
+        g_pendingRemoteLaunch = PendingRemoteLaunch{};
+    }
+}
+
+void OnRemoteClientCredits(int32_t credits) {
+    if (credits < 0) return;
+    std::lock_guard<std::mutex> lock(g_mutex);
+    g_lastReportedClientCredits = credits;
 }
 
 } // namespace swmp::CampaignHooks

@@ -107,8 +107,9 @@ public:
     // Co-op campaign save & contract sync (Step 3 MVP)
     static void SendCampaignSaveHeader(const MsgCampaignSaveHeader& msg);
     static void SendCampaignSaveBlob(uint32_t revision, const std::string& serializedSave);
-    static void SendCampaignLaunchContract(const char* contractId, const char* levelName, uint32_t revision);
+    static void SendCampaignLaunchContract(const char* contractId, const char* levelName, uint32_t revision, uint64_t contentHash);
     static void SendCampaignContractResult(bool victory, uint32_t newRevision, int32_t rewardEach, const char* contractId);
+    static void SendCampaignClientCredits(int32_t credits);
 
     static SessionSnapshot GetSnapshot();
 };
