@@ -4,8 +4,7 @@
 #
 # NOTE: the injected mod (sw_mp.dll / src/hooks/MpHooks.cpp) uses MSVC
 # __try/__except SEH which stock MinGW cannot compile, so this toolchain is used
-# for the WEBVIEW2 LAUNCHER (sw_mp_launcher.exe) only. sw_mp.dll is still built
-# with MSVC on Windows.
+# for sw_mp_starter.exe only. scripts/build_dll_linux.sh builds sw_mp.dll.
 
 set(CMAKE_SYSTEM_NAME Windows)
 set(CMAKE_SYSTEM_PROCESSOR x86)

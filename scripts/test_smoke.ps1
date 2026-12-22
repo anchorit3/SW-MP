@@ -67,75 +67,10 @@ if ($verContent -match '"v?(\d+\.\d+\.\d+)"') {
 $VerRegex = [regex]::Escape($Version)
 Write-Host "=== Running SW-MP v$Version Smoke Tests (Windows) ===" -ForegroundColor Cyan
 
-# 1. Dual-launcher handshake test (always runs, does not require game directory)
-Add-Type @"
-using System;
-using System.Collections.Generic;
-using System.Runtime.InteropServices;
-using System.Text;
-public class SmokeWinEnum {
-    public delegate bool EnumProc(IntPtr h, IntPtr l);
-    [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc p, IntPtr l);
-    [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
-    [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetClassName(IntPtr h, StringBuilder sb, int max);
-    [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint msg, IntPtr w, IntPtr l);
-
-    public static List<IntPtr> FindByPidAndClass(uint targetPid, string cls) {
-        var list = new List<IntPtr>();
-        EnumWindows((h, l) => {
-            uint pid; GetWindowThreadProcessId(h, out pid);
-            if (pid == targetPid) {
-                var sb = new StringBuilder(128);
-                GetClassName(h, sb, 128);
-                if (sb.ToString() == cls) list.Add(h);
-            }
-            return true;
-        }, IntPtr.Zero);
-        return list;
-    }
-}
-"@
-
-$t1 = (Get-Date).AddSeconds(-2)
-$launcherExe = Join-Path $BuildDir "sw_mp_launcher.exe"
-$p1 = Start-Process -FilePath $launcherExe -ArgumentList "--role", "host", "--name", "Player1", "--port", "27025", "--winpos", "20,20" -PassThru
-Start-Sleep -Milliseconds 700
-$p2 = Start-Process -FilePath $launcherExe -ArgumentList "--role", "join", "--name", "Player2", "--ip", "127.0.0.1", "--port", "27025", "--winpos", "200,80", "--delay", "500" -PassThru
-
-$dualOk =$false
-try {
-    Start-Sleep -Seconds 4
-    $alive = ($p1.HasExited -eq$false) -and ($p2.HasExited -eq$false)
-    $log1 = Get-Content (Join-Path $BuildDir "sw_mp_$($p1.Id).log") -Raw -ErrorAction SilentlyContinue
-    $log2 = Get-Content (Join-Path $BuildDir "sw_mp_$($p2.Id).log") -Raw -ErrorAction SilentlyContinue
-    $p1Ver = $log1 -match "SW-MP v$VerRegex"
-    $p2Ver = $log2 -match "SW-MP v$VerRegex"
-    $mismatch = ($log1 -match "mismatch") -or ($log2 -match "mismatch")
-
-    Write-Host "DualTest: Alive=$alive P1_Ver=$p1Ver P2_Ver=$p2Ver Mismatch=$mismatch"
-
-    foreach ($proc in @($p1,$p2)) {
-        $wins = [SmokeWinEnum]::FindByPidAndClass([uint32]$proc.Id, "StarWolvesMPClientWndW")
-        foreach ($w in $wins) { $null = [SmokeWinEnum]::PostMessage($w, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) }
-    }
-    $ex1 =$p1.WaitForExit(5000)
-    $ex2 =$p2.WaitForExit(5000)
-    Write-Host "DualExitedClean=$ex1,$ex2"
-    $dualOk = ($alive -and$p1Ver -and $p2Ver -and (-not$mismatch) -and $ex1 -and$ex2)
-} finally {
-    if (-not $p1.HasExited) {$p1.Kill() }
-    if (-not $p2.HasExited) {$p2.Kill() }
-    Start-Sleep -Milliseconds 100
-    Remove-Item (Join-Path $BuildDir "sw_mp_$($p1.Id).log"), (Join-Path $BuildDir "sw_mp_$($p2.Id).log") -ErrorAction SilentlyContinue
+foreach ($artifact in @("sw_mp.dll", "sw_mp_starter.exe")) {
+    if (-not (Test-Path (Join-Path $BuildDir $artifact))) { throw "Missing build artifact: $artifact" }
 }
 
-$crashes2 = Get-WinEvent -FilterHashtable @{LogName='Application'; Id=1000; StartTime=$t1} -ErrorAction SilentlyContinue |
-    Where-Object { $_.Message -match 'sw_mp' }
-if (-not ($dualOk -and @($crashes2).Count -eq 0)) {
-    throw "Dual-launcher smoke test failed!"
-}
-
-# 2. 32-bit DLL injection test (auto-detected game path)
 if ([string]::IsNullOrWhiteSpace($GameDir)) {$GameDir = Find-StarWolvesDir
 }
 
