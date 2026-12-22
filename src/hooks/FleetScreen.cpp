@@ -219,7 +219,7 @@ void Update() {
 }
 
 const ScreenDefinition& FleetScreen() {
-    static constexpr ScreenDefinition definition{"DATA\\GUI\\SwMpFleet.scr", "SwMpFleet", &Bind, &Update, &SaveProfile};
+    static constexpr ScreenDefinition definition{"DATA\\GUI\\SwMpFleet.scr", "SwMpFleet", &Bind, &Update};
     return definition;
 }
 

@@ -12,10 +12,12 @@ struct ScreenDefinition {
     const char* windowName;
     void (*bind)(void* window);
     void (*update)();
-    void (*close)();
 };
 
 const ScreenDefinition& FleetScreen();
+
+void ReopenAfterMatch();
+void Tick();
 
 bool CreateHooks();
 void RemoveHooks();

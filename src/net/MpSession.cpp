@@ -55,6 +55,7 @@ enum class PendingOp : uint8_t {
     SendCampaignLaunchContract,
     SendCampaignContractResult,
     SendCampaignClientCredits,
+    SendMatchLeft,
 };
 
 struct Action {
@@ -198,6 +199,8 @@ ArenaPreset       g_customMode = ArenaPreset::CoopCustomHangar;
 std::string       g_remotePlayerName;
 std::string       g_remoteVersion;
 bool              g_protocolMismatch = false;
+bool              g_partnerLeftMatch = false;
+std::atomic<bool> g_matchAborted{false};
 uint64_t          g_hangarRevision = 1;
 bool              g_hasPendingCustomSpawn = false;
 uint32_t          g_pendingCustomSeq = 0;
@@ -303,6 +306,25 @@ void ResetCombatStateLocked() {
     g_pendingClientLootSpawns.clear();
     g_pendingLootRemovals.clear();
     g_lastLootScanMs = 0;
+}
+
+void EndMatchLocked() {
+    g_arenaMode = false;
+    g_syncEnabled = false;
+    g_hasPendingCustomSpawn = false;
+    g_localReady = false;
+    g_remoteReady = false;
+    g_matchBanner.clear();
+    ResetCombatStateLocked();
+    ++g_hangarRevision;
+    RefreshHookFlagsLocked();
+}
+
+void AbortMatchLocked() {
+    if (!g_arenaMode || g_arenaVictoryLogged || g_headlessMatch) return;
+    EndMatchLocked();
+    g_partnerLeftMatch = true;
+    g_matchAborted.store(true, std::memory_order_release);
 }
 
 void QueueHostShipDestroyedLocked(uint32_t netId) {
@@ -654,6 +676,7 @@ void ProcessAction(const Action& act) {
                 MP_LOG_ERROR("[HANGAR] Cannot launch: fleet exceeds budget (%u Cr)!", g_budgetCredits);
                 break;
             }
+            g_partnerLeftMatch = false;
             const ArenaPreset preset = ClampCustomMode(static_cast<ArenaPreset>(act.intVal));
             g_customMode = preset;
             ++g_arenaSeq;
@@ -758,6 +781,13 @@ void ProcessAction(const Action& act) {
     case PendingOp::SendCampaignContractResult:
         if (g_transport->IsConnected()) {
             g_transport->Broadcast(EnetTransport::kChanReliable, &act.campaignResultMsg, sizeof(act.campaignResultMsg), true);
+        }
+        break;
+
+    case PendingOp::SendMatchLeft:
+        if (g_transport->IsConnected()) {
+            const MsgMatchLeft msg{{MsgType::MatchLeft, 0, kProtocolVersion}};
+            g_transport->Broadcast(EnetTransport::kChanReliable, &msg, sizeof(msg), true);
         }
         break;
 
@@ -1033,6 +1063,7 @@ void HandlePacket(uint32_t peerId, const std::vector<uint8_t>& payload) {
             msg.sender[sizeof(msg.sender) - 1] = '\0';
             SanitizeFleetConfig(msg.p1Fleet);
             SanitizeFleetConfig(msg.p2Fleet);
+            g_partnerLeftMatch = false;
             const ArenaPreset preset = ClampCustomMode(msg.preset);
             g_customMode = preset;
             g_arenaSeq = msg.arenaSeq;
@@ -1310,6 +1341,11 @@ void HandlePacket(uint32_t peerId, const std::vector<uint8_t>& payload) {
         }
         break;
 
+    case MsgType::MatchLeft:
+        MP_LOG_INFO("[MATCH] Partner left the match");
+        AbortMatchLocked();
+        break;
+
     case MsgType::CampaignClientCredits:
         if (g_transport && g_transport->IsHost() && payload.size() >= sizeof(MsgCampaignClientCredits)) {
             MsgCampaignClientCredits msg{};
@@ -1366,6 +1402,7 @@ void PumpNetworkOnce() {
         } else if (ev.type == NetEvent::Type::Disconnected) {
             const std::string nm = g_peerNames.count(ev.peerId) ? g_peerNames[ev.peerId] : "Peer";
             g_peerNames.erase(ev.peerId);
+            AbortMatchLocked();
             ResetCombatStateLocked();
             g_arenaMode = false;
             g_p1Wins = 0;
@@ -2992,6 +3029,18 @@ void MpSession::SendCampaignClientCredits(int32_t credits) {
     g_pendingActions.push_back(act);
 }
 
+void MpSession::LeaveMatch() {
+    std::lock_guard<std::mutex> lock(g_stateMutex);
+    if (!g_arenaMode) return;
+    EndMatchLocked();
+    g_pendingActions.push_back({ PendingOp::SendMatchLeft });
+    MP_LOG_INFO("[MATCH] You left the match");
+}
+
+bool MpSession::ConsumeMatchAborted() {
+    return g_matchAborted.exchange(false, std::memory_order_acq_rel);
+}
+
 SessionSnapshot MpSession::GetSnapshot() {
     SessionSnapshot snap;
     {
@@ -3037,6 +3086,7 @@ SessionSnapshot MpSession::GetSnapshot() {
         snap.remotePlayerName   = g_remotePlayerName;
         snap.remoteVersion      = g_remoteVersion;
         snap.protocolMismatch   = g_protocolMismatch;
+        snap.partnerLeftMatch   = g_partnerLeftMatch;
         snap.hangarRevision     = g_hangarRevision;
     }
     snap.recentLogs = Logger::GetRecentLines(&snap.logRevision);

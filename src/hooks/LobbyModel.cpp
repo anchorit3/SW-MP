@@ -68,12 +68,14 @@ void ApplyFleetEdit(const PlayerFleetConfig& fleet) {
     g_profile.hasCustomFleet = true;
     g_profile.fleet = fleet;
     MpSession::UpdateLocalFleetConfig(fleet);
+    SaveProfile();
 }
 
 void ResetToStarterFleet() {
     g_profile.hasCustomFleet = false;
     const SessionSnapshot session = MpSession::GetSnapshot();
     UseStarterFleet(session.budgetCredits, PlaysAsClient(session));
+    SaveProfile();
 }
 
 void KeepStarterFleetInSync(const SessionSnapshot& session) {

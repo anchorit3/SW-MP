@@ -48,6 +48,7 @@ constexpr Entry kEntries[] = {
     {Text::StateNotReady, "not ready", "brak gotowości"},
     {Text::StateOverBudget, "over budget", "przekroczony budżet"},
     {Text::NextReady, "Set up your fleet, then report ready", "Przygotuj flotę i zgłoś gotowość"},
+    {Text::PartnerLeft, "The match ended, your partner left it", "Mecz przerwany, partner go opuścił"},
     {Text::NextFixBudget, "Your fleet is too expensive, edit it", "Twoja flota jest za droga, popraw ją"},
     {Text::NextWaitPartner, "Waiting for your partner to be ready", "Czekam na gotowość partnera"},
     {Text::NextWaitHost, "Both ready, the host can start", "Obie strony gotowe, host może zacząć"},

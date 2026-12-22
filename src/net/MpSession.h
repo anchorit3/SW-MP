@@ -52,6 +52,7 @@ struct SessionSnapshot {
     std::string remotePlayerName;
     std::string remoteVersion;
     bool        protocolMismatch = false;
+    bool        partnerLeftMatch = false;
     uint64_t    hangarRevision = 0;
 };
 
@@ -64,6 +65,8 @@ public:
     static void RequestHost(const std::string& playerName, uint16_t port);
     static void RequestConnect(const std::string& playerName, const std::string& ip, uint16_t port);
     static void RequestDisconnect();
+    static void LeaveMatch();
+    static bool ConsumeMatchAborted();
     static void RequestSendChat(const std::string& text);
     static void RequestSetPause(int32_t mode);
     static void RequestToggleSync(bool enabled);

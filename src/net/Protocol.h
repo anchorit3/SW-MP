@@ -76,6 +76,7 @@ enum class MsgType : uint8_t {
     CampaignLaunchContract = 28,
     CampaignContractResult = 29,
     CampaignClientCredits  = 30,
+    MatchLeft              = 31,
 };
 
 enum class OrderType : uint8_t {
@@ -98,6 +99,10 @@ struct MsgHeader {
     MsgType  type;
     uint8_t  reserved;
     uint16_t version;
+};
+
+struct MsgMatchLeft {
+    MsgHeader hdr;
 };
 
 struct MsgHello {

@@ -38,6 +38,7 @@ constexpr uint32_t kMouseMessage      = 0x6005;
 constexpr uint32_t kFocusedFieldColor = 0xFFC0E0E0;
 constexpr uint32_t kIdleFieldColor    = 0xFF408080;
 constexpr int     kNoField            = -1;
+constexpr int     kReopenDelayTicks   = 3;
 
 enum Action { kHost, kJoin, kDisconnect, kMode, kBudget, kFleet, kReady, kStart, kBack, kActionCount };
 enum EditField { kNameField, kIpField, kPortField, kFieldCount };
@@ -75,6 +76,8 @@ LobbyView g_view;
 bool      g_wasActive = false;
 bool      g_connectionLost = false;
 bool      g_disconnectRequested = false;
+bool      g_reopenRequested = false;
+int       g_ticksUntilReopen = 0;
 
 void FocusField(int field) {
     for (int i = 0; i < kFieldCount; ++i) {
@@ -202,7 +205,7 @@ std::string NextStep(const SessionSnapshot& session) {
     if (HasVersionMismatch(session)) return Tr(Text::VersionMismatch);
     if (!session.isConnected) return {};
     if (IsOverBudget(session)) return Tr(Text::NextFixBudget);
-    if (!session.localReady) return Tr(Text::NextReady);
+    if (!session.localReady) return Tr(session.partnerLeftMatch ? Text::PartnerLeft : Text::NextReady);
     if (!session.remoteReady) return Tr(Text::NextWaitPartner);
     return Tr(session.isHost ? Text::NextStart : Text::NextWaitHost);
 }
@@ -313,8 +316,7 @@ void BindLobby(void* window) {
 }
 
 const ScreenDefinition& LobbyDefinition() {
-    static constexpr ScreenDefinition definition{"DATA\\GUI\\SwMpLobby.scr", "SwMpLobby", &BindLobby, &UpdateLobby,
-                                                 &StoreFields};
+    static constexpr ScreenDefinition definition{"DATA\\GUI\\SwMpLobby.scr", "SwMpLobby", &BindLobby, &UpdateLobby};
     return definition;
 }
 
@@ -374,6 +376,8 @@ int __fastcall OnShowMainMenu(void* screen, void*) {
     }
     gui::SetClickHandler(gui::ItemAt(menu, kMultiplayerItem), &OnMultiplayer);
     gui::SetClickHandler(gui::ItemAt(menu, kMainMenuItemCount - 1), nullptr);
+    if (g_reopenRequested) g_ticksUntilReopen = kReopenDelayTicks;
+    g_reopenRequested = false;
     MP_LOG_INFO("[LOBBY] Main menu 'Multiplayer' item attached (idx=%d)", kMultiplayerItem);
     return result;
 }
@@ -399,6 +403,14 @@ bool Hook(uintptr_t address, void* detour, Function& original, const char* name)
     return false;
 }
 
+}
+
+void ReopenAfterMatch() {
+    g_reopenRequested = true;
+}
+
+void Tick() {
+    if (g_ticksUntilReopen > 0 && --g_ticksUntilReopen == 0) gui::OpenScreen(kLobbyScreenId);
 }
 
 bool CreateHooks() {
