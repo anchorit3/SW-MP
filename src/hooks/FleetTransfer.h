@@ -8,6 +8,22 @@ namespace swmp::FleetTransfer {
 /// Exports the local player's live fleet (Mothership, pilots, XP, perks, modules, cargo, credits).
 bool ExportLocalPlayerFleet(FleetProfile& outProfile);
 
+/// Exports live fleet belonging to sideName ("Player" or "MP_Ally_Team").
+/// For "Player", delegates to ExportLocalPlayerFleet.
+bool ExportSideFleet(const char* sideName, void* mothershipOverride, FleetProfile& outProfile);
+
+/// Applies modules, passive perks, active perks, and XP (last) onto a live pilot+ship.
+bool ApplyPilotProfileToLiveShip(void* pilot, void* ship, const FleetPilotProfile& profile);
+
+/// Reads live XP, passive perks, and active special perks from a live Pilot*.
+bool ReadLivePilotState(void* pilot, float& outXp,
+                        std::vector<std::string>& outPassive,
+                        std::vector<std::string>& outActive);
+
+/// Registers/clears XML carcass template names for runtime "MP_*" instance tags.
+void RegisterRuntimeHullTemplate(const char* runtimeName, const char* xmlHull);
+void ClearRuntimeHullTemplates();
+
 /// Imports a saved FleetProfile onto the live local player's fleet on the current map.
 bool ImportLocalPlayerFleet(const FleetProfile& profile);
 

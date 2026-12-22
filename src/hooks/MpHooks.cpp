@@ -1,4 +1,5 @@
 #include "MpHooks.h"
+#include "CampaignHooks.h"
 #include "EscapePodHooks.h"
 #include "FleetTransfer.h"
 #include "../core/Logger.h"
@@ -1348,6 +1349,7 @@ int __fastcall Hook_SetState(void* ecx, void*, int32_t state) {
 int __fastcall Hook_MainTick(void* ecx, void*) {
     FleetTransfer::TickSpike1Hotkeys();
     EscapePodHooks::Tick();
+    CampaignHooks::Tick();
     if (g_pendingAutoLoadArena) {
         if (++g_autoLoadWaitTicks >= 3) {
             g_pendingAutoLoadArena = false;
@@ -2781,6 +2783,7 @@ bool MpHooks::Install() {
         MP_LOG_INFO("All engine hooks enabled cleanly (batched)");
     }
     ok &= EscapePodHooks::Install();
+    ok &= CampaignHooks::Install();
 
     static constexpr uint8_t kExpectedPeek[9] = { 0xA1, 0x68, 0x45, 0x6D, 0x00, 0x85, 0xC0, 0x74, 0x11 };
     static constexpr uint8_t kExpectedTick[9] = { 0xA1, 0x68, 0x45, 0x6D, 0x00, 0x85, 0xC0, 0x74, 0x40 };
@@ -2845,6 +2848,7 @@ void MpHooks::Uninstall() {
     MH_DisableHook(reinterpret_cast<void*>(kAddrFlightSetLeaderPilot));
     MH_DisableHook(reinterpret_cast<void*>(kAddrFlightAddPilot));
     g_installed = false;
+    CampaignHooks::Shutdown();
     EscapePodHooks::Shutdown();
     MH_Uninitialize();
     g_worldMgr = nullptr;

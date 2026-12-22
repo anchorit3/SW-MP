@@ -4,6 +4,7 @@
 #include "Protocol.h"
 #include "../core/Logger.h"
 #include "../core/Version.h"
+#include "../hooks/CampaignHooks.h"
 #include "../hooks/EscapePodHooks.h"
 #include "../hooks/MpHooks.h"
 
@@ -49,6 +50,11 @@ enum class PendingOp : uint8_t {
     SendRescuePodPickupReq,
     SendRescuePodPickedUp,
     SendRescuePodDestroyed,
+    SendCampaignSaveHeader,
+    SendCampaignSaveChunk,
+    SendCampaignLaunchContract,
+    SendCampaignContractResult,
+    SendCampaignClientCredits,
 };
 
 struct Action {
@@ -70,6 +76,11 @@ struct Action {
     MsgRescuePodPickupReq podPickupReqMsg{};
     MsgRescuePodPickedUp podPickedUpMsg{};
     MsgRescuePodDestroyed podDestroyedMsg{};
+    MsgCampaignSaveHeader campaignSaveHeaderMsg{};
+    MsgCampaignSaveChunk campaignSaveChunkMsg{};
+    MsgCampaignLaunchContract campaignLaunchMsg{};
+    MsgCampaignContractResult campaignResultMsg{};
+    MsgCampaignClientCredits campaignClientCreditsMsg{};
 };
 
 struct RemoteShipTarget {
@@ -97,6 +108,20 @@ std::vector<MsgRescuePodSpawn> g_pendingClientPodSpawns;
 std::vector<MsgRescuePodPickupReq> g_pendingHostPodPickupReqs;
 std::vector<MsgRescuePodPickedUp> g_pendingClientPodPickups;
 std::vector<MsgRescuePodDestroyed> g_pendingClientPodDestroys;
+std::vector<MsgCampaignSaveHeader> g_pendingCampaignSaveHeaders;
+struct IncomingCampaignSave {
+    uint32_t revision = 0;
+    std::string data;
+};
+std::vector<IncomingCampaignSave> g_pendingCampaignSaves;
+std::vector<MsgCampaignLaunchContract> g_pendingCampaignLaunches;
+std::vector<MsgCampaignContractResult> g_pendingCampaignResults;
+std::vector<int32_t> g_pendingClientCredits;
+uint32_t g_rxSaveRev = 0;
+uint32_t g_rxSaveTotalBytes = 0;
+uint16_t g_rxSaveChunkCount = 0;
+std::vector<std::string> g_rxSaveChunks;
+std::vector<bool> g_rxSaveHave;
 std::atomic<bool> g_pendingSendLocalLoadouts{false};
 int32_t g_pendingGameCreditDelta = 0;
 std::unordered_set<uint32_t> g_hostSeenAliveIds;
@@ -232,6 +257,16 @@ void ResetCombatStateLocked() {
     g_pendingHostPodPickupReqs.clear();
     g_pendingClientPodPickups.clear();
     g_pendingClientPodDestroys.clear();
+    g_pendingCampaignSaveHeaders.clear();
+    g_pendingCampaignSaves.clear();
+    g_pendingCampaignLaunches.clear();
+    g_pendingCampaignResults.clear();
+    g_pendingClientCredits.clear();
+    g_rxSaveRev = 0;
+    g_rxSaveTotalBytes = 0;
+    g_rxSaveChunkCount = 0;
+    g_rxSaveChunks.clear();
+    g_rxSaveHave.clear();
     EscapePodHooks::ResetState();
     g_pendingSendLocalLoadouts.store(false, std::memory_order_release);
     g_pendingGameCreditDelta = 0;
@@ -693,6 +728,36 @@ void ProcessAction(const Action& act) {
             g_transport->Broadcast(EnetTransport::kChanReliable, &act.podDestroyedMsg, sizeof(act.podDestroyedMsg), true);
         }
         break;
+
+    case PendingOp::SendCampaignSaveHeader:
+        if (g_transport->IsConnected()) {
+            g_transport->Broadcast(EnetTransport::kChanReliable, &act.campaignSaveHeaderMsg, sizeof(act.campaignSaveHeaderMsg), true);
+        }
+        break;
+
+    case PendingOp::SendCampaignSaveChunk:
+        if (g_transport->IsConnected()) {
+            g_transport->Broadcast(EnetTransport::kChanReliable, &act.campaignSaveChunkMsg, sizeof(act.campaignSaveChunkMsg), true);
+        }
+        break;
+
+    case PendingOp::SendCampaignLaunchContract:
+        if (g_transport->IsConnected()) {
+            g_transport->Broadcast(EnetTransport::kChanReliable, &act.campaignLaunchMsg, sizeof(act.campaignLaunchMsg), true);
+        }
+        break;
+
+    case PendingOp::SendCampaignContractResult:
+        if (g_transport->IsConnected()) {
+            g_transport->Broadcast(EnetTransport::kChanReliable, &act.campaignResultMsg, sizeof(act.campaignResultMsg), true);
+        }
+        break;
+
+    case PendingOp::SendCampaignClientCredits:
+        if (g_transport->IsConnected()) {
+            g_transport->Broadcast(EnetTransport::kChanReliable, &act.campaignClientCreditsMsg, sizeof(act.campaignClientCreditsMsg), true);
+        }
+        break;
     }
 }
 
@@ -1148,6 +1213,99 @@ void HandlePacket(uint32_t peerId, const std::vector<uint8_t>& payload) {
             std::memcpy(&msg, payload.data(), sizeof(msg));
             msg.pilotId[sizeof(msg.pilotId) - 1] = '\0';
             g_pendingClientPodDestroys.push_back(msg);
+        }
+        break;
+
+    case MsgType::CampaignSaveHeader:
+        if (g_transport && payload.size() >= sizeof(MsgCampaignSaveHeader)) {
+            if (g_transport->IsHost()) {
+                MP_LOG_INFO("[CAMPAIGN][WARN] Ignoring CampaignSaveHeader from client peer #%u", peerId);
+                break;
+            }
+            MsgCampaignSaveHeader msg{};
+            std::memcpy(&msg, payload.data(), sizeof(msg));
+            msg.campaignId[sizeof(msg.campaignId) - 1] = '\0';
+            g_rxSaveRev = msg.revision;
+            g_rxSaveTotalBytes = msg.totalBytes;
+            g_rxSaveChunkCount = 0;
+            g_rxSaveChunks.clear();
+            g_rxSaveHave.clear();
+            g_pendingCampaignSaveHeaders.push_back(msg);
+        }
+        break;
+
+    case MsgType::CampaignSaveChunk:
+        if (g_transport && payload.size() >= sizeof(MsgCampaignSaveChunk)) {
+            if (g_transport->IsHost()) {
+                MP_LOG_INFO("[CAMPAIGN][WARN] Ignoring CampaignSaveChunk from client peer #%u", peerId);
+                break;
+            }
+            MsgCampaignSaveChunk msg{};
+            std::memcpy(&msg, payload.data(), sizeof(msg));
+            if (msg.chunkCount > 0 && msg.chunkCount <= 512 &&
+                msg.chunkIndex < msg.chunkCount &&
+                msg.payloadLen <= kCampaignSaveChunkMaxBytes) {
+                if (g_rxSaveRev != msg.revision) {
+                    MP_LOG_INFO("[CAMPAIGN][WARN] Ignoring chunk for unexpected save rev=%u (expected=%u)",
+                                msg.revision, g_rxSaveRev);
+                    break;
+                }
+                if (g_rxSaveChunkCount != msg.chunkCount) {
+                    g_rxSaveChunkCount = msg.chunkCount;
+                    g_rxSaveChunks.assign(msg.chunkCount, {});
+                    g_rxSaveHave.assign(msg.chunkCount, false);
+                }
+                g_rxSaveChunks[msg.chunkIndex].assign(msg.data, msg.payloadLen);
+                g_rxSaveHave[msg.chunkIndex] = true;
+                bool complete = true;
+                for (bool have : g_rxSaveHave) {
+                    if (!have) { complete = false; break; }
+                }
+                if (complete) {
+                    std::string full;
+                    for (const auto& part : g_rxSaveChunks) full += part;
+                    if (g_rxSaveTotalBytes != 0 && full.size() != g_rxSaveTotalBytes) {
+                        MP_LOG_ERROR("[CAMPAIGN] Reassembled save rev=%u size mismatch (%zu != %u)",
+                                     g_rxSaveRev, full.size(), g_rxSaveTotalBytes);
+                    } else {
+                        g_pendingCampaignSaves.push_back({ g_rxSaveRev, std::move(full) });
+                    }
+                    g_rxSaveRev = 0;
+                    g_rxSaveTotalBytes = 0;
+                    g_rxSaveChunkCount = 0;
+                    g_rxSaveChunks.clear();
+                    g_rxSaveHave.clear();
+                }
+            }
+        }
+        break;
+
+    case MsgType::CampaignLaunchContract:
+        if (g_transport && !g_transport->IsHost() && payload.size() >= sizeof(MsgCampaignLaunchContract)) {
+            MsgCampaignLaunchContract msg{};
+            std::memcpy(&msg, payload.data(), sizeof(msg));
+            msg.contractId[sizeof(msg.contractId) - 1] = '\0';
+            msg.levelName[sizeof(msg.levelName) - 1] = '\0';
+            g_pendingCampaignLaunches.push_back(msg);
+        }
+        break;
+
+    case MsgType::CampaignContractResult:
+        if (g_transport && !g_transport->IsHost() && payload.size() >= sizeof(MsgCampaignContractResult)) {
+            MsgCampaignContractResult msg{};
+            std::memcpy(&msg, payload.data(), sizeof(msg));
+            msg.contractId[sizeof(msg.contractId) - 1] = '\0';
+            g_pendingCampaignResults.push_back(msg);
+        }
+        break;
+
+    case MsgType::CampaignClientCredits:
+        if (g_transport && g_transport->IsHost() && payload.size() >= sizeof(MsgCampaignClientCredits)) {
+            MsgCampaignClientCredits msg{};
+            std::memcpy(&msg, payload.data(), sizeof(msg));
+            if (msg.credits >= 0) {
+                g_pendingClientCredits.push_back(msg.credits);
+            }
         }
         break;
     }
@@ -1748,6 +1906,11 @@ void MpSession::TickOnGameThread() {
     std::vector<MsgRescuePodPickupReq> hostPodPickupReqs;
     std::vector<MsgRescuePodPickedUp> clientPodPickups;
     std::vector<MsgRescuePodDestroyed> clientPodDestroys;
+    std::vector<MsgCampaignSaveHeader> campaignSaveHeaders;
+    std::vector<IncomingCampaignSave> campaignSaves;
+    std::vector<MsgCampaignLaunchContract> campaignLaunches;
+    std::vector<MsgCampaignContractResult> campaignResults;
+    std::vector<int32_t> clientCreditsUpdates;
     uint32_t customBudget = kDefaultBudgetCredits;
     int32_t creditDelta = 0;
 
@@ -1852,6 +2015,26 @@ void MpSession::TickOnGameThread() {
         if (!isHost && !g_pendingClientPodDestroys.empty()) {
             clientPodDestroys = std::move(g_pendingClientPodDestroys);
             g_pendingClientPodDestroys.clear();
+        }
+        if (!g_pendingCampaignSaveHeaders.empty()) {
+            campaignSaveHeaders = std::move(g_pendingCampaignSaveHeaders);
+            g_pendingCampaignSaveHeaders.clear();
+        }
+        if (!g_pendingCampaignSaves.empty()) {
+            campaignSaves = std::move(g_pendingCampaignSaves);
+            g_pendingCampaignSaves.clear();
+        }
+        if (!isHost && !g_pendingCampaignLaunches.empty()) {
+            campaignLaunches = std::move(g_pendingCampaignLaunches);
+            g_pendingCampaignLaunches.clear();
+        }
+        if (!isHost && !g_pendingCampaignResults.empty()) {
+            campaignResults = std::move(g_pendingCampaignResults);
+            g_pendingCampaignResults.clear();
+        }
+        if (isHost && !g_pendingClientCredits.empty()) {
+            clientCreditsUpdates = std::move(g_pendingClientCredits);
+            g_pendingClientCredits.clear();
         }
     }
 
@@ -2026,6 +2209,23 @@ void MpSession::TickOnGameThread() {
                 EscapePodHooks::HandleHostRemotePickup(req.podNetId, req.collectorNetId);
             }
         }
+    }
+
+    // Apply queued Co-op Campaign network events on the game thread
+    for (const auto& h : campaignSaveHeaders) {
+        CampaignHooks::OnRemoteCampaignSaveHeader(h);
+    }
+    for (const auto& sv : campaignSaves) {
+        CampaignHooks::OnRemoteCampaignSaveReceived(sv.revision, sv.data);
+    }
+    for (const auto& lc : campaignLaunches) {
+        CampaignHooks::OnRemoteContractLaunch(lc.contractId, lc.levelName, lc.revision, lc.contentHash);
+    }
+    for (const auto& rs : campaignResults) {
+        CampaignHooks::OnRemoteContractResult(rs.victory != 0u, rs.newRevision, rs.rewardEach, rs.contractId);
+    }
+    for (int32_t cr : clientCreditsUpdates) {
+        CampaignHooks::OnRemoteClientCredits(cr);
     }
 
     // Apply remote flight group merges/splits before executing orders
@@ -2702,6 +2902,78 @@ void MpSession::OnHostRescuePodDestroyed(uint32_t podNetId, const char* pilotId)
     act.podDestroyedMsg.hdr = { MsgType::RescuePodDestroyed, 0, kProtocolVersion };
     act.podDestroyedMsg.podNetId = podNetId;
     CopyStr(act.podDestroyedMsg.pilotId, sizeof(act.podDestroyedMsg.pilotId), pilotId ? pilotId : "");
+    g_pendingActions.push_back(act);
+}
+
+void MpSession::SendCampaignSaveHeader(const MsgCampaignSaveHeader& msg) {
+    std::lock_guard<std::mutex> lock(g_stateMutex);
+    if (!g_transport || !g_transport->IsConnected() || !g_transport->IsHost()) return;
+    Action act{};
+    act.op = PendingOp::SendCampaignSaveHeader;
+    act.campaignSaveHeaderMsg = msg;
+    act.campaignSaveHeaderMsg.hdr = { MsgType::CampaignSaveHeader, 0, kProtocolVersion };
+    g_pendingActions.push_back(act);
+}
+
+void MpSession::SendCampaignSaveBlob(uint32_t revision, const std::string& serializedSave) {
+    std::lock_guard<std::mutex> lock(g_stateMutex);
+    if (!g_transport || !g_transport->IsConnected() || !g_transport->IsHost()) return;
+    const size_t total = serializedSave.size();
+    const size_t chunkCountSz = (total + kCampaignSaveChunkMaxBytes - 1) / kCampaignSaveChunkMaxBytes;
+    if (total == 0 || chunkCountSz == 0 || chunkCountSz > 512) {
+        MP_LOG_ERROR("[CAMPAIGN] Campaign save too large or empty (%zu bytes, %zu chunks) - cannot send",
+                     total, chunkCountSz);
+        return;
+    }
+    const uint16_t chunkCount = static_cast<uint16_t>(chunkCountSz);
+    for (uint16_t i = 0; i < chunkCount; ++i) {
+        const size_t off = static_cast<size_t>(i) * kCampaignSaveChunkMaxBytes;
+        const size_t len = (std::min)(kCampaignSaveChunkMaxBytes, total - off);
+        Action act{};
+        act.op = PendingOp::SendCampaignSaveChunk;
+        act.campaignSaveChunkMsg.hdr = { MsgType::CampaignSaveChunk, 0, kProtocolVersion };
+        act.campaignSaveChunkMsg.revision = revision;
+        act.campaignSaveChunkMsg.chunkIndex = i;
+        act.campaignSaveChunkMsg.chunkCount = chunkCount;
+        act.campaignSaveChunkMsg.payloadLen = static_cast<uint16_t>(len);
+        std::memcpy(act.campaignSaveChunkMsg.data, serializedSave.data() + off, len);
+        g_pendingActions.push_back(act);
+    }
+}
+
+void MpSession::SendCampaignLaunchContract(const char* contractId, const char* levelName, uint32_t revision, uint64_t contentHash) {
+    std::lock_guard<std::mutex> lock(g_stateMutex);
+    if (!g_transport || !g_transport->IsConnected() || !g_transport->IsHost()) return;
+    Action act{};
+    act.op = PendingOp::SendCampaignLaunchContract;
+    act.campaignLaunchMsg.hdr = { MsgType::CampaignLaunchContract, 0, kProtocolVersion };
+    act.campaignLaunchMsg.revision = revision;
+    act.campaignLaunchMsg.contentHash = contentHash;
+    CopyStr(act.campaignLaunchMsg.contractId, sizeof(act.campaignLaunchMsg.contractId), contractId ? contractId : "");
+    CopyStr(act.campaignLaunchMsg.levelName, sizeof(act.campaignLaunchMsg.levelName), levelName ? levelName : "");
+    g_pendingActions.push_back(act);
+}
+
+void MpSession::SendCampaignContractResult(bool victory, uint32_t newRevision, int32_t rewardEach, const char* contractId) {
+    std::lock_guard<std::mutex> lock(g_stateMutex);
+    if (!g_transport || !g_transport->IsConnected() || !g_transport->IsHost()) return;
+    Action act{};
+    act.op = PendingOp::SendCampaignContractResult;
+    act.campaignResultMsg.hdr = { MsgType::CampaignContractResult, 0, kProtocolVersion };
+    act.campaignResultMsg.victory = victory ? 1u : 0u;
+    act.campaignResultMsg.newRevision = newRevision;
+    act.campaignResultMsg.rewardEach = rewardEach;
+    CopyStr(act.campaignResultMsg.contractId, sizeof(act.campaignResultMsg.contractId), contractId ? contractId : "");
+    g_pendingActions.push_back(act);
+}
+
+void MpSession::SendCampaignClientCredits(int32_t credits) {
+    std::lock_guard<std::mutex> lock(g_stateMutex);
+    if (!g_transport || !g_transport->IsConnected() || g_transport->IsHost() || credits < 0) return;
+    Action act{};
+    act.op = PendingOp::SendCampaignClientCredits;
+    act.campaignClientCreditsMsg.hdr = { MsgType::CampaignClientCredits, 0, kProtocolVersion };
+    act.campaignClientCreditsMsg.credits = credits;
     g_pendingActions.push_back(act);
 }
 

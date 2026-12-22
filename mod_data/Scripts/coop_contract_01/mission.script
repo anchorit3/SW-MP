@@ -1,0 +1,56 @@
+-- StarWolvesMP Co-op Contract 01: Oczyszczenie Szlaku Korynt
+MP_CONTRACT_TAG = "coop_contract_01";
+MP_CONTRACT_SPAWNED = 0;
+InitMap(2400, 2400, 10, 100);
+InitEnvironment("GreenBlue.env");
+
+LoadCloud("cl_round_l.cld", Vector3(480, 35, 360), Vector3(0.0, -0.4, -1.0));
+LoadCloud("cl_round_m.cld", Vector3(-420, 25, 300), Vector3(0.5, -0.3, -0.8));
+LoadCloud("as_round_m.cld", Vector3(360, -15, -240), Vector3(-0.4, 0.2, 0.9));
+
+CreatePortal("Portal", " ", Vector3(0, 0, 620), Vector3(0, 0, -1));
+CreatePortal("Portal", " ", Vector3(0, 0, -620), Vector3(0, 0, 1));
+
+c1_st_mine = CreateCarcass("Mining_station", Vector3(420, 10, 60), Vector3(-1, 0, 0.3));
+c1_cargo1  = CreateCarcass("CargoModule_01", Vector3(380, -6, 90), Vector3(-0.8, 0, 0.5));
+c1_buoy1   = CreateCarcass("buoy_1", Vector3(340, 0, 60), Vector3(0, 1, 0));
+c1_wreck1  = CreateCarcass("Broken_station", Vector3(-360, -15, 280), Vector3(0.6, 0.1, -0.7));
+
+CreateNavPoint("Szlak Korynt", Vector3(0, 0, 0), "nav_default.dds", RGB(90, 240, 150));
+CreateNavPoint("Kopalnia Korynt", Vector3(420, 10, 60), "nav_Mining_station.dds", RGB(160, 220, 160), c1_st_mine);
+CreateNavPoint("Wrakowisko", Vector3(-360, -15, 280), "nav_Broken_station.dds", RGB(220, 180, 110), c1_wreck1);
+
+Player_Team = CreateTeam(PLAYER_TEAM);
+Player_Group = Player_Team:CreateGroup(PLAYER_GROUP);
+Ally_Team = CreateTeam("MP_Ally_Team");
+Ally_Group = Ally_Team:CreateGroup("MP_Ally_Group");
+Enemy_Team = CreateTeam("MP_Enemy_Team");
+Enemy_Group = Enemy_Team:CreateGroup("MP_Enemy_Group");
+SetInitTeamRelation(Player_Team, Ally_Team, RELATION_FRIEND);
+SetInitTeamRelation(Ally_Team, Player_Team, RELATION_FRIEND);
+SetGroupRelation(Player_Group, Ally_Group, RELATION_FRIEND);
+SetGroupRelation(Ally_Group, Player_Group, RELATION_FRIEND);
+SetInitTeamRelation(Player_Team, Enemy_Team, RELATION_WAR);
+SetInitTeamRelation(Enemy_Team, Player_Team, RELATION_WAR);
+SetInitTeamRelation(Ally_Team, Enemy_Team, RELATION_WAR);
+SetInitTeamRelation(Enemy_Team, Ally_Team, RELATION_WAR);
+SetGroupRelation(Player_Group, Enemy_Group, RELATION_WAR);
+SetGroupRelation(Enemy_Group, Player_Group, RELATION_WAR);
+SetGroupRelation(Ally_Group, Enemy_Group, RELATION_WAR);
+SetGroupRelation(Enemy_Group, Ally_Group, RELATION_WAR);
+
+AddMusicToPlayList("Ambient_17");
+StartPlayList();
+AddMusicToBattlePlayList("Battle_5");
+
+function Case_Eject(pilot)
+  local side = pilot:GetSide()
+  if side == "Player" or side == "MP_Ally_Team" then
+    if pilot:HavePerk("AI") == TRUE then return 3 else return 1 end
+  end
+  if pilot:HavePerk("AI") or pilot:HavePerk("Alien") then return 2 end
+  if RANDF(100) < 30 then return 1 else return 2 end
+end
+
+function OnStartGame()
+end

@@ -40,6 +40,10 @@ uint32_t GetGracePeriodMs();
 void SetPermadeathProfilePath(const std::wstring& path);
 std::wstring GetPermadeathProfilePath();
 
+/// Optional callback fired immediately on combat RescuePod destruction (ownerTeam: 1=P1, 2=P2).
+using PermadeathCallback = void(*)(uint8_t ownerTeam, const char* pilotId);
+void SetPermadeathCallback(PermadeathCallback cb);
+
 /// Network sync entrypoints invoked on the game main thread by MpSession.
 void SpawnClientProxyPod(uint32_t podNetId, uint8_t ownerTeam, const char* pilotId, const float pos[3]);
 void HandleHostRemotePickup(uint32_t podNetId, uint32_t collectorNetId);

@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <mutex>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -217,20 +218,98 @@ bool IsDockedCarcassSEH(void* carcass) {
     }
 }
 
+std::mutex g_runtimeHullMutex;
+std::unordered_map<std::string, std::string> g_runtimeHullByTag;
+
+std::string ToLowerKey(const char* s) {
+    std::string out;
+    if (!s) return out;
+    out.reserve(std::strlen(s));
+    for (; *s; ++s) {
+        out.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(*s))));
+    }
+    return out;
+}
+
+bool LookupRuntimeHullTemplate(const char* runtimeName, char* dst, size_t dstCap) {
+    if (!runtimeName || !runtimeName[0] || !dst || dstCap == 0) return false;
+    const std::string key = ToLowerKey(runtimeName);
+    std::lock_guard<std::mutex> lock(g_runtimeHullMutex);
+    auto it = g_runtimeHullByTag.find(key);
+    if (it == g_runtimeHullByTag.end() || it->second.empty()) return false;
+    CopySafeCstr(it->second.c_str(), dst, dstCap);
+    return dst[0] != '\0';
+}
+
+bool MapFlatImageToXmlHull(const char* flatImg, char* dst, size_t dstCap) {
+    if (!flatImg || !flatImg[0] || !dst || dstCap == 0) return false;
+    struct ExactMap { const char* icon; const char* hull; };
+    static constexpr ExactMap kExact[] = {
+        { "mothership_icon",  "Mothership" },
+        { "wyvern_icon",      "Wyvern_pl0" },
+        { "yacht_icon",       "Yacht_pl0" },
+        { "butcher",          "Butcher_pl0" },
+        { "MP_Mship_Heretic", "Mothership_heretic" },
+        { "MP_Mship_Tri",     "Mothership_tri" },
+        { "MP_Mship_Pir",     "Mothership_pir" },
+        { "MP_Mship_Pat",     "Mothership_pat" },
+        { "MP_Mship_Nav",     "Mothership_nav" },
+        { "MP_Mship_Ino",     "Mothership_ino" },
+        { "MP_Mship_Uss",     "Mothership_uss" },
+        { "MP_Mship_Lan",     "Mothership_lan" },
+    };
+    for (const auto& e : kExact) {
+        if (EqualsIgnoreCase(flatImg, e.icon)) {
+            CopySafeCstr(e.hull, dst, dstCap);
+            return true;
+        }
+    }
+    struct SuffixMap { const char* iconSuffix; const char* hullSuffix; };
+    static constexpr SuffixMap kSuffixes[] = {
+        { "_player",   "_pl0" },
+        { "_pirate",   "_pir0" },
+        { "_patrol",   "_pat0" },
+        { "_uss",      "_uss0" },
+        { "_triada",   "_tri0" },
+        { "_inoco",    "_ino0" },
+        { "_military", "_nav0" },
+    };
+    const size_t len = std::strlen(flatImg);
+    for (const auto& s : kSuffixes) {
+        const size_t sufLen = std::strlen(s.iconSuffix);
+        if (len > sufLen && EqualsIgnoreCase(flatImg + (len - sufLen), s.iconSuffix)) {
+            std::string mapped(flatImg, len - sufLen);
+            mapped += s.hullSuffix;
+            CopySafeCstr(mapped.c_str(), dst, dstCap);
+            return true;
+        }
+    }
+    return false;
+}
+
 void ReadShipHullTemplateSEH(void* ship, char* dst, size_t dstCap) {
     if (!dst || dstCap == 0) return;
     dst[0] = '\0';
     if (!ship) return;
     ReadEngineStringSEH(reinterpret_cast<const uint8_t*>(ship) + 0x9C, dst, dstCap);
-    // Only fall back to flat_image (+0x37C) if instance name (+0x9C) is empty or an MP_ netId override
     if (dst[0] == '\0' || std::strncmp(dst, "MP_", 3) == 0) {
+        char mapped[128] = {};
+        if (dst[0] != '\0' && LookupRuntimeHullTemplate(dst, mapped, sizeof(mapped))) {
+            CopySafeCstr(mapped, dst, dstCap);
+            return;
+        }
+        char flatBuf[128] = {};
         __try {
             const auto* bytes = reinterpret_cast<const uint8_t*>(ship);
             const char* flatImg = *reinterpret_cast<const char* const*>(bytes + 0x37C);
             if (flatImg && flatImg[0] != '\0') {
-                CopySafeCstr(flatImg, dst, dstCap);
+                CopySafeCstr(flatImg, flatBuf, sizeof(flatBuf));
             }
         } __except (EXCEPTION_EXECUTE_HANDLER) {
+            flatBuf[0] = '\0';
+        }
+        if (flatBuf[0] != '\0' && MapFlatImageToXmlHull(flatBuf, mapped, sizeof(mapped))) {
+            CopySafeCstr(mapped, dst, dstCap);
         }
     }
 }
@@ -244,8 +323,8 @@ void* ShipGetPilotSEH(void* ship) {
     }
 }
 
-bool IsPilotSidePlayerSEH(void* pilot) {
-    if (!pilot) return false;
+bool IsPilotSideNamedSEH(void* pilot, const char* targetSide) {
+    if (!pilot || !targetSide || targetSide[0] == '\0') return false;
     char sideBuf[64] = {};
     __try {
         const void* sideStr = reinterpret_cast<FnPilotGetSideName>(kAddrPilotGetSideName)(pilot);
@@ -256,7 +335,64 @@ bool IsPilotSidePlayerSEH(void* pilot) {
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
     }
-    return EqualsIgnoreCase(sideBuf, "Player");
+    return EqualsIgnoreCase(sideBuf, targetSide);
+}
+
+bool IsPilotSidePlayerSEH(void* pilot) {
+    return IsPilotSideNamedSEH(pilot, "Player");
+}
+
+int CollectLivePilotsForSideSEH(const char* sideName, void* mothership, LivePilotSlot* outSlots, int maxSlots) {
+    if (!sideName || !outSlots || maxSlots <= 0) return 0;
+    int count = 0;
+
+    auto addUnique = [&](void* pilot, void* ship, bool isMs, bool docked) {
+        if (!pilot || count >= maxSlots) return;
+        for (int i = 0; i < count; ++i) {
+            if (outSlots[i].pilot == pilot) return;
+        }
+        outSlots[count++] = LivePilotSlot{pilot, ship, isMs, docked};
+    };
+
+    if (mothership) {
+        addUnique(ShipGetPilotSEH(mothership), mothership, true, false);
+        __try {
+            void* hangar = *reinterpret_cast<void* const*>(reinterpret_cast<const uint8_t*>(mothership) + 0xF5C);
+            if (hangar) {
+                auto fnGetShip = reinterpret_cast<FnHangarGetShip>(kAddrHangarGetShip);
+                for (int32_t s = 0; s < 16; ++s) {
+                    void* ship = fnGetShip(hangar, s);
+                    if (!ship || IsDeadCarcassSEH(ship) || !IsShipCarcassSEH(ship)) continue;
+                    addUnique(ShipGetPilotSEH(ship), ship, false, true);
+                }
+            }
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+        }
+    }
+
+    __try {
+        const uintptr_t root = *reinterpret_cast<const uintptr_t*>(kAddrGlobalRoot);
+        const uintptr_t sceneMgr = root ? *reinterpret_cast<const uintptr_t*>(root + 0x18) : 0u;
+        const uintptr_t head = sceneMgr ? *reinterpret_cast<const uintptr_t*>(sceneMgr + 0x24) : 0u;
+        uintptr_t node = head ? *reinterpret_cast<const uintptr_t*>(head + 0x08) : 0u;
+        for (int guard = 0; node && guard < 4096; ++guard) {
+            const uintptr_t itemPtr = *reinterpret_cast<const uintptr_t*>(node + 0x00);
+            const uintptr_t nextNode = *reinterpret_cast<const uintptr_t*>(node + 0x08);
+            if (itemPtr) {
+                void* carcass = reinterpret_cast<void*>(itemPtr - 8u);
+                if (carcass != mothership && !IsDeadCarcassSEH(carcass) && IsShipCarcassSEH(carcass)) {
+                    void* pilot = ShipGetPilotSEH(carcass);
+                    if (pilot && IsPilotSideNamedSEH(pilot, sideName)) {
+                        addUnique(pilot, carcass, false, IsDockedCarcassSEH(carcass));
+                    }
+                }
+            }
+            node = nextNode;
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+
+    return count;
 }
 
 int CollectLivePilotsSEH(void* mothership, LivePilotSlot* outSlots, int maxSlots) {
@@ -1087,6 +1223,7 @@ bool ExportLocalPlayerFleet(FleetProfile& outProfile) {
     FleetProfile fp{};
     fp.schemaVersion = 1;
     fp.revision = 1;
+    fp.credits = 0;
     ReadTeamCreditsSEH(playerTeam, fp.credits);
 
     char msHull[128] = {};
@@ -1164,6 +1301,120 @@ bool ExportLocalPlayerFleet(FleetProfile& outProfile) {
     return true;
 }
 
+bool ReadLivePilotState(void* pilot, float& outXp,
+                        std::vector<std::string>& outPassive,
+                        std::vector<std::string>& outActive) {
+    outXp = 0.0f;
+    outPassive.clear();
+    outActive.clear();
+    if (!pilot) return false;
+
+    char passiveBuf[128][64] = {};
+    int passiveCount = 0;
+    ReadPilotXpAndPassivePerksSEH(pilot, outXp, passiveBuf, 128, passiveCount);
+    for (int k = 0; k < passiveCount; ++k) {
+        outPassive.emplace_back(passiveBuf[k]);
+    }
+
+    char activeBuf[64][64] = {};
+    int activeCount = 0;
+    CollectPilotActivePerksSEH(pilot, activeBuf, 64, activeCount);
+    std::unordered_set<std::string> seenActive;
+    for (int k = 0; k < activeCount; ++k) {
+        if (seenActive.insert(activeBuf[k]).second) {
+            outActive.emplace_back(activeBuf[k]);
+        }
+    }
+    return true;
+}
+
+bool ApplyPilotProfileToLiveShip(void* pilot, void* ship, const FleetPilotProfile& profile) {
+    if (!pilot) return false;
+    if (!profile.isMothershipPilot && ship && !profile.mountedModules.empty()) {
+        ApplyShipModulesVec(ship, profile.mountedModules);
+    }
+    for (const auto& perkName : profile.passivePerks) {
+        GrantPassivePerkSEH(pilot, perkName.c_str());
+    }
+    for (const auto& actName : profile.activePerks) {
+        GrantActivePerkSEH(pilot, actName.c_str());
+    }
+    WritePilotExperienceSEH(pilot, profile.experience);
+    return true;
+}
+
+bool ExportSideFleet(const char* sideName, void* mothershipOverride, FleetProfile& outProfile) {
+    if (!sideName || sideName[0] == '\0') return false;
+    if (EqualsIgnoreCase(sideName, "Player")) {
+        return ExportLocalPlayerFleet(outProfile);
+    }
+
+    FleetProfile fp{};
+    fp.schemaVersion = 1;
+    fp.revision = 1;
+    // Non-local teams (e.g. MP_Ally_Team) have no PlayerTeam+0x10C credits field on Host.
+    fp.credits = -1;
+    if (mothershipOverride) {
+        char hullBuf[128] = {};
+        ReadShipHullTemplateSEH(mothershipOverride, hullBuf, sizeof(hullBuf));
+        fp.mothershipHull = hullBuf;
+        fp.mothershipModules = ReadShipModulesVec(mothershipOverride);
+
+        RawInventorySlotInfo rawCargo[256] = {};
+        const int cargoCount = CollectMotherShipCargoSEH(mothershipOverride, rawCargo, 256);
+        for (int i = 0; i < cargoCount; ++i) {
+            FleetInventoryItem item{};
+            item.name = rawCargo[i].name;
+            item.isShip = rawCargo[i].isShip;
+            if (!item.isShip && rawCargo[i].isRocket && rawCargo[i].packSize > 1) {
+                item.count = std::max(1, rawCargo[i].rawCount / rawCargo[i].packSize);
+            } else {
+                item.count = rawCargo[i].rawCount;
+            }
+            fp.mothershipCargo.push_back(std::move(item));
+        }
+    }
+
+    LivePilotSlot liveSlots[32] = {};
+    const int pilotCount = CollectLivePilotsForSideSEH(sideName, mothershipOverride, liveSlots, 32);
+    for (int i = 0; i < pilotCount; ++i) {
+        const auto& slot = liveSlots[i];
+        FleetPilotProfile p{};
+        char pId[128] = {};
+        ReadEngineStringSEH(reinterpret_cast<const uint8_t*>(slot.pilot) + 0x9C, pId, sizeof(pId));
+        if (pId[0] == '\0') continue;
+        p.pilotId = pId;
+        p.isMothershipPilot = slot.isMothership;
+        p.docked = slot.docked;
+        p.dead = false;
+        if (slot.ship) {
+            char sHull[128] = {};
+            ReadShipHullTemplateSEH(slot.ship, sHull, sizeof(sHull));
+            p.shipHull = sHull;
+            if (!slot.isMothership) {
+                p.mountedModules = ReadShipModulesVec(slot.ship);
+            }
+        }
+        ReadLivePilotState(slot.pilot, p.experience, p.passivePerks, p.activePerks);
+        fp.pilots.push_back(std::move(p));
+    }
+
+    outProfile = std::move(fp);
+    return !outProfile.pilots.empty() || mothershipOverride != nullptr;
+}
+
+void RegisterRuntimeHullTemplate(const char* runtimeName, const char* xmlHull) {
+    if (!runtimeName || !runtimeName[0] || !xmlHull || !xmlHull[0]) return;
+    if (std::strncmp(xmlHull, "MP_", 3) == 0) return;
+    std::lock_guard<std::mutex> lock(g_runtimeHullMutex);
+    g_runtimeHullByTag[ToLowerKey(runtimeName)] = xmlHull;
+}
+
+void ClearRuntimeHullTemplates() {
+    std::lock_guard<std::mutex> lock(g_runtimeHullMutex);
+    g_runtimeHullByTag.clear();
+}
+
 bool ImportLocalPlayerFleet(const FleetProfile& profile) {
     void* playerTeam = nullptr;
     void* mothership = nullptr;
@@ -1172,8 +1423,10 @@ bool ImportLocalPlayerFleet(const FleetProfile& profile) {
         return false;
     }
 
-    WriteTeamCreditsSEH(playerTeam, profile.credits);
-    MpHooks::SetPlayerCreditsNative(static_cast<uint32_t>(std::max(0, profile.credits)));
+    if (profile.credits >= 0) {
+        WriteTeamCreditsSEH(playerTeam, profile.credits);
+        MpHooks::SetPlayerCreditsNative(static_cast<uint32_t>(profile.credits));
+    }
 
     if (!profile.mothershipModules.empty()) {
         ApplyShipModulesVec(mothership, profile.mothershipModules);
