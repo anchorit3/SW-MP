@@ -80,6 +80,8 @@ std::string g_activeLevelName;
 bool g_activeIsHostSide = true;
 bool g_sawLiveEnemyInContract = false;
 bool g_sawLiveMothershipInContract = false;
+bool g_sawP1MsAlive = false;
+bool g_sawP2MsAlive = false;
 ULONGLONG g_phaseStartedMs = 0;
 ULONGLONG g_lastCheckMs = 0;
 int32_t g_lastReportedClientCredits = -1;
@@ -387,9 +389,135 @@ bool EnsureContractLevelFiles() {
         return ok;
     };
 
+    static constexpr const char* kScriptRec =
+        "-- StarWolvesMP Co-op Contract Recovery: Patrol Zabezpieczajacy\r\n"
+        "MP_CONTRACT_TAG = \"coop_contract_recovery\";\r\n"
+        "MP_CONTRACT_SPAWNED = 0;\r\n"
+        "InitMap(2400, 2400, 10, 100);\r\n"
+        "InitEnvironment(\"Blue.env\");\r\n\r\n"
+        "LoadCloud(\"cl_round_l.cld\", Vector3(440, 30, 320), Vector3(0.0, -0.4, -1.0));\r\n"
+        "LoadCloud(\"cl_round_m.cld\", Vector3(-380, 20, 260), Vector3(0.5, -0.3, -0.8));\r\n\r\n"
+        "CreatePortal(\"Portal\", \" \", Vector3(0, 0, 620), Vector3(0, 0, -1));\r\n"
+        "CreatePortal(\"Portal\", \" \", Vector3(0, 0, -620), Vector3(0, 0, 1));\r\n\r\n"
+        "cr_buoy1  = CreateCarcass(\"buoy_1\", Vector3(240, 0, 120), Vector3(0, 1, 0));\r\n"
+        "cr_ast1   = CreateCarcass(\"Asteroid_01\", Vector3(-280, 12, 260), Vector3(0.4, 0.2, -0.8));\r\n"
+        "cr_wreck1 = CreateCarcass(\"Broken_station\", Vector3(360, -10, 310), Vector3(-0.6, 0.1, -0.7));\r\n\r\n"
+        "CreateNavPoint(\"Strefa Patrolu\", Vector3(0, 0, 0), \"nav_default.dds\", RGB(90, 240, 150));\r\n"
+        "CreateNavPoint(\"Wrakowisko\", Vector3(360, -10, 310), \"nav_Broken_station.dds\", RGB(220, 180, 110), cr_wreck1);\r\n\r\n"
+        "Player_Team = CreateTeam(PLAYER_TEAM);\r\n"
+        "Player_Group = Player_Team:CreateGroup(PLAYER_GROUP);\r\n"
+        "Ally_Team = CreateTeam(\"MP_Ally_Team\");\r\n"
+        "Ally_Group = Ally_Team:CreateGroup(\"MP_Ally_Group\");\r\n"
+        "Enemy_Team = CreateTeam(\"MP_Enemy_Team\");\r\n"
+        "Enemy_Group = Enemy_Team:CreateGroup(\"MP_Enemy_Group\");\r\n"
+        "SetInitTeamRelation(Player_Team, Ally_Team, RELATION_FRIEND);\r\n"
+        "SetInitTeamRelation(Ally_Team, Player_Team, RELATION_FRIEND);\r\n"
+        "SetGroupRelation(Player_Group, Ally_Group, RELATION_FRIEND);\r\n"
+        "SetGroupRelation(Ally_Group, Player_Group, RELATION_FRIEND);\r\n"
+        "SetInitTeamRelation(Player_Team, Enemy_Team, RELATION_WAR);\r\n"
+        "SetInitTeamRelation(Enemy_Team, Player_Team, RELATION_WAR);\r\n"
+        "SetInitTeamRelation(Ally_Team, Enemy_Team, RELATION_WAR);\r\n"
+        "SetInitTeamRelation(Enemy_Team, Ally_Team, RELATION_WAR);\r\n"
+        "SetGroupRelation(Player_Group, Enemy_Group, RELATION_WAR);\r\n"
+        "SetGroupRelation(Enemy_Group, Player_Group, RELATION_WAR);\r\n"
+        "SetGroupRelation(Ally_Group, Enemy_Group, RELATION_WAR);\r\n"
+        "SetGroupRelation(Enemy_Group, Ally_Group, RELATION_WAR);\r\n\r\n"
+        "AddMusicToPlayList(\"Ambient_17\");\r\n"
+        "StartPlayList();\r\n"
+        "AddMusicToBattlePlayList(\"Battle_5\");\r\n\r\n"
+        "function Case_Eject(pilot)\r\n"
+        "  local side = pilot:GetSide()\r\n"
+        "  if side == \"Player\" or side == \"MP_Ally_Team\" then\r\n"
+        "    if pilot:HavePerk(\"AI\") == TRUE then return 3 else return 1 end\r\n"
+        "  end\r\n"
+        "  if pilot:HavePerk(\"AI\") or pilot:HavePerk(\"Alien\") then return 2 end\r\n"
+        "  if RANDF(100) < 30 then return 1 else return 2 end\r\n"
+        "end\r\n\r\n"
+        "function OnStartGame()\r\n"
+        "end\r\n";
+
+    static constexpr const char* kScriptDebt =
+        "-- StarWolvesMP Co-op Contract Debt: Splata Dlugu u Gwiezdnych Wilkow\r\n"
+        "MP_CONTRACT_TAG = \"coop_contract_debt\";\r\n"
+        "MP_CONTRACT_SPAWNED = 0;\r\n"
+        "InitMap(2400, 2400, 10, 100);\r\n"
+        "InitEnvironment(\"Red.env\");\r\n\r\n"
+        "LoadCloud(\"cl_round_l.cld\", Vector3(-420, 35, 390), Vector3(0.3, -0.3, -0.9));\r\n"
+        "LoadCloud(\"as_round_l.cld\", Vector3(120, 12, 540), Vector3(0.2, 0.1, -0.9));\r\n\r\n"
+        "CreatePortal(\"Portal\", \" \", Vector3(0, 0, -620), Vector3(0, 0, 1));\r\n\r\n"
+        "cd_outpost = CreateCarcass(\"Pirate_station2\", Vector3(0, 0, 560), Vector3(0, 0, -1));\r\n"
+        "cd_ast1    = CreateCarcass(\"Asteroid_01\", Vector3(-240, 18, 460), Vector3(0.5, 0.2, -0.8));\r\n"
+        "cd_ast2    = CreateCarcass(\"Asteroid_06\", Vector3(250, -15, 480), Vector3(-0.4, 0.6, 0.5));\r\n"
+        "cd_buoy1   = CreateCarcass(\"buoy_1\", Vector3(0, 0, 300), Vector3(0, 1, 0));\r\n\r\n"
+        "CreateNavPoint(\"Eskadra Wilkow\", Vector3(0, 0, 560), \"nav_default.dds\", RGB(255, 80, 70), cd_outpost);\r\n"
+        "CreateNavPoint(\"Strefa Zbiorki\", Vector3(0, 0, 0), \"nav_default.dds\", RGB(90, 240, 150));\r\n\r\n"
+        "Player_Team = CreateTeam(PLAYER_TEAM);\r\n"
+        "Player_Group = Player_Team:CreateGroup(PLAYER_GROUP);\r\n"
+        "Ally_Team = CreateTeam(\"MP_Ally_Team\");\r\n"
+        "Ally_Group = Ally_Team:CreateGroup(\"MP_Ally_Group\");\r\n"
+        "Enemy_Team = CreateTeam(\"MP_Enemy_Team\");\r\n"
+        "Enemy_Group = Enemy_Team:CreateGroup(\"MP_Enemy_Group\");\r\n"
+        "SetInitTeamRelation(Player_Team, Ally_Team, RELATION_FRIEND);\r\n"
+        "SetInitTeamRelation(Ally_Team, Player_Team, RELATION_FRIEND);\r\n"
+        "SetGroupRelation(Player_Group, Ally_Group, RELATION_FRIEND);\r\n"
+        "SetGroupRelation(Ally_Group, Player_Group, RELATION_FRIEND);\r\n"
+        "SetInitTeamRelation(Player_Team, Enemy_Team, RELATION_WAR);\r\n"
+        "SetInitTeamRelation(Enemy_Team, Player_Team, RELATION_WAR);\r\n"
+        "SetInitTeamRelation(Ally_Team, Enemy_Team, RELATION_WAR);\r\n"
+        "SetInitTeamRelation(Enemy_Team, Ally_Team, RELATION_WAR);\r\n"
+        "SetGroupRelation(Player_Group, Enemy_Group, RELATION_WAR);\r\n"
+        "SetGroupRelation(Enemy_Group, Player_Group, RELATION_WAR);\r\n"
+        "SetGroupRelation(Ally_Group, Enemy_Group, RELATION_WAR);\r\n"
+        "SetGroupRelation(Enemy_Group, Ally_Group, RELATION_WAR);\r\n\r\n"
+        "AddMusicToPlayList(\"Ambient_18\");\r\n"
+        "StartPlayList();\r\n"
+        "AddMusicToBattlePlayList(\"Battle_1\");\r\n\r\n"
+        "function Case_Eject(pilot)\r\n"
+        "  local side = pilot:GetSide()\r\n"
+        "  if side == \"Player\" or side == \"MP_Ally_Team\" then\r\n"
+        "    if pilot:HavePerk(\"AI\") == TRUE then return 3 else return 1 end\r\n"
+        "  end\r\n"
+        "  if pilot:HavePerk(\"AI\") or pilot:HavePerk(\"Alien\") then return 2 end\r\n"
+        "  if RANDF(100) < 30 then return 1 else return 2 end\r\n"
+        "end\r\n\r\n"
+        "function OnStartGame()\r\n"
+        "end\r\n";
+
+    static constexpr const char* kLocRecPl =
+        "LOCALE_FILE\r\nFILETYPE STANDART\r\n"
+        "#M_coop_contract_recovery_name\t=\tPatrol Zabezpieczajacy\r\n"
+        "#M_coop_contract_recovery_sector\t=\tKorynt\r\n"
+        "#M_coop_contract_recovery_system\t=\tKorynt\r\n"
+        "#M_coop_contract_recovery_short_desc\t=\tLatwy kontrakt ratunkowy.\r\n"
+        "#M_coop_contract_recovery_desc\t=\tUsun trzech zwiadowcow piratow ze szlaku handlowego.\r\n";
+    static constexpr const char* kLocRecEn =
+        "LOCALE_FILE\r\nFILETYPE STANDART\r\n"
+        "#M_coop_contract_recovery_name\t=\tSecurity Patrol\r\n"
+        "#M_coop_contract_recovery_sector\t=\tCorinth\r\n"
+        "#M_coop_contract_recovery_system\t=\tCorinth\r\n"
+        "#M_coop_contract_recovery_short_desc\t=\tEasy recovery contract.\r\n"
+        "#M_coop_contract_recovery_desc\t=\tClear three pirate scouts from the trade lane.\r\n";
+
+    static constexpr const char* kLocDebtPl =
+        "LOCALE_FILE\r\nFILETYPE STANDART\r\n"
+        "#M_coop_contract_debt_name\t=\tSplata Dlugu: Eskadra Wilkow\r\n"
+        "#M_coop_contract_debt_sector\t=\tCzerwona Rubiez\r\n"
+        "#M_coop_contract_debt_system\t=\tCzerwona Rubiez\r\n"
+        "#M_coop_contract_debt_short_desc\t=\tZlecenie zerujace caly dlug.\r\n"
+        "#M_coop_contract_debt_desc\t=\tPokonaj eskadre piratow, aby wyzerowac dlug u Gwiezdnych Wilkow.\r\n";
+    static constexpr const char* kLocDebtEn =
+        "LOCALE_FILE\r\nFILETYPE STANDART\r\n"
+        "#M_coop_contract_debt_name\t=\tDebt Repayment: Wolf Squadron\r\n"
+        "#M_coop_contract_debt_sector\t=\tRed Frontier\r\n"
+        "#M_coop_contract_debt_system\t=\tRed Frontier\r\n"
+        "#M_coop_contract_debt_short_desc\t=\tClears all debt upon victory.\r\n"
+        "#M_coop_contract_debt_desc\t=\tDefeat the pirate squadron to wipe your debt with the Star Wolves.\r\n";
+
     const bool ok1 = writeOne("coop_contract_01", kScript01, kLoc01Pl, kLoc01En);
     const bool ok2 = writeOne("coop_contract_02", kScript02, kLoc02Pl, kLoc02En);
-    return ok1 && ok2;
+    const bool ok3 = writeOne("coop_contract_recovery", kScriptRec, kLocRecPl, kLocRecEn);
+    const bool ok4 = writeOne("coop_contract_debt", kScriptDebt, kLocDebtPl, kLocDebtEn);
+    return ok1 && ok2 && ok3 && ok4;
 }
 
 bool IsLuaStateAliveSEH() {
@@ -697,6 +825,8 @@ void AbortActiveContract(const char* reason) {
         g_expectedEnemyNetIds.clear();
         g_sawLiveEnemyInContract = false;
         g_sawLiveMothershipInContract = false;
+        g_sawP1MsAlive = false;
+        g_sawP2MsAlive = false;
         g_lastReportedClientCredits = -1;
         g_lastSentClientCredits = -1;
     }
@@ -910,8 +1040,13 @@ void SpawnActiveContractEntities() {
     applyFleet(saveSnap.player1Fleet);
     applyFleet(saveSnap.player2Fleet);
 
-    const bool sawMs = IsCarcassAliveAndNotDyingSEH(ms1) ||
-                       IsCarcassAliveAndNotDyingSEH(FindCarcassByExactNameSEH("MP_2001"));
+    void* ms2 = FindCarcassByExactNameSEH("MP_2001");
+    if (!ms2) {
+        return;
+    }
+    const bool p1MsAlive = IsCarcassAliveAndNotDyingSEH(ms1);
+    const bool p2MsAlive = IsCarcassAliveAndNotDyingSEH(ms2);
+    const bool sawMs = p1MsAlive || p2MsAlive;
     const ULONGLONG now = GetTickCount64();
     {
         std::lock_guard<std::mutex> lock(g_mutex);
@@ -919,6 +1054,8 @@ void SpawnActiveContractEntities() {
         g_expectedEnemyNetIds = std::move(expectedEnemies);
         g_sawLiveEnemyInContract = !g_expectedEnemyNetIds.empty();
         g_sawLiveMothershipInContract = sawMs;
+        g_sawP1MsAlive = p1MsAlive;
+        g_sawP2MsAlive = p2MsAlive;
         if (!isHostSide) {
             g_lastSentClientCredits = localCredits;
         }
@@ -930,6 +1067,13 @@ void SpawnActiveContractEntities() {
                 contract->contractId.c_str(), saveSnap.revision,
                 saveSnap.player1Fleet.credits, saveSnap.player2Fleet.credits,
                 contract->enemies.size());
+}
+
+bool IsAutomatedTestMode() {
+    char b1[16] = {};
+    char b2[16] = {};
+    return (GetEnvironmentVariableA("SW_MP_CAMPAIGN_MVP_TEST", b1, sizeof(b1)) > 0 && b1[0] != '\0') ||
+           (GetEnvironmentVariableA("SW_MP_STEP4_TEST", b2, sizeof(b2)) > 0 && b2[0] != '\0');
 }
 
 void CompleteActiveContractVictory() {
@@ -948,6 +1092,8 @@ void CompleteActiveContractVictory() {
     const ContractDefinition* contract = FindContractById(contractId);
     if (!contract) return;
 
+    const auto driftingPods = EscapePodHooks::GetActiveDriftingPods();
+
     void* ms1 = FindCarcassByExactNameSEH("MP_1001");
     void* ms2 = FindCarcassByExactNameSEH("MP_2001");
 
@@ -964,13 +1110,16 @@ void CompleteActiveContractVictory() {
         if (ok2) RestoreKnownXmlHulls(expP2);
     }
 
+    const bool isDebtContract = (contract->kind == ContractKind::DebtRepayment);
     ApplyContractVictory(saveSnap, contract->contractId, contract->rewardCreditsTotal,
-                         ok1 ? &expP1 : nullptr, (ok2 || clientCr >= 0) ? &expP2 : nullptr);
+                         ok1 ? &expP1 : nullptr, (ok2 || clientCr >= 0) ? &expP2 : nullptr,
+                         isDebtContract);
     saveSnap.lastSyncedRevision = saveSnap.revision;
 
     if (!savePath.empty()) {
         SaveCoopCampaignToFile(savePath, saveSnap);
     }
+    EscapePodHooks::ResetState();
 
     {
         std::lock_guard<std::mutex> lock(g_mutex);
@@ -983,22 +1132,26 @@ void CompleteActiveContractVictory() {
 
     const int32_t half1 = contract->rewardCreditsTotal / 2;
     const int32_t half2 = contract->rewardCreditsTotal - half1;
-    MP_LOG_INFO("[CAMPAIGN] Contract '%s' VICTORY! Saved rev=%u (P1=%d Cr [+%d], P2=%d Cr [+%d])",
+    MP_LOG_INFO("[CAMPAIGN] Contract '%s' VICTORY! Saved rev=%u (P1=%d Cr [+%d], P2=%d Cr [+%d], autoRescuedPods=%zu, debtCleared=%d)",
                 contract->contractId.c_str(), saveSnap.revision,
                 saveSnap.player1Fleet.credits, half1,
-                saveSnap.player2Fleet.credits, half2);
+                saveSnap.player2Fleet.credits, half2,
+                driftingPods.size(), isDebtContract ? 1 : 0);
 
     if (MpSession::IsHostSyncActive()) {
         BroadcastSaveToClient(saveSnap);
         MpSession::SendCampaignContractResult(true, saveSnap.revision, half2, contract->contractId.c_str());
     }
 
-    // Show non-blocking summary only in interactive play (not E2E automated exit)
-    char envBuf[16] = {};
-    const bool automated = (GetEnvironmentVariableA("SW_MP_CAMPAIGN_MVP_TEST", envBuf, sizeof(envBuf)) > 0 && envBuf[0] != '\0');
-    if (!automated) {
+    if (!IsAutomatedTestMode()) {
         char lua[512] = {};
-        if (half1 == half2) {
+        if (isDebtContract) {
+            std::snprintf(
+                lua, sizeof(lua),
+                "if ShowMsgBox then ShowMsgBox(\"DLUG SPLACONY\", "
+                "\"%s ukonczony!|Dlug wyzerowany, zwrot za amunicje: P1 +%d Cr, P2 +%d Cr.|Zapis: rev %u\", nil, nil) end\n",
+                EscapeLuaString(contract->title).c_str(), half1, half2, saveSnap.revision);
+        } else if (half1 == half2) {
             std::snprintf(
                 lua, sizeof(lua),
                 "if ShowMsgBox then ShowMsgBox(\"KONTRAKT WYKONANY\", "
@@ -1015,44 +1168,88 @@ void CompleteActiveContractVictory() {
     }
 }
 
-void CompleteActiveContractDefeat() {
+void CompleteActiveContractDefeat(bool p1BaseDestroyed, bool p2BaseDestroyed, bool isRetreat) {
     std::string contractId;
     std::wstring savePath;
     CoopCampaignSave saveSnap;
+    int32_t clientCr = -1;
     {
         std::lock_guard<std::mutex> lock(g_mutex);
         if (g_phase != ContractPhase::Active) return;
         contractId = g_activeContractId;
         savePath = g_activeSavePath;
-        g_activeSave.activeContractId.clear();
-        ++g_activeSave.revision;
-        g_activeSave.lastSyncedRevision = g_activeSave.revision;
         saveSnap = g_activeSave;
-        g_phase = ContractPhase::Completed;
+        clientCr = g_lastReportedClientCredits;
     }
 
-    const ContractDefinition* contract = FindContractById(contractId);
-    const std::string title = contract ? contract->title : contractId;
+    const auto livePods = EscapePodHooks::GetActiveDriftingPods();
+    ContractDefeatInput input{};
+    input.contractId = contractId;
+    input.player1BaseDestroyed = p1BaseDestroyed;
+    input.player2BaseDestroyed = p2BaseDestroyed;
+    input.isRetreat = isRetreat;
+    for (const auto& pod : livePods) {
+        input.driftingPods.push_back(DriftingPodRecord{ pod.ownerTeam, pod.pilotId });
+    }
+
+    void* ms1 = FindCarcassByExactNameSEH("MP_1001");
+    void* ms2 = FindCarcassByExactNameSEH("MP_2001");
+    FleetProfile expP1{};
+    FleetProfile expP2{};
+    const bool ok1 = FleetTransfer::ExportSideFleet("Player", ms1, expP1);
+    const bool ok2 = FleetTransfer::ExportSideFleet("MP_Ally_Team", ms2, expP2);
+    if (clientCr >= 0) {
+        expP2.credits = clientCr;
+    }
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        if (ok1) RestoreKnownXmlHulls(expP1);
+        if (ok2) RestoreKnownXmlHulls(expP2);
+    }
+
+    const ContractDefeatSummary summary = ApplyContractDefeat(
+        saveSnap, input, ok1 ? &expP1 : nullptr, (ok2 || clientCr >= 0) ? &expP2 : nullptr);
+    saveSnap.lastSyncedRevision = saveSnap.revision;
+
     if (!savePath.empty()) {
         SaveCoopCampaignToFile(savePath, saveSnap);
     }
-    MP_LOG_INFO("[CAMPAIGN] Contract '%s' DEFEAT! Both Motherships lost. Saved rev=%u",
-                contractId.c_str(), saveSnap.revision);
+    EscapePodHooks::ResetState();
+
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        g_activeSave = saveSnap;
+        g_phase = ContractPhase::Completed;
+    }
+
+    WriteLocalPlayerCreditsSEH(saveSnap.player1Fleet.credits);
+    MpHooks::SetPlayerCreditsNative(static_cast<uint32_t>(std::max(0, saveSnap.player1Fleet.credits)));
+
+    const ContractDefinition* contract = FindContractById(contractId);
+    const std::string title = contract ? contract->title : contractId;
+    MP_LOG_INFO("[CAMPAIGN] Contract '%s' %s! Saved rev=%u (p1Lost=%d p2Lost=%d rebuild=%d/%d debt=%d/%d lostPods=%d)",
+                contractId.c_str(), isRetreat ? "RETREAT" : "DEFEAT", saveSnap.revision,
+                p1BaseDestroyed ? 1 : 0, p2BaseDestroyed ? 1 : 0,
+                summary.player1RebuildCost, summary.player2RebuildCost,
+                saveSnap.player1Debt, saveSnap.player2Debt,
+                summary.lostPilotsCount);
 
     if (MpSession::IsHostSyncActive()) {
         BroadcastSaveToClient(saveSnap);
         MpSession::SendCampaignContractResult(false, saveSnap.revision, 0, contractId.c_str());
     }
 
-    char envBuf[16] = {};
-    const bool automated = (GetEnvironmentVariableA("SW_MP_CAMPAIGN_MVP_TEST", envBuf, sizeof(envBuf)) > 0 && envBuf[0] != '\0');
-    if (!automated) {
+    if (!IsAutomatedTestMode()) {
         char lua[512] = {};
         std::snprintf(
             lua, sizeof(lua),
-            "if ShowMsgBox then ShowMsgBox(\"KONTRAKT PRZEGRANY\", "
-            "\"%s nieudany - obie bazy utracone.|Zapis kampanii: rev %u\", nil, nil) end\n",
-            EscapeLuaString(title).c_str(), saveSnap.revision);
+            "if ShowMsgBox then ShowMsgBox(\"%s\", "
+            "\"%s nieudany.|Odbudowa: P1 %d Cr (dlug %d), P2 %d Cr (dlug %d).|Utraceni piloci: %d.|Zapis: rev %u\", nil, nil) end\n",
+            isRetreat ? "ODWROT" : "KONTRAKT PRZEGRANY",
+            EscapeLuaString(title).c_str(),
+            summary.player1RebuildCost, saveSnap.player1Debt,
+            summary.player2RebuildCost, saveSnap.player2Debt,
+            summary.lostPilotsCount, saveSnap.revision);
         MpHooks::RunLuaString(lua);
     }
 }
@@ -1270,6 +1467,293 @@ void Tick() {
 
 } // namespace CampaignMvpTest
 
+namespace Step4DefeatTest {
+
+enum class Stage {
+    Inactive = 0,
+    WaitInitialBoot,
+    WaitC1Active,
+    HitAceAndWaitPod,
+    WaitAcePodAndKillMs1,
+    WaitDefeatSaved,
+    WaitDebtActive,
+    HitCorsairAndWaitPod,
+    WaitCorsairPodAndKillEnemies,
+    WaitDebtVictorySaved,
+    Done,
+};
+
+bool IsEnabled() {
+    static int s_enabled = -1;
+    if (s_enabled < 0) {
+        char buf[16] = {};
+        s_enabled = (GetEnvironmentVariableA("SW_MP_STEP4_TEST", buf, sizeof(buf)) > 0 &&
+                     std::strcmp(buf, "1") == 0) ? 1 : 0;
+    }
+    return s_enabled == 1;
+}
+
+Stage g_stage = Stage::Inactive;
+ULONGLONG g_stageAtMs = 0;
+std::wstring g_savePath;
+
+void Fail(const char* reason) {
+    MP_LOG_ERROR("[STEP4-E2E] RESULT: FAIL - %s", reason ? reason : "unknown");
+    g_stage = Stage::Done;
+    ExitProcess(1);
+}
+
+bool HasDriftingPod(const char* pilotId) {
+    const auto pods = EscapePodHooks::GetActiveDriftingPods();
+    for (const auto& p : pods) {
+        if (EqualsIgnoreCase(p.pilotId.c_str(), pilotId)) return true;
+    }
+    return false;
+}
+
+const FleetPilotProfile* FindPilot(const FleetProfile& fp, const char* pilotId) {
+    for (const auto& p : fp.pilots) {
+        if (EqualsIgnoreCase(p.pilotId.c_str(), pilotId)) return &p;
+    }
+    return nullptr;
+}
+
+void Tick() {
+    if (!IsEnabled()) return;
+    const ULONGLONG now = GetTickCount64();
+
+    if (g_stage == Stage::Inactive) {
+        g_savePath = GetDllDirectoryPath() + L"\\step4_defeat_test.save";
+        DeleteFileW(g_savePath.c_str());
+        CoopCampaignSave starter = CreateStarterCampaignSave("step4_e2e", "Player1", "Player2");
+        starter.player1Fleet.credits = 5000;
+        starter.player2Fleet.credits = 5000;
+        starter.player1Fleet.mothershipModules = { "turret_bg1", "turret_bg1", "turret_bg1", "turret_bg1" };
+        starter.player2Fleet.mothershipModules = { "turret_bg1", "turret_bg1", "turret_bg1", "turret_bg1" };
+        starter.player1Fleet.mothershipCargo = { { "ac2", 2, false } };
+        starter.player1Fleet.portStorage = { { "lc2", 1, false } };
+        starter.player2Fleet.mothershipCargo = { { "vc1", 1, false } };
+        starter.player2Fleet.portStorage = { { "ecm1", 1, false } };
+        if (!SaveCoopCampaignToFile(g_savePath, starter)) {
+            Fail("Could not write starter step4_defeat_test.save");
+            return;
+        }
+        g_stage = Stage::WaitInitialBoot;
+        g_stageAtMs = now;
+        MP_LOG_INFO("[STEP4-E2E] Starting automated Step 4 test (save=%ls)", g_savePath.c_str());
+    }
+
+    if (g_stage >= Stage::HitAceAndWaitPod && g_stage < Stage::Done &&
+        MpHooks::GetCurrentPauseMode() <= 0) {
+        MpHooks::ApplyRemotePause(1);
+    }
+
+    switch (g_stage) {
+    case Stage::WaitInitialBoot:
+        if (MpHooks::IsEmptyArenaMapLoaded() && MpHooks::IsArenaReadyForSpawn()) {
+            if (!StartContract("coop_contract_01", g_savePath, true)) {
+                Fail("Failed to launch coop_contract_01");
+                return;
+            }
+            g_stage = Stage::WaitC1Active;
+            g_stageAtMs = now;
+        } else if (now - g_stageAtMs > 25000u) {
+            Fail("Timed out waiting for initial mp_arena boot");
+        }
+        break;
+
+    case Stage::WaitC1Active: {
+        ContractPhase phase;
+        {
+            std::lock_guard<std::mutex> lock(g_mutex);
+            phase = g_phase;
+        }
+        if (phase == ContractPhase::Active) {
+            g_stage = Stage::HitAceAndWaitPod;
+            g_stageAtMs = now;
+        } else if (now - g_stageAtMs > 25000u) {
+            Fail("Timed out waiting for coop_contract_01 Active");
+        }
+        break;
+    }
+
+    case Stage::HitAceAndWaitPod: {
+        MpHooks::ApplyRemotePause(1);
+        void* acePilot = nullptr;
+        void* aceShip = FindShipAndPilotByIdSEH("Ace", &acePilot);
+        if (!aceShip) {
+            Fail("Could not find Ace ship in coop_contract_01");
+            return;
+        }
+        ApplyShipDamageSEH(aceShip, 99999.0f, 3u);
+        MP_LOG_INFO("[STEP4-E2E] Hit Ace lethally; waiting for RescuePod ejection");
+        g_stage = Stage::WaitAcePodAndKillMs1;
+        g_stageAtMs = now;
+        break;
+    }
+
+    case Stage::WaitAcePodAndKillMs1: {
+        MpHooks::ApplyRemotePause(1);
+        if (HasDriftingPod("Ace")) {
+            void* ms1 = FindCarcassByExactNameSEH("MP_1001");
+            if (!ms1) {
+                Fail("Could not find MP_1001 to trigger single-base defeat");
+                return;
+            }
+            ApplyShipDamageSEH(ms1, 99999.0f, 3u);
+            MP_LOG_INFO("[STEP4-E2E] Ace pod drifting; destroyed ONLY P1 Mothership (MP_1001)");
+            g_stage = Stage::WaitDefeatSaved;
+            g_stageAtMs = now;
+        } else if (now - g_stageAtMs > 15000u) {
+            Fail("Timed out waiting for Ace drifting RescuePod");
+        }
+        break;
+    }
+
+    case Stage::WaitDefeatSaved: {
+        ContractPhase phase;
+        {
+            std::lock_guard<std::mutex> lock(g_mutex);
+            phase = g_phase;
+        }
+        if (phase == ContractPhase::Completed) {
+            CoopCampaignSave saved{};
+            if (!LoadCoopCampaignFromFile(g_savePath, saved)) {
+                Fail("Could not reload step4_defeat_test.save after defeat");
+                return;
+            }
+            const auto* ace = FindPilot(saved.player1Fleet, "Ace");
+            const auto* cor = FindPilot(saved.player1Fleet, "Corsair");
+            if (HasCompletedContract(saved, "coop_contract_01") ||
+                !saved.player1Fleet.mothershipCargo.empty() ||
+                saved.player1Fleet.portStorage.size() != 1 ||
+                saved.player2Fleet.mothershipCargo.size() != 1 ||
+                saved.player2Fleet.portStorage.size() != 1 ||
+                !ace || !ace->dead || !cor || cor->dead ||
+                saved.player1Fleet.credits != 0 || saved.player1Debt <= 0 || saved.player2Debt != 0) {
+                MP_LOG_ERROR("[STEP4-E2E] Defeat save check failed: p1Cr=%d p1Debt=%d p2Debt=%d p1Cargo=%zu p1Port=%zu p2Cargo=%zu p2Port=%zu aceDead=%d corDead=%d",
+                             saved.player1Fleet.credits, saved.player1Debt, saved.player2Debt,
+                             saved.player1Fleet.mothershipCargo.size(), saved.player1Fleet.portStorage.size(),
+                             saved.player2Fleet.mothershipCargo.size(), saved.player2Fleet.portStorage.size(),
+                             (ace && ace->dead) ? 1 : 0, (cor && cor->dead) ? 1 : 0);
+                Fail("Defeat save assertions failed");
+                return;
+            }
+            MP_LOG_INFO("[STEP4-E2E] Defeat verified: rev=%u P1Cr=0 P1Debt=%d P2Debt=0 Ace=dead Corsair=alive P1Cargo=0 P1Port=1 P2Cargo=1",
+                        saved.revision, saved.player1Debt);
+
+            if (StartContract("coop_contract_01", g_savePath, true)) {
+                Fail("Debt lock failed: coop_contract_01 was allowed while player1Debt > 0");
+                return;
+            }
+            MP_LOG_INFO("[STEP4-E2E] Debt lock verified: coop_contract_01 blocked; launching coop_contract_debt");
+            if (!StartContract("coop_contract_debt", g_savePath, true)) {
+                Fail("Failed to launch coop_contract_debt");
+                return;
+            }
+            g_stage = Stage::WaitDebtActive;
+            g_stageAtMs = now;
+        } else if (now - g_stageAtMs > 15000u) {
+            Fail("Timed out waiting for single-base defeat save");
+        }
+        break;
+    }
+
+    case Stage::WaitDebtActive: {
+        ContractPhase phase;
+        {
+            std::lock_guard<std::mutex> lock(g_mutex);
+            phase = g_phase;
+        }
+        if (phase == ContractPhase::Active) {
+            g_stage = Stage::HitCorsairAndWaitPod;
+            g_stageAtMs = now;
+        } else if (now - g_stageAtMs > 25000u) {
+            Fail("Timed out waiting for coop_contract_debt Active");
+        }
+        break;
+    }
+
+    case Stage::HitCorsairAndWaitPod: {
+        MpHooks::ApplyRemotePause(1);
+        void* corPilot = nullptr;
+        void* corShip = FindShipAndPilotByIdSEH("Corsair", &corPilot);
+        if (!corShip) {
+            Fail("Could not find Corsair ship in coop_contract_debt");
+            return;
+        }
+        ApplyShipDamageSEH(corShip, 99999.0f, 3u);
+        MP_LOG_INFO("[STEP4-E2E] Hit Corsair lethally; waiting for RescuePod ejection");
+        g_stage = Stage::WaitCorsairPodAndKillEnemies;
+        g_stageAtMs = now;
+        break;
+    }
+
+    case Stage::WaitCorsairPodAndKillEnemies: {
+        MpHooks::ApplyRemotePause(1);
+        if (HasDriftingPod("Corsair")) {
+            std::vector<uint32_t> enemies;
+            {
+                std::lock_guard<std::mutex> lock(g_mutex);
+                enemies = g_expectedEnemyNetIds;
+            }
+            for (uint32_t netId : enemies) {
+                char tag[32] = {};
+                std::snprintf(tag, sizeof(tag), "MP_%u", netId);
+                void* e = FindCarcassByExactNameSEH(tag);
+                if (e) ApplyShipDamageSEH(e, 99999.0f, 3u);
+            }
+            MP_LOG_INFO("[STEP4-E2E] Corsair pod drifting; eliminated all %zu enemies for victory auto-rescue", enemies.size());
+            g_stage = Stage::WaitDebtVictorySaved;
+            g_stageAtMs = now;
+        } else if (now - g_stageAtMs > 15000u) {
+            Fail("Timed out waiting for Corsair drifting RescuePod");
+        }
+        break;
+    }
+
+    case Stage::WaitDebtVictorySaved: {
+        ContractPhase phase;
+        {
+            std::lock_guard<std::mutex> lock(g_mutex);
+            phase = g_phase;
+        }
+        if (phase == ContractPhase::Completed) {
+            CoopCampaignSave saved{};
+            if (!LoadCoopCampaignFromFile(g_savePath, saved)) {
+                Fail("Could not reload step4_defeat_test.save after debt victory");
+                return;
+            }
+            const auto* ace = FindPilot(saved.player1Fleet, "Ace");
+            const auto* cor = FindPilot(saved.player1Fleet, "Corsair");
+            if (saved.player1Debt != 0 || saved.player2Debt != 0 ||
+                !ace || !ace->dead || !cor || cor->dead ||
+                saved.player1Fleet.credits != 2000) {
+                MP_LOG_ERROR("[STEP4-E2E] Debt victory check failed: p1Cr=%d p1Debt=%d p2Debt=%d aceDead=%d corDead=%d",
+                             saved.player1Fleet.credits, saved.player1Debt, saved.player2Debt,
+                             (ace && ace->dead) ? 1 : 0, (cor && cor->dead) ? 1 : 0);
+                Fail("Debt victory assertions failed");
+                return;
+            }
+            MP_LOG_INFO("[STEP4-E2E] RESULT: PASS (rev=%u, debt=0/0, P1Cr=2000, Ace=dead, Corsair=auto-rescued)",
+                        saved.revision);
+            g_stage = Stage::Done;
+            ExitProcess(0);
+        } else if (now - g_stageAtMs > 15000u) {
+            Fail("Timed out waiting for debt repayment victory save");
+        }
+        break;
+    }
+
+    case Stage::Done:
+    case Stage::Inactive:
+    default:
+        break;
+    }
+}
+
+} // namespace Step4DefeatTest
+
 bool StartContractInternal(const std::string& contractId,
                            const std::wstring& savePath,
                            bool isHostSide,
@@ -1300,6 +1784,13 @@ bool StartContractInternal(const std::string& contractId,
             return false;
         }
         MP_LOG_INFO("[CAMPAIGN] Created starter campaign save at %ls", savePath.c_str());
+    }
+
+    if (isHostSide && (save.player1Debt > 0 || save.player2Debt > 0) &&
+        contract->kind != ContractKind::DebtRepayment) {
+        MP_LOG_ERROR("[CAMPAIGN] Cannot start '%s': active debt (P1=%d, P2=%d) requires 'coop_contract_debt'",
+                     contract->contractId.c_str(), save.player1Debt, save.player2Debt);
+        return false;
     }
 
     if (isHostSide && save.activeContractId != contract->contractId) {
@@ -1334,9 +1825,13 @@ bool StartContractInternal(const std::string& contractId,
         g_spawnedHullByPilotId.clear();
         g_sawLiveEnemyInContract = false;
         g_sawLiveMothershipInContract = false;
+        g_sawP1MsAlive = false;
+        g_sawP2MsAlive = false;
         g_lastReportedClientCredits = -1;
         g_lastSentClientCredits = -1;
     }
+
+    EscapePodHooks::ResetState();
 
     if (!LoadNamedLevelSEH(contract->levelName.c_str())) {
         AbortActiveContract("LoadNamedLevelSEH failed");
@@ -1365,7 +1860,7 @@ bool Install() {
     EnsureContractLevelFiles();
     EscapePodHooks::SetPermadeathCallback(&OnCampaignPilotPermadeath);
     g_installed = true;
-    MP_LOG_INFO("[CAMPAIGN] CampaignHooks installed (2 loose contracts ready)");
+    MP_LOG_INFO("[CAMPAIGN] CampaignHooks installed (%zu loose contracts ready)", GetContractCatalog().size());
     return true;
 }
 
@@ -1387,6 +1882,17 @@ void Shutdown() {
 
 bool StartContract(const std::string& contractId, const std::wstring& savePath, bool isHostSide) {
     return StartContractInternal(contractId, savePath, isHostSide, true);
+}
+
+bool RequestRetreat() {
+    bool canRetreat = false;
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        canRetreat = (g_phase == ContractPhase::Active && g_activeIsHostSide);
+    }
+    if (!canRetreat) return false;
+    CompleteActiveContractDefeat(false, false, true);
+    return true;
 }
 
 void Tick() {
@@ -1411,6 +1917,8 @@ void Tick() {
     ULONGLONG lastCheckMs = 0;
     bool sawLiveEnemy = false;
     bool sawLiveMs = false;
+    bool sawP1Ms = false;
+    bool sawP2Ms = false;
     std::vector<uint32_t> expectedEnemies;
     {
         std::lock_guard<std::mutex> lock(g_mutex);
@@ -1420,6 +1928,8 @@ void Tick() {
         lastCheckMs = g_lastCheckMs;
         sawLiveEnemy = g_sawLiveEnemyInContract;
         sawLiveMs = g_sawLiveMothershipInContract;
+        sawP1Ms = g_sawP1MsAlive;
+        sawP2Ms = g_sawP2MsAlive;
         if (phase == ContractPhase::Active && isHostSide) {
             expectedEnemies = g_expectedEnemyNetIds;
         }
@@ -1470,10 +1980,12 @@ void Tick() {
             if (sawLiveMs) {
                 void* ms1 = FindCarcassByExactNameSEH("MP_1001");
                 void* ms2 = FindCarcassByExactNameSEH("MP_2001");
-                const bool anyMsAlive = (ms1 && IsCarcassAliveAndNotDyingSEH(ms1)) ||
-                                        (ms2 && IsCarcassAliveAndNotDyingSEH(ms2));
-                if (!anyMsAlive) {
-                    CompleteActiveContractDefeat();
+                const bool p1Alive = (ms1 && IsCarcassAliveAndNotDyingSEH(ms1));
+                const bool p2Alive = (ms2 && IsCarcassAliveAndNotDyingSEH(ms2));
+                const bool p1Lost = sawP1Ms && !p1Alive;
+                const bool p2Lost = sawP2Ms && !p2Alive;
+                if (p1Lost || p2Lost) {
+                    CompleteActiveContractDefeat(p1Lost, p2Lost, false);
                     return;
                 }
             }
@@ -1494,10 +2006,9 @@ void Tick() {
         }
     }
 
-    // 2. Automated two-process MVP E2E test
     CampaignMvpTest::Tick();
+    Step4DefeatTest::Tick();
 
-    // 3. Opt-in manual hotkeys (SW_MP_CAMPAIGN_HOTKEYS=1), focused Host/offline only
     static int s_hotkeysEnabled = -1;
     if (s_hotkeysEnabled < 0) {
         char buf[16] = {};
@@ -1506,13 +2017,15 @@ void Tick() {
     }
     if (s_hotkeysEnabled == 1 &&
         CampaignMvpTest::GetMode() == CampaignMvpTest::Mode::None &&
+        !Step4DefeatTest::IsEnabled() &&
         !MpSession::IsClientSyncActive() &&
         IsGameWindowFocused()) {
-        static bool s_prevF5 = false, s_prevF6 = false, s_prevF7 = false;
+        static bool s_prevF5 = false, s_prevF6 = false, s_prevF7 = false, s_prevF8 = false;
         const bool ctrl = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
         const bool f5 = ctrl && ((GetAsyncKeyState(VK_F5) & 0x8000) != 0);
         const bool f6 = ctrl && ((GetAsyncKeyState(VK_F6) & 0x8000) != 0);
         const bool f7 = ctrl && ((GetAsyncKeyState(VK_F7) & 0x8000) != 0);
+        const bool f8 = ctrl && ((GetAsyncKeyState(VK_F8) & 0x8000) != 0);
 
         ContractPhase curPhase;
         {
@@ -1549,9 +2062,13 @@ void Tick() {
                 }
             }
         }
+        if (f8 && !s_prevF8 && curPhase == ContractPhase::Active) {
+            RequestRetreat();
+        }
         s_prevF5 = f5;
         s_prevF6 = f6;
         s_prevF7 = f7;
+        s_prevF8 = f8;
     }
 }
 

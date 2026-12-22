@@ -7,14 +7,28 @@
 #include <string>
 
 int main() {
-    // 1. Contract catalog sanity
+    // 1. Contract catalog sanity (2 standard + recovery + debt repayment)
     const auto& catalog = swmp::GetContractCatalog();
-    assert(catalog.size() == 2);
+    assert(catalog.size() == 4);
     const auto* c1 = swmp::FindContractById("coop_contract_01");
     const auto* c2 = swmp::FindContractById("coop_contract_02");
-    assert(c1 != nullptr && c1->enemies.size() == 4 && c1->rewardCreditsTotal == 30000);
-    assert(c2 != nullptr && c2->enemies.size() == 5 && c2->rewardCreditsTotal == 50000);
+    const auto* cRec = swmp::FindContractById("coop_contract_recovery");
+    const auto* cDebt = swmp::FindContractById("coop_contract_debt");
+    assert(c1 != nullptr && c1->enemies.size() == 4 && c1->rewardCreditsTotal == 30000 && c1->kind == swmp::ContractKind::Standard);
+    assert(c2 != nullptr && c2->enemies.size() == 5 && c2->rewardCreditsTotal == 50000 && c2->kind == swmp::ContractKind::Standard);
+    assert(cRec != nullptr && cRec->enemies.size() == 3 && cRec->kind == swmp::ContractKind::RecoveryEasy && cRec->repeatable);
+    assert(cDebt != nullptr && cDebt->enemies.size() == 6 && cDebt->kind == swmp::ContractKind::DebtRepayment && cDebt->repeatable);
     assert(c2->prerequisiteContractId == "coop_contract_01");
+
+    // Availability matrix (no debt vs active debt)
+    assert(swmp::IsContractAvailable(*c1, false, {}));
+    assert(!swmp::IsContractAvailable(*c2, false, {}));
+    assert(swmp::IsContractAvailable(*c2, false, { "coop_contract_01" }));
+    assert(swmp::IsContractAvailable(*cRec, false, { "coop_contract_01", "coop_contract_02" }));
+    assert(!swmp::IsContractAvailable(*cDebt, false, {}));
+    assert(!swmp::IsContractAvailable(*c1, true, {}));
+    assert(!swmp::IsContractAvailable(*cRec, true, {}));
+    assert(swmp::IsContractAvailable(*cDebt, true, {}));
 
     // 2. Starter save + round-trip serialization + atomic file I/O
     swmp::CoopCampaignSave save = swmp::CreateStarterCampaignSave("cmp_test", "Dawid", "Arek");
@@ -129,6 +143,74 @@ int main() {
     assert(afterDeath.player1Fleet.credits == 2000 + 15000);
     assert(afterDeath.player2Fleet.credits == p2Before + 15001);
     assert(afterDeath.player1Fleet.mothershipCargo.empty());
+
+    // 7. Step 4 defeat rules: single-base loss, cargo wipe vs safe portStorage, drifting pods, debt & repayment
+    swmp::CoopCampaignSave defSave = swmp::CreateStarterCampaignSave("step4_unit", "P1", "P2");
+    defSave.player1Fleet.credits = 5000;
+    defSave.player2Fleet.credits = 5000;
+    defSave.player1Fleet.mothershipModules = { "turret_bg1", "turret_bg1", "turret_bg1", "turret_bg1" };
+    defSave.player2Fleet.mothershipModules = { "turret_bg1", "turret_bg1", "turret_bg1", "turret_bg1" };
+    defSave.player1Fleet.mothershipCargo = { { "ac2", 2, false } };
+    defSave.player1Fleet.portStorage = { { "lc2", 1, false } };
+    defSave.player2Fleet.mothershipCargo = { { "vc1", 1, false } };
+    defSave.player2Fleet.portStorage = { { "ecm1", 1, false } };
+
+    const int32_t baseRebuild = swmp::ComputeMothershipRebuildCost(defSave.player1Fleet);
+    swmp::FleetProfile richerMs = defSave.player1Fleet;
+    richerMs.mothershipModules.push_back("turret_bg2");
+    assert(swmp::ComputeMothershipRebuildCost(richerMs) > baseRebuild);
+
+    swmp::FleetProfile lootedP1 = defSave.player1Fleet;
+    lootedP1.mothershipCargo.push_back({ "plasma1", 3, false });
+    lootedP1.credits = 99999;
+
+    swmp::ContractDefeatInput defIn{};
+    defIn.contractId = "coop_contract_01";
+    defIn.player1BaseDestroyed = true;
+    defIn.player2BaseDestroyed = false;
+    defIn.driftingPods.push_back({ 1u, "Ace" });
+
+    const auto defSum = swmp::ApplyContractDefeat(defSave, defIn, &lootedP1, nullptr);
+    assert(defSum.player1RebuildCost == baseRebuild);
+    assert(defSum.player1PaidCredits == 5000);
+    assert(defSum.player1AddedDebt == baseRebuild - 5000);
+    assert(defSum.player2RebuildCost == 0 && defSum.player2AddedDebt == 0);
+    assert(defSum.lostPilotsCount == 1);
+    assert(!swmp::HasCompletedContract(defSave, "coop_contract_01"));
+    assert(defSave.activeContractId.empty());
+    assert(defSave.player1Fleet.credits == 0);
+    assert(defSave.player1Debt == baseRebuild - 5000);
+    assert(defSave.player2Debt == 0);
+    assert(defSave.player1Fleet.mothershipCargo.empty());
+    assert(defSave.player1Fleet.portStorage.size() == 1 && defSave.player1Fleet.portStorage[0].name == "lc2");
+    assert(defSave.player2Fleet.mothershipCargo.size() == 1 && defSave.player2Fleet.mothershipCargo[0].name == "vc1");
+    assert(defSave.player2Fleet.portStorage.size() == 1 && defSave.player2Fleet.portStorage[0].name == "ecm1");
+    for (const auto& p : defSave.player1Fleet.pilots) {
+        if (p.pilotId == "Ace") assert(p.dead);
+        if (p.pilotId == "Corsair") assert(!p.dead);
+    }
+
+    // Retreat without base destruction: zero rebuild cost, cargo preserved, drifting pod dies
+    swmp::ContractDefeatInput retIn{};
+    retIn.contractId = "coop_contract_recovery";
+    retIn.isRetreat = true;
+    retIn.driftingPods.push_back({ 2u, "Viper" });
+    const auto retSum = swmp::ApplyContractDefeat(defSave, retIn, nullptr, nullptr);
+    assert(retSum.player1RebuildCost == 0 && retSum.player2RebuildCost == 0);
+    assert(retSum.lostPilotsCount == 1);
+    assert(defSave.player2Fleet.mothershipCargo.size() == 1);
+    for (const auto& p : defSave.player2Fleet.pilots) {
+        if (p.pilotId == "Viper") assert(p.dead);
+    }
+
+    // Debt repayment victory clears both players' debts and keeps Corsair alive
+    swmp::ApplyContractVictory(defSave, "coop_contract_debt", 4000, nullptr, nullptr, true);
+    assert(defSave.player1Debt == 0 && defSave.player2Debt == 0);
+    assert(defSave.player1Fleet.credits == 2000);
+    for (const auto& p : defSave.player1Fleet.pilots) {
+        if (p.pilotId == "Corsair") assert(!p.dead);
+        if (p.pilotId == "Ace") assert(p.dead);
+    }
 
     _wremove(tmpPath.c_str());
     std::printf("[PASS] test_coop_campaign_save: all assertions passed (%zu bytes serialized)\n", serialized.size());
