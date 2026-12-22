@@ -1,0 +1,278 @@
+#include "ContractMail.h"
+
+#include <algorithm>
+#include <cctype>
+#include <sstream>
+
+namespace swmp {
+
+namespace {
+
+std::string Trim(const std::string& s) {
+    size_t start = 0;
+    while (start < s.size() && std::isspace(static_cast<unsigned char>(s[start]))) {
+        ++start;
+    }
+    size_t end = s.size();
+    while (end > start && std::isspace(static_cast<unsigned char>(s[end - 1]))) {
+        --end;
+    }
+    return s.substr(start, end - start);
+}
+
+std::string ToLower(std::string s) {
+    std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) {
+        return static_cast<char>(std::tolower(c));
+    });
+    return s;
+}
+
+bool EqualsIgnoreCase(const std::string& a, const std::string& b) {
+    if (a.size() != b.size()) return false;
+    for (size_t i = 0; i < a.size(); ++i) {
+        if (std::tolower(static_cast<unsigned char>(a[i])) !=
+            std::tolower(static_cast<unsigned char>(b[i]))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool ContainsId(const std::vector<std::string>& ids, const std::string& target) {
+    for (const auto& id : ids) {
+        if (EqualsIgnoreCase(id, target)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void AddUniqueId(std::vector<std::string>& ids, const std::string& rawId) {
+    const std::string id = Trim(rawId);
+    if (id.empty() || ContainsId(ids, id)) return;
+    ids.push_back(id);
+}
+
+void RemoveId(std::vector<std::string>& ids, const std::string& rawId) {
+    const std::string id = Trim(rawId);
+    if (id.empty()) return;
+    ids.erase(std::remove_if(ids.begin(), ids.end(), [&](const std::string& item) {
+        return EqualsIgnoreCase(item, id);
+    }), ids.end());
+}
+
+std::string JoinIds(const std::vector<std::string>& ids) {
+    std::string out;
+    for (size_t i = 0; i < ids.size(); ++i) {
+        if (i > 0) out += ',';
+        out += ids[i];
+    }
+    return out;
+}
+
+std::vector<std::string> SplitIds(const std::string& value) {
+    std::vector<std::string> out;
+    std::istringstream iss(value);
+    std::string token;
+    while (std::getline(iss, token, ',')) {
+        AddUniqueId(out, token);
+    }
+    return out;
+}
+
+bool ParseSchemaVersion(const std::string& value, uint32_t& outVersion) {
+    const std::string trimmed = Trim(value);
+    if (trimmed.empty()) return false;
+    uint32_t result = 0;
+    for (char ch : trimmed) {
+        if (!std::isdigit(static_cast<unsigned char>(ch))) return false;
+        const uint32_t digit = static_cast<uint32_t>(ch - '0');
+        if (result > (UINT32_MAX - digit) / 10u) return false;
+        result = result * 10u + digit;
+    }
+    outVersion = result;
+    return true;
+}
+
+} // namespace
+
+const std::vector<ContractMailEntry>& GetDefaultContractMails() {
+    static const std::vector<ContractMailEntry> kMails = {
+        {
+            "coop_contract_01",
+            "Corinth Dispatch",
+            ContractBriefingType::Upfront,
+            "Oczyszczenie Szlaku Korynt",
+            "Clear the Corinth Route",
+            "Piraci zablokowali szlak handlowy w sektorze Korynt. Wyleccie obydwoma skrzydlami i zniszczcie eskadre rajderow.",
+            "Pirates have blockaded the Corinth trade route. Launch both wings and destroy the raider squadron.",
+            {},
+            30000,
+            1,
+            2,
+        },
+        {
+            "coop_contract_02",
+            "Frontier Intel",
+            ContractBriefingType::Upfront,
+            "Szturm na Posterunek Piratow",
+            "Pirate Outpost Assault",
+            "Po oczyszczeniu szlaku pora uderzyc na posterunek piratow w Czerwonej Rubiezy i wyeliminowac obrone.",
+            "With the route cleared, strike the pirate outpost in Red Frontier and eliminate its defenders.",
+            { "coop_contract_01" },
+            50000,
+            2,
+            2,
+        },
+        {
+            "coop_contract_03",
+            "Relay Control K-7",
+            ContractBriefingType::LiveRadioMeeting,
+            "Spotkanie przy Przekazniku K-7",
+            "Relay K-7 Live Rendezvous",
+            "Zlecenie wymaga odprawy na zywo. Podleccie do boi spotkaniowej przy Stacji Przekaznikowej K-7, aby odebrac szyfrowane wytyczne radiowe.",
+            "This contract requires a live briefing. Approach the meeting buoy near Relay Station K-7 to receive encrypted radio orders.",
+            { "coop_contract_01" },
+            45000,
+            2,
+            2,
+        },
+        {
+            "coop_contract_04",
+            "Amber Convoy Lead",
+            ContractBriefingType::LiveRadioMeeting,
+            "Eskorta Konwoju Bursztyn",
+            "Amber Convoy Escort",
+            "Trzy transportowce kupieckie potrzebuja eskorty przez korytarz Bursztynowego Dryfu. Dalsze komunikaty i zmiany sytuacji beda podawane przez radio.",
+            "Three merchant transports require escort through the Amber Drift corridor. Live radio updates will guide you through incoming raids.",
+            { "coop_contract_02" },
+            65000,
+            3,
+            2,
+        },
+    };
+    return kMails;
+}
+
+std::vector<ContractMailEntry> GetAvailableMails(const MailInboxState& state,
+                                                 const std::vector<std::string>& completedIds) {
+    std::vector<ContractMailEntry> result;
+    for (const auto& mail : GetDefaultContractMails()) {
+        bool unlocked = true;
+        for (const auto& prereq : mail.prerequisiteIds) {
+            if (!ContainsId(completedIds, prereq) && !ContainsId(state.completedIds, prereq)) {
+                unlocked = false;
+                break;
+            }
+        }
+        if (unlocked) {
+            result.push_back(mail);
+        }
+    }
+    return result;
+}
+
+void MarkMailRead(MailInboxState& state, const std::string& contractId) {
+    AddUniqueId(state.readIds, contractId);
+}
+
+void MarkMailAccepted(MailInboxState& state, const std::string& contractId) {
+    AddUniqueId(state.readIds, contractId);
+    RemoveId(state.declinedIds, contractId);
+    AddUniqueId(state.acceptedIds, contractId);
+}
+
+void MarkMailDeclined(MailInboxState& state, const std::string& contractId) {
+    AddUniqueId(state.readIds, contractId);
+    RemoveId(state.acceptedIds, contractId);
+    AddUniqueId(state.declinedIds, contractId);
+}
+
+void MarkMailCompleted(MailInboxState& state, const std::string& contractId) {
+    AddUniqueId(state.readIds, contractId);
+    RemoveId(state.declinedIds, contractId);
+    AddUniqueId(state.completedIds, contractId);
+}
+
+bool IsMailRead(const MailInboxState& state, const std::string& contractId) {
+    return ContainsId(state.readIds, Trim(contractId));
+}
+
+bool IsMailAccepted(const MailInboxState& state, const std::string& contractId) {
+    return ContainsId(state.acceptedIds, Trim(contractId));
+}
+
+bool IsMailDeclined(const MailInboxState& state, const std::string& contractId) {
+    return ContainsId(state.declinedIds, Trim(contractId));
+}
+
+bool IsMailCompleted(const MailInboxState& state, const std::string& contractId) {
+    return ContainsId(state.completedIds, Trim(contractId));
+}
+
+std::string SerializeContractMailState(const MailInboxState& state) {
+    std::ostringstream oss;
+    oss << "[ContractMail]\n";
+    oss << "schema=1\n";
+    oss << "read=" << JoinIds(state.readIds) << "\n";
+    oss << "accepted=" << JoinIds(state.acceptedIds) << "\n";
+    oss << "declined=" << JoinIds(state.declinedIds) << "\n";
+    oss << "completed=" << JoinIds(state.completedIds) << "\n";
+    return oss.str();
+}
+
+bool DeserializeContractMailState(const std::string& text, MailInboxState& outState) {
+    MailInboxState parsed;
+    bool inSection = false;
+    bool sawHeader = false;
+    bool sawSchema = false;
+
+    std::istringstream iss(text);
+    std::string line;
+    while (std::getline(iss, line)) {
+        line = Trim(line);
+        if (line.empty() || line[0] == ';' || line[0] == '#') {
+            continue;
+        }
+        if (line.front() == '[' && line.back() == ']') {
+            const std::string section = ToLower(Trim(line.substr(1, line.size() - 2)));
+            inSection = (section == "contractmail");
+            if (inSection) {
+                sawHeader = true;
+            }
+            continue;
+        }
+        if (!inSection) {
+            continue;
+        }
+        const size_t eq = line.find('=');
+        if (eq == std::string::npos) {
+            return false;
+        }
+        const std::string key = ToLower(Trim(line.substr(0, eq)));
+        const std::string val = Trim(line.substr(eq + 1));
+        if (key == "schema") {
+            uint32_t version = 0;
+            if (!ParseSchemaVersion(val, version) || version != 1u) {
+                return false;
+            }
+            sawSchema = true;
+        } else if (key == "read") {
+            parsed.readIds = SplitIds(val);
+        } else if (key == "accepted") {
+            parsed.acceptedIds = SplitIds(val);
+        } else if (key == "declined") {
+            parsed.declinedIds = SplitIds(val);
+        } else if (key == "completed") {
+            parsed.completedIds = SplitIds(val);
+        }
+    }
+
+    if (!sawHeader || !sawSchema) {
+        return false;
+    }
+    outState = parsed;
+    return true;
+}
+
+} // namespace swmp

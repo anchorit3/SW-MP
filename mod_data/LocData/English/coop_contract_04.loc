@@ -1,0 +1,16 @@
+LOCALE_FILE
+FILETYPE STANDART
+#M_coop_contract_04_name	=	Contract 4: Amber Convoy Escort
+#M_coop_contract_04_sector	=	Amber Drift
+#M_coop_contract_04_system	=	Amber Drift
+#M_coop_contract_04_short_desc	=	Escort the merchant convoy through pirate interception lanes.
+#M_coop_contract_04_desc	=	Protect the three friendly transports between the Departure Hub and Destination Hub while clearing raiders.
+#M_coop_contract_04_q1_title	=	Protect the Merchant Convoy
+#M_coop_contract_04_q1_desc	=	Keep at least one transport alive through the Amber Drift corridor.
+#M_coop_contract_04_q2_title	=	Break the Interception Wave
+#M_coop_contract_04_q2_desc	=	Destroy the interceptors closing on the convoy checkpoint.
+#M_coop_contract_04_msg_01	=	Convoy Lead to escort wings: reactors green and cargo locked.|Watch our flanks past the midpoint buoy.
+#M_coop_contract_04_msg_02	=	Patrol Relay: raiders inbound on the intercept checkpoint!|Split your wings and screen the transports.
+#M_coop_contract_04_msg_03	=	Mayday, escort! One of our hulls just dropped below half integrity!|Draw their fire off the cargo lane!
+#M_coop_contract_04_msg_04	=	Destination Hub confirms docking clearance.|All surviving cargo is safe. Sending full escort payout.
+#M_coop_contract_04_msg_05	=	All convoy transports lost. Contract failed.
