@@ -70,9 +70,16 @@ target_link_libraries(enet_static PUBLIC
 add_library(sw_mp SHARED
     src/dllmain.cpp
     src/core/Logger.cpp
+    src/game/ContractCatalog.cpp
+    src/game/CoopCampaignSave.cpp
+    src/game/FleetProfile.cpp
     src/game/HangarCatalog.cpp
     src/net/EnetTransport.cpp
     src/net/MpSession.cpp
+    src/hooks/ActivePauseController.cpp
+    src/hooks/CampaignHooks.cpp
+    src/hooks/EscapePodHooks.cpp
+    src/hooks/FleetTransfer.cpp
     src/hooks/MpHooks.cpp
     src/ui/LobbyWindow.cpp
     src/ui/HangarWindow.cpp
@@ -131,3 +138,55 @@ if(MSVC)
 endif()
 
 target_link_libraries(sw_mp_starter PRIVATE user32 kernel32)
+
+if(NOT MINGW)
+    add_executable(test_fleet_profile
+        tests/test_fleet_profile.cpp
+        src/game/FleetProfile.cpp
+    )
+    target_include_directories(test_fleet_profile PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    )
+    target_compile_definitions(test_fleet_profile PRIVATE
+        NOMINMAX
+        WIN32_LEAN_AND_MEAN
+        _CRT_SECURE_NO_WARNINGS
+    )
+    if(MSVC)
+        target_compile_options(test_fleet_profile PRIVATE /W3 /MP /EHsc /utf-8)
+    endif()
+
+    add_executable(test_active_pause
+        tests/test_active_pause.cpp
+        src/hooks/ActivePauseController.cpp
+    )
+    target_include_directories(test_active_pause PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    )
+    target_compile_definitions(test_active_pause PRIVATE
+        NOMINMAX
+        WIN32_LEAN_AND_MEAN
+        _CRT_SECURE_NO_WARNINGS
+    )
+    if(MSVC)
+        target_compile_options(test_active_pause PRIVATE /W3 /MP /EHsc /utf-8)
+    endif()
+
+    add_executable(test_coop_campaign_save
+        tests/test_coop_campaign_save.cpp
+        src/game/ContractCatalog.cpp
+        src/game/CoopCampaignSave.cpp
+        src/game/FleetProfile.cpp
+    )
+    target_include_directories(test_coop_campaign_save PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    )
+    target_compile_definitions(test_coop_campaign_save PRIVATE
+        NOMINMAX
+        WIN32_LEAN_AND_MEAN
+        _CRT_SECURE_NO_WARNINGS
+    )
+    if(MSVC)
+        target_compile_options(test_coop_campaign_save PRIVATE /W3 /MP /EHsc /utf-8)
+    endif()
+endif()

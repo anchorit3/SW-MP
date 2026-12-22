@@ -1,0 +1,7 @@
+LOCALE_FILE
+FILETYPE STANDART
+#M_coop_contract_02_name	=	Contract 2: Pirate Outpost
+#M_coop_contract_02_sector	=	Red Frontier
+#M_coop_contract_02_system	=	Red Frontier
+#M_coop_contract_02_short_desc	=	Assault the pirate outpost.
+#M_coop_contract_02_desc	=	Eliminate the pirate outpost defenders.

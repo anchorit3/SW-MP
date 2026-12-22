@@ -1,0 +1,33 @@
+#pragma once
+
+#include "../net/Protocol.h"
+#include <cstdint>
+#include <string>
+
+namespace swmp::CampaignHooks {
+
+/// Generates loose contract level files under DATA\Scripts\coop_contract_0{1,2}\
+/// and registers the RescuePod permadeath callback.
+bool Install();
+
+/// Unregisters callbacks and clears active campaign state.
+void Shutdown();
+
+/// Per-frame tick on StarWolves.exe main thread: handles pending contract boot,
+/// fleet/enemy spawning, victory detection, hotkeys, and E2E test automation.
+void Tick();
+
+/// Returns <sw_mp.dll dir>\coop_campaign.save without hardcoded user paths.
+std::wstring GetDefaultCampaignSavePath();
+
+/// Loads (or creates) a pair campaign save and launches the specified contract level.
+bool StartContract(const std::string& contractId, const std::wstring& savePath, bool isHostSide = true);
+
+/// Network callbacks invoked by MpSession on the game main thread.
+void OnRemoteCampaignSaveHeader(const MsgCampaignSaveHeader& hdr);
+void OnRemoteCampaignSaveReceived(uint32_t revision, const std::string& serializedSave);
+void OnRemoteContractLaunch(const std::string& contractId, const std::string& levelName, uint32_t revision, uint64_t contentHash);
+void OnRemoteContractResult(bool victory, uint32_t newRevision, int32_t rewardEach, const std::string& contractId);
+void OnRemoteClientCredits(int32_t credits);
+
+} // namespace swmp::CampaignHooks

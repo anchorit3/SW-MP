@@ -1,4 +1,7 @@
 #include "MpHooks.h"
+#include "CampaignHooks.h"
+#include "EscapePodHooks.h"
+#include "FleetTransfer.h"
 #include "../core/Logger.h"
 #include "../net/MpSession.h"
 
@@ -10,7 +13,9 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <mutex>
 #include <string>
+#include <unordered_set>
 
 namespace swmp {
 
@@ -35,6 +40,8 @@ constexpr uintptr_t kAddrShipApplyDmg   = 0x005A31B0; // Ship::ApplyDamage(...)
 constexpr uintptr_t kAddrShipPushCmd    = 0x005A4AA0; // Ship::CommandQueue::PushCommand(...)
 constexpr uintptr_t kAddrCmdAttackCtor  = 0x0049FD80; // CommandAttack::ctor(void* target)
 constexpr uintptr_t kAddrCmdAttackDtor  = 0x0049FDF0; // CommandAttack::dtor()
+constexpr uintptr_t kAddrCmdAttackMissleCtor = 0x004A06A0; // CommandAttackMissle::ctor(void* target)
+constexpr uintptr_t kAddrCmdAttackMissleDtor = 0x004A0710; // CommandAttackMissle::dtor()
 constexpr uintptr_t kAddrCmdMoveCtor    = 0x004A3270; // CommandMove::ctor(const float* dest, uint32_t flags)
 constexpr uintptr_t kAddrCmdMoveDtor    = 0x004A32F0; // CommandMove::dtor()
 constexpr uintptr_t kAddrCmdStopCtor    = 0x004A3E90; // CommandStop::ctor(uint32_t stopFlag)
@@ -81,6 +88,24 @@ constexpr uintptr_t kAddrCreateModule             = 0x0058DE90; // void* __thisc
 constexpr uintptr_t kAddrShipMountModule          = 0x005A58C0; // int __thiscall Ship::MountModule(void* mod, int32_t slotIdx, int32_t checkValid)
 constexpr uintptr_t kAddrShipUnmountModule        = 0x005A4040; // int __thiscall Ship::UnmountModule(void* mod)
 constexpr uintptr_t kAddrGetCurrentState          = 0x004B5800; // int32_t __thiscall GameStateMachine::GetCurrentState()
+constexpr uintptr_t kAddrShipGetFlight        = 0x005A1FF0; // void* __thiscall Ship::GetFlight()
+constexpr uintptr_t kAddrFlightGetGroup       = 0x00550230; // void* __thiscall Flight::GetGroup()
+constexpr uintptr_t kAddrFlightGetLeaderPilot = 0x00550A00; // void* __thiscall Flight::GetLeaderPilot()
+constexpr uintptr_t kAddrFlightGetLeaderShip  = 0x00550AA0; // void* __thiscall Flight::GetLeaderShip()
+constexpr uintptr_t kAddrFlightMemberGetShip  = 0x00548000; // void* __thiscall FlightMember::GetShip()
+constexpr uintptr_t kAddrFlightAddPilot       = 0x00553370; // int   __thiscall Flight::AddPilot(void* pilot)
+constexpr uintptr_t kAddrFlightRemovePilot    = 0x00552DA0; // int   __thiscall Flight::RemovePilot(void* pilot)
+constexpr uintptr_t kAddrFlightSetLeaderPilot = 0x00553250; // void  __thiscall Flight::SetLeaderPilot(void* pilot)
+constexpr uintptr_t kAddrFlightAutoPickLeader = 0x00553540; // void  __thiscall Flight::AutoPickLeader()
+constexpr uintptr_t kAddrFlightSetFormation   = 0x00550010; // int   __thiscall Flight::SetFormation(const char* name)
+constexpr uintptr_t kAddrFlightIsVisible            = 0x00550380; // int   __thiscall Flight::IsVisible()
+constexpr uintptr_t kAddrFlightGetCount             = 0x005507D0; // int   __thiscall Flight::GetCount()
+constexpr uintptr_t kAddrGroupCreateFlight          = 0x005559C0; // void* __thiscall Group::CreateFlight(const char* name)
+constexpr uintptr_t kAddrDeselectShip               = 0x004F18C0; // void  __thiscall SelectionManager::DeselectShip(void* ship)
+constexpr uintptr_t kAddrContactBadgeUpdate         = 0x00520B80; // int   __thiscall ContactFlightBadge::Update(float dt)
+constexpr uintptr_t kAddrContactBadgeRebuildShips   = 0x00520CE0; // void  __thiscall ContactFlightBadge::RebuildShips()
+constexpr uintptr_t kAddrContactsPanelAddBadge      = 0x00520FD0; // void* __thiscall ContactsPanel::AddFlightBadge(void* flight)
+constexpr uintptr_t kAddrContactsPanelTick          = 0x00521530; // void  __thiscall ContactsPanel::Tick(float dt)
 constexpr uintptr_t kAddrGetLocManager            = 0x00418670; // void* __cdecl GetLocManager()
 constexpr uintptr_t kAddrEngineStrCtor            = 0x0040A5C0; // void* __thiscall EngineString::ctor(const char* s)
 constexpr uintptr_t kAddrEngineStrDtor            = 0x004035A0; // void  __thiscall EngineString::dtor()
@@ -89,18 +114,57 @@ constexpr uintptr_t kAddrLocKeyCtor               = 0x00451750; // void* __thisc
 constexpr uintptr_t kAddrLocKeyDtor               = 0x00451770; // void  __thiscall LocKey::dtor()
 constexpr uintptr_t kAddrLocMapFind               = 0x0046AD40; // void** __thiscall LocMap::find(void** outIter, const void* locKey)
 constexpr uintptr_t kAddrInvalidEntityId          = 0x006D77D0; // uint32_t sentinel for unlocked LaunchController bay (+0x34)
+constexpr uintptr_t kAddrResolveVoicePath         = 0x0057B040; // EngineString* __stdcall ResolveVoicePath(const char* relVoicePath)
 
 constexpr float kTradeStationPos[3]     = { -390.0f, -15.0f, -340.0f };
 constexpr float kTradeDockTriggerRadius = 95.0f;
 constexpr float kTradeDockResetRadius   = 135.0f;
 
-constexpr uint32_t  kVtblCmdAttack      = 0x0064F2EC;
-constexpr uint32_t  kVtblCmdMove        = 0x0064F6FC;
+constexpr uint32_t  kVtblCmdAttack        = 0x0064F2EC;
+constexpr uint32_t  kVtblCmdAttackMissle  = 0x0064F398;
+constexpr uint32_t  kVtblCmdMove          = 0x0064F6FC;
 constexpr uint32_t  kVtblCmdStop          = 0x0064F7A4;
 constexpr uint32_t  kVtblCmdEscort        = 0x0064F58C;
-constexpr uint32_t  kVtblCmdDock          = 0x0064F488;
-constexpr uint32_t  kVtblCmdComeToHangar  = 0x0064F4BC;
-constexpr uint32_t  kVtblModuleContainer = 0x00665890;
+constexpr uint32_t  kVtblCmdDock          = 0x0064F488; // CommandComeToHangar (dock in mothership hangar)
+constexpr uint32_t  kVtblCmdComeToHangar  = 0x0064F4BC; // CommandComeToPortal
+constexpr uint32_t  kVtblCmdDockWingman   = 0x0064F558;
+constexpr uint32_t  kVtblModuleContainer  = 0x00665890;
+
+// Verified Player UI Ship::PushCommand return addresses (0x004F7080..0x004F7A50 -> FlightAIControl)
+constexpr uintptr_t kRetUiMove          = 0x00546387u;
+constexpr uintptr_t kRetUiMoveToObject  = 0x00546AD5u;
+constexpr uintptr_t kRetUiAttack        = 0x00546BB6u;
+constexpr uintptr_t kRetUiAttackMissile = 0x00546CA6u;
+constexpr uintptr_t kRetUiEscort        = 0x00546D53u;
+constexpr uintptr_t kRetUiDock          = 0x0054642Fu;
+constexpr uintptr_t kRetUiComeToHangar  = 0x00546E22u;
+constexpr uintptr_t kRetUiStop          = 0x005464CFu;
+constexpr uintptr_t kRetUiRoundPatrol   = 0x00546579u; // FlightAIControl::RoundPatrol
+
+// Verified engine internal Ship::PushCommand return addresses
+constexpr uintptr_t kRetLaunchExitMove            = 0x004C5662u; // LaunchController::LaunchShip exit Move
+constexpr uintptr_t kRetFlightFormationMove       = 0x00547247u; // FlightAIControl::UpdateFormation wingman Move
+constexpr uintptr_t kRetFlightTaskSwitch          = 0x005480E1u; // FlightAIControl CommandFlightShipTaskSwitch
+constexpr uintptr_t kRetFlightBroadcastSkipLeader = 0x0054683Du; // FlightAIControl::BroadcastCommand (skipLeader=1)
+constexpr uintptr_t kRetFlightBroadcastAll        = 0x005468A7u; // FlightAIControl::BroadcastCommand (skipLeader=0)
+constexpr uintptr_t kRetWingmanForwardToLeader    = 0x004C8AC2u; // ShipAI wingman -> leader forwarding
+constexpr uintptr_t kRetShipAiInternal1           = 0x004D7F9Fu;
+constexpr uintptr_t kRetShipAiInternal2           = 0x004D7FFCu;
+constexpr uintptr_t kRetShipAiInternal3           = 0x004D80DDu;
+constexpr uintptr_t kRetShipAiInternal4           = 0x004D9BD9u;
+constexpr uintptr_t kRetShipAiInternal5           = 0x004D9CDAu;
+constexpr uintptr_t kRetShipAiInternal6           = 0x004DC699u;
+constexpr uintptr_t kRetShipAiInternal7           = 0x004DC71Du;
+constexpr uintptr_t kRetShipCollideNotify         = 0x005923A8u;
+constexpr uintptr_t kRetGroupRelationNotify       = 0x0059E71Du;
+constexpr uintptr_t kRetWeaponReact1              = 0x005AF505u;
+constexpr uintptr_t kRetWeaponReact2              = 0x005B38A1u;
+constexpr uintptr_t kRetWeaponReact3              = 0x005B3E17u;
+constexpr uintptr_t kRetWeaponReact4              = 0x005B44A9u;
+constexpr uintptr_t kRetWeaponReact5              = 0x005B58BBu;
+constexpr uintptr_t kRetWeaponReact6              = 0x005B65BEu;
+constexpr uintptr_t kRetPlaceToHangarNotify       = 0x0059AE49u; // BigShipHangar::PlaceShipToHangar notification
+constexpr uintptr_t kRetWingmanSplitDock          = 0x004DF8FEu; // TaskComeToHangar wingman split + CommandComeToHangar
 constexpr uint32_t  kVtblXmlInt          = 0x0066437C;
 constexpr uint32_t  kVtableMapRadar0     = 0x0065D608;
 constexpr uint32_t  kVtableMapRadar1     = 0x0065D600;
@@ -110,13 +174,47 @@ constexpr int32_t   kStateMainMenu      = 0x0B;
 constexpr int32_t   kStateIntroVideos   = 0x0C;
 constexpr int32_t   kScreenIdBaseHangar = 5;
 
+using FnShipGetFlight        = void* (__thiscall*)(void* ship);
+using FnFlightGetGroup       = void* (__thiscall*)(void* flight);
+using FnFlightGetLeaderPilot = void* (__thiscall*)(void* flight);
+using FnFlightGetLeaderShip  = void* (__thiscall*)(void* flight);
+using FnFlightMemberGetShip  = void* (__thiscall*)(void* member);
+using FnFlightAddPilot       = int   (__thiscall*)(void* flight, void* pilot);
+using FnFlightRemovePilot    = int   (__thiscall*)(void* flight, void* pilot);
+using FnFlightSetLeaderPilot = void  (__thiscall*)(void* flight, void* pilot);
+using FnFlightAutoPickLeader = void  (__thiscall*)(void* flight);
+using FnFlightSetFormation   = int   (__thiscall*)(void* flight, const char* name);
+using FnFlightIsVisible           = int   (__thiscall*)(void* flight);
+using FnFlightGetCount            = int   (__thiscall*)(void* flight);
+using FnGroupCreateFlight         = void* (__thiscall*)(void* group, const char* name);
+using FnShipOnFlightChanged       = void  (__thiscall*)(void* ship);
+using FnDeselectShip              = void  (__thiscall*)(void* selMgr, void* ship);
+using FnEventBusEmit              = void  (__thiscall*)(void* eventBus, const void* ev);
+using FnContactBadgeUpdate        = int   (__thiscall*)(void* badge, float dt);
+using FnContactBadgeRebuildShips  = void  (__thiscall*)(void* badge);
+using FnContactsPanelAddBadge     = void* (__thiscall*)(void* panel, void* flight);
+using FnContactsPanelTick         = void  (__thiscall*)(void* panel, float dt);
+
+FnFlightAddPilot        g_origFlightAddPilot        = nullptr;
+FnFlightSetLeaderPilot  g_origFlightSetLeaderPilot  = nullptr;
+FnFlightIsVisible       g_origFlightIsVisible       = nullptr;
+FnContactBadgeUpdate    g_origContactBadgeUpdate    = nullptr;
+FnContactsPanelAddBadge g_origContactsPanelAddBadge = nullptr;
+FnContactsPanelTick     g_origContactsPanelTick     = nullptr;
+ULONGLONG               g_lastContactsPanelSyncMs   = 0;
+thread_local bool g_applyingRemoteFlight = false;
+uint32_t g_remoteFlightSeq = 0;
+
 struct EngineRefPoint {
     float lastSoundTime; // +0x00
     void* parentNode;    // +0x04 (nullptr => world space)
     float pos[3];        // +0x08..+0x10
     float quat[4];       // +0x14..+0x20
 };
+
+#ifndef __INTELLISENSE__
 static_assert(sizeof(EngineRefPoint) == 0x24, "EngineRefPoint must be 36 bytes");
+#endif
 
 using FnSetPause       = void         (__thiscall*)(void* thisPtr, int32_t mode);
 using FnStartLevel     = void         (__thiscall*)(void* worldMgr, const char* levelName, int32_t flag);
@@ -184,6 +282,7 @@ using FnEngineStrAssign          = void*(__thiscall*)(void* strBuf, const char* 
 using FnLocKeyCtor               = void*(__thiscall*)(void* keyBuf, const void* engineStr);
 using FnLocKeyDtor               = void (__thiscall*)(void* keyBuf);
 using FnLocMapFind               = void**(__thiscall*)(void* mapPtr, void** outIter, const void* locKey);
+using FnResolveVoicePath         = void*(__stdcall*)(const char* relVoicePath);
 
 struct NativeMapRadar {
     uint32_t vtbl0;      // +0x00
@@ -210,6 +309,7 @@ FnComplexSpecBase g_origComplexSpecBase = nullptr;
 FnSimpleSpecBase  g_origSimpleSpecBase  = nullptr;
 FnShipAttachedRadarCollect g_origShipAttachedRadarCollect = nullptr;
 FnPopScreen                g_origPopScreen                = nullptr;
+FnResolveVoicePath         g_origResolveVoicePath         = nullptr;
 FnBaseWindow2Init          g_origBaseWindow2Init          = nullptr;
 FnSetCurrentTradeStation   g_origSetCurrentTradeStation   = nullptr;
 FnGetCurrentState          g_origGetCurrentState          = nullptr;
@@ -682,6 +782,83 @@ void ApplyShipTransformAndHpSEH(void* carcass, const float pos[3], const float q
     }
 }
 
+bool IsPlayerUiOrderRetAddr(uintptr_t retAddr) {
+    return retAddr == kRetUiMove ||
+           retAddr == kRetUiMoveToObject ||
+           retAddr == kRetUiAttack ||
+           retAddr == kRetUiAttackMissile ||
+           retAddr == kRetUiEscort ||
+           retAddr == kRetUiDock ||
+           retAddr == kRetUiComeToHangar ||
+           retAddr == kRetUiStop;
+}
+
+bool IsFlightBroadcastRetAddr(uintptr_t retAddr) {
+    return retAddr == kRetFlightBroadcastSkipLeader ||
+           retAddr == kRetFlightBroadcastAll;
+}
+
+bool IsFleet2AllowedInternalRetAddr(uintptr_t retAddr) {
+    return retAddr == kRetPlaceToHangarNotify ||
+           retAddr == kRetFlightFormationMove ||
+           retAddr == kRetLaunchExitMove ||
+           retAddr == kRetFlightTaskSwitch ||
+           retAddr == kRetFlightBroadcastSkipLeader ||
+           retAddr == kRetFlightBroadcastAll ||
+           retAddr == kRetWingmanForwardToLeader ||
+           retAddr == kRetShipAiInternal1 ||
+           retAddr == kRetShipAiInternal2 ||
+           retAddr == kRetShipAiInternal3 ||
+           retAddr == kRetShipAiInternal4 ||
+           retAddr == kRetShipAiInternal5 ||
+           retAddr == kRetShipAiInternal6 ||
+           retAddr == kRetShipAiInternal7 ||
+           retAddr == kRetShipCollideNotify ||
+           retAddr == kRetGroupRelationNotify ||
+           retAddr == kRetWeaponReact1 ||
+           retAddr == kRetWeaponReact2 ||
+           retAddr == kRetWeaponReact3 ||
+           retAddr == kRetWeaponReact4 ||
+           retAddr == kRetWeaponReact5 ||
+           retAddr == kRetWeaponReact6 ||
+           retAddr == kRetWingmanSplitDock;
+}
+
+bool IsClientTacticalBroadcastCmdVtbl(uint32_t vtbl) {
+    return vtbl == kVtblCmdDock ||
+           vtbl == kVtblCmdDockWingman ||
+           vtbl == kVtblCmdComeToHangar ||
+           vtbl == kVtblCmdStop ||
+           vtbl == kVtblCmdMove ||
+           vtbl == kVtblCmdAttack ||
+           vtbl == kVtblCmdAttackMissle ||
+           vtbl == kVtblCmdEscort;
+}
+
+uint32_t TryReadCmdVtblSEH(const void* cmd) {
+    __try {
+        return cmd ? *reinterpret_cast<const uint32_t*>(cmd) : 0u;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return 0u;
+    }
+}
+
+void LogFilteredCmdOnce(const char* tag, uint32_t shipId, uint32_t vtbl, uintptr_t retAddr) {
+    static std::mutex s_logMutex;
+    static std::unordered_set<uint64_t> s_seen;
+    const uint64_t key = (static_cast<uint64_t>(shipId) << 32) ^
+                         (static_cast<uint64_t>(vtbl) << 16) ^
+                         static_cast<uint64_t>(retAddr);
+    {
+        std::lock_guard<std::mutex> lock(s_logMutex);
+        if (s_seen.size() >= 128u || !s_seen.insert(key).second) {
+            return;
+        }
+    }
+    MP_LOG_INFO("[%s] ship=#%u vtbl=0x%08X ret=0x%08X",
+                tag, shipId, vtbl, static_cast<uint32_t>(retAddr));
+}
+
 bool TryExtractOrderSEH(void* cmdQueuePlus4C0, const void* cmd, bool arenaOnly,
                         OrderType& outType, uint32_t& outShipId, uint32_t& outTargetId,
                         float outDestPos[3], uint32_t& outMoveFlags) {
@@ -701,10 +878,12 @@ bool TryExtractOrderSEH(void* cmdQueuePlus4C0, const void* cmd, bool arenaOnly,
             outMoveFlags = *reinterpret_cast<const uint32_t*>(cmdBytes + 0x14);
             return true;
         }
-        if (vtbl == kVtblCmdAttack || vtbl == kVtblCmdEscort) {
+        if (vtbl == kVtblCmdAttack || vtbl == kVtblCmdEscort || vtbl == kVtblCmdAttackMissle) {
             const auto* target = *reinterpret_cast<const uint8_t* const*>(cmdBytes + 0x08);
             if (!target) return false;
-            outType = (vtbl == kVtblCmdEscort) ? OrderType::Escort : OrderType::Attack;
+            outType = (vtbl == kVtblCmdEscort)
+                ? OrderType::Escort
+                : ((vtbl == kVtblCmdAttackMissle) ? OrderType::AttackMissile : OrderType::Attack);
             outDestPos[0] = outDestPos[1] = outDestPos[2] = 0.0f;
             outMoveFlags = 0u;
             return TryReadCarcassNetIdSEH(reinterpret_cast<uintptr_t>(target), arenaOnly, outTargetId);
@@ -730,9 +909,31 @@ bool TryExtractOrderSEH(void* cmdQueuePlus4C0, const void* cmd, bool arenaOnly,
     }
 }
 
+bool IsFlightLeaderSEH(void* ship) {
+    __try {
+        if (!ship) return false;
+        auto fnGetFlight = reinterpret_cast<FnShipGetFlight>(kAddrShipGetFlight);
+        auto fnGetLeader = reinterpret_cast<FnFlightGetLeaderShip>(kAddrFlightGetLeaderShip);
+        void* flight = fnGetFlight(ship);
+        if (!flight) return true; // standalone ship with no flight
+        void* leader = fnGetLeader(flight);
+        return (!leader || leader == ship);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return true;
+    }
+}
+
 bool ExecuteRemoteOrderSEH(void* ship, OrderType orderType, void* targetShip, const float destPos[3], uint32_t moveFlags) {
     __try {
         if (!ship || !g_origShipPushCmd) return false;
+        auto fnGetFlight = reinterpret_cast<FnShipGetFlight>(kAddrShipGetFlight);
+        auto fnGetLeader = reinterpret_cast<FnFlightGetLeaderShip>(kAddrFlightGetLeaderShip);
+        void* flight = fnGetFlight(ship);
+        void* leader = flight ? fnGetLeader(flight) : nullptr;
+        if (leader && leader != ship) {
+            // Never push leader-level commands directly onto a wingman (would overwrite TaskWingman with TaskStand).
+            ship = leader;
+        }
         if (IsShipDockedSEH(ship)) return false;
         alignas(8) uint8_t cmdBuf[64] = {};
         void* cmdQueue = reinterpret_cast<uint8_t*>(ship) + 0x4C0;
@@ -748,6 +949,14 @@ bool ExecuteRemoteOrderSEH(void* ship, OrderType orderType, void* targetShip, co
         if (orderType == OrderType::Attack && targetShip) {
             auto ctor = reinterpret_cast<FnCmdAttackCtor>(kAddrCmdAttackCtor);
             auto dtor = reinterpret_cast<FnCmdDtor>(kAddrCmdAttackDtor);
+            ctor(cmdBuf, targetShip);
+            g_origShipPushCmd(cmdQueue, cmdBuf);
+            dtor(cmdBuf);
+            return true;
+        }
+        if (orderType == OrderType::AttackMissile && targetShip) {
+            auto ctor = reinterpret_cast<FnCmdAttackCtor>(kAddrCmdAttackMissleCtor);
+            auto dtor = reinterpret_cast<FnCmdDtor>(kAddrCmdAttackMissleDtor);
             ctor(cmdBuf, targetShip);
             g_origShipPushCmd(cmdQueue, cmdBuf);
             dtor(cmdBuf);
@@ -1585,6 +1794,9 @@ int __fastcall Hook_SetState(void* ecx, void*, int32_t state) {
 }
 
 int __fastcall Hook_MainTick(void* ecx, void*) {
+    FleetTransfer::TickSpike1Hotkeys();
+    EscapePodHooks::Tick();
+    CampaignHooks::Tick();
     if (g_pendingAutoLoadArena) {
         if (++g_autoLoadWaitTicks >= 3) {
             g_pendingAutoLoadArena = false;
@@ -1683,6 +1895,9 @@ float ApplyDamageWithSync(FnApplyDamage origFn, void* ecx, float dmg, uint32_t a
 }
 
 float __fastcall Hook_CarcassApplyDamage(void* ecx, void*, float dmg, uint32_t a, uint32_t b, uint32_t c, uint32_t d) {
+    if (EscapePodHooks::ShouldBlockCarcassDamage(ecx, dmg)) {
+        return ReadCurHpSEH(ecx);
+    }
     return ApplyDamageWithSync(g_origCarcassApplyDmg, ecx, dmg, a, b, c, d);
 }
 
@@ -1690,45 +1905,123 @@ float __fastcall Hook_ShipApplyDamage(void* ecx, void*, float dmg, uint32_t a, u
     return ApplyDamageWithSync(g_origShipApplyDmg, ecx, dmg, a, b, c, d);
 }
 
+bool TryRemapVariantBVoicePathSEH(const char* relVoicePath, char outBuf[260]) {
+    __try {
+        if (!relVoicePath || _strnicmp(relVoicePath, "MP_", 3) != 0) {
+            return false;
+        }
+        const char* sep = nullptr;
+        for (size_t i = 3; i < 64u && relVoicePath[i] != '\0'; ++i) {
+            if (relVoicePath[i] == '\\' || relVoicePath[i] == '/') {
+                sep = relVoicePath + i;
+                break;
+            }
+        }
+        if (!sep) return false;
+        const size_t dirLen = static_cast<size_t>(sep - relVoicePath);
+        if (dirLen < 6u || _strnicmp(sep - 2, "_B", 2) != 0) {
+            return false;
+        }
+        const size_t baseLen = dirLen - 5u; // strip "MP_" prefix and "_B" suffix
+        if (baseLen == 0u || baseLen > 32u) return false;
+        const char* filePart = sep + 1;
+        if (_strnicmp(filePart, relVoicePath, dirLen) != 0 || filePart[dirLen] != '_') {
+            return false;
+        }
+        const char* rest = filePart + dirLen; // starts with '_'
+        char baseName[40] = {};
+        std::memcpy(baseName, relVoicePath + 3, baseLen);
+        baseName[baseLen] = '\0';
+        const int written = std::snprintf(outBuf, 260, "%s\\%s%s",
+                                          baseName, baseName, rest);
+        return (written > 0 && written < 260);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+void* __stdcall Hook_ResolveVoicePath(const char* relVoicePath) {
+    char remapped[260] = {};
+    if (TryRemapVariantBVoicePathSEH(relVoicePath, remapped)) {
+        return g_origResolveVoicePath(remapped);
+    }
+    return g_origResolveVoicePath(relVoicePath);
+}
+
 int __fastcall Hook_ShipPushCommand(void* ecx, void*, const void* cmd) {
     if (!g_applyingRemoteOrder) {
+        const uintptr_t retAddr = reinterpret_cast<uintptr_t>(_ReturnAddress());
         const bool arenaMode = MpSession::IsArenaModeActive();
+        const uint32_t cmdVtbl = TryReadCmdVtblSEH(cmd);
+        const uintptr_t ecxAddr = reinterpret_cast<uintptr_t>(ecx);
+        uint32_t rawShipId = 0u;
+        const bool hasRawShipId = (ecxAddr >= 0x4C0u) &&
+            TryReadCarcassNetIdNoBodyCheckSEH(ecxAddr - 0x4C0u, arenaMode, rawShipId);
+
         if (MpSession::IsClientSyncActive()) {
-            const uintptr_t retAddr = reinterpret_cast<uintptr_t>(_ReturnAddress());
-            if (retAddr == 0x004C5662u) {
-                return 1; // suppress internal LaunchController post-launch exit Move on Client
+            if (retAddr == kRetPlaceToHangarNotify) {
+                return g_origShipPushCmd(ecx, cmd);
             }
-            OrderType type{};
-            uint32_t shipId = 0, targetId = 0, moveFlags = 0;
-            float destPos[3] = { 0.0f, 0.0f, 0.0f };
-            if (TryExtractOrderSEH(ecx, cmd, arenaMode, type, shipId, targetId, destPos, moveFlags)) {
-                if (arenaMode && (IsFleet1NetId(shipId) || IsPirateWaveNetId(shipId))) {
-                    return 1; // suppress Client local AI on Host's Fleet 1 and Pirate wave ships
-                }
-                if (!arenaMode || IsFleet2NetId(shipId)) {
-                    MpSession::OnLocalClientOrder(type, shipId, targetId, destPos, moveFlags);
-                    if (type == OrderType::Stop) {
-                        return g_origShipPushCmd(ecx, cmd);
+            if (retAddr == kRetLaunchExitMove || retAddr == kRetFlightFormationMove) {
+                return 1; // suppress internal LaunchController exit Move & local formation Move on Client
+            }
+            if (arenaMode && hasRawShipId && (IsFleet1NetId(rawShipId) || IsPirateWaveNetId(rawShipId))) {
+                return 1; // suppress ALL Client local AI (extracted or not) on Host's Fleet 1 and Pirate waves
+            }
+            if (!arenaMode || (hasRawShipId && IsFleet2NetId(rawShipId))) {
+                if (IsPlayerUiOrderRetAddr(retAddr)) {
+                    OrderType type{};
+                    uint32_t shipId = 0, targetId = 0, moveFlags = 0;
+                    float destPos[3] = { 0.0f, 0.0f, 0.0f };
+                    if (TryExtractOrderSEH(ecx, cmd, arenaMode, type, shipId, targetId, destPos, moveFlags)) {
+                        MpSession::OnLocalClientOrder(type, shipId, targetId, destPos, moveFlags);
+                        if (type == OrderType::Stop || type == OrderType::Dock) {
+                            return g_origShipPushCmd(ecx, cmd);
+                        }
+                        return 1;
                     }
+                    LogFilteredCmdOnce("ORDER-CLIENT-UNHANDLED", rawShipId, cmdVtbl, retAddr);
                     return 1;
                 }
+                if (retAddr == kRetFlightTaskSwitch) {
+                    return g_origShipPushCmd(ecx, cmd);
+                }
+                if (IsFlightBroadcastRetAddr(retAddr) && IsClientTacticalBroadcastCmdVtbl(cmdVtbl)) {
+                    return g_origShipPushCmd(ecx, cmd);
+                }
+                if (retAddr == kRetWingmanSplitDock && cmdVtbl == kVtblCmdDock) {
+                    return g_origShipPushCmd(ecx, cmd);
+                }
+                LogFilteredCmdOnce("AI-BLOCK-CLIENT", rawShipId, cmdVtbl, retAddr);
+                return 1; // suppress Client local AI / non-UI commands so Client never sends fake orders or drifts
             }
         } else if (MpSession::IsHostSyncActive()) {
+            if (arenaMode && hasRawShipId && IsFleet2NetId(rawShipId)) {
+                bool allowFleet2Internal =
+                    (retAddr == kRetPlaceToHangarNotify) ||
+                    (retAddr == kRetFlightTaskSwitch);
+                if (!allowFleet2Internal && rawShipId != 2001u) {
+                    allowFleet2Internal =
+                        IsFleet2AllowedInternalRetAddr(retAddr) ||
+                        ((cmdVtbl == kVtblCmdDock || cmdVtbl == kVtblCmdDockWingman || cmdVtbl == kVtblCmdComeToHangar) &&
+                         !IsPlayerUiOrderRetAddr(retAddr) &&
+                         retAddr != kRetUiRoundPatrol);
+                }
+                if (!allowFleet2Internal) {
+                    LogFilteredCmdOnce("AI-BLOCK-HOST-F2", rawShipId, cmdVtbl, retAddr);
+                    return 1; // shield #2001 Mothership and #2002..#2007 fighters from Host aGrp autonomous AI
+                }
+            }
             OrderType type{};
             uint32_t shipId = 0, targetId = 0, moveFlags = 0;
             float destPos[3] = { 0.0f, 0.0f, 0.0f };
             const bool extracted = TryExtractOrderSEH(ecx, cmd, arenaMode, type, shipId, targetId, destPos, moveFlags);
-            if (arenaMode && extracted && IsFleet2NetId(shipId)) {
-                const bool isInternalFleet2Mgmt =
-                    (type == OrderType::Escort && IsFleet2NetId(targetId)) ||
-                    (type == OrderType::Dock && IsFleet2NetId(targetId)) ||
-                    (type == OrderType::Stop);
-                if (!isInternalFleet2Mgmt) {
-                    return 1; // suppress autonomous Host AI Attack/Move on Client's Fleet 2
-                }
-            }
             const int ret = g_origShipPushCmd(ecx, cmd);
-            if (extracted && type != OrderType::Dock && (!arenaMode || IsFleet1NetId(shipId))) {
+            if (extracted &&
+                type != OrderType::Dock &&
+                retAddr != kRetFlightFormationMove &&
+                retAddr != kRetLaunchExitMove &&
+                (!arenaMode || IsFleet1NetId(shipId))) {
                 MpSession::OnHostOrderExecuted(type, shipId, targetId, destPos, moveFlags);
             }
             return ret;
@@ -1905,7 +2198,7 @@ void* __cdecl Hook_MissileLaunch(const void* rocketDesc, void* ownerShip, const 
 }
 
 void* __fastcall Hook_CreateFloatingModule(void* modFactory, void*, const char* modName) {
-    if (!g_applyingRemoteLoot && MpSession::IsClientSyncActive()) {
+    if (!g_applyingRemoteLoot && !EscapePodHooks::IsSpawningClientProxy() && MpSession::IsClientSyncActive()) {
         return nullptr; // Client only spawns loot containers synced from Host
     }
     void* container = g_origCreateFloatMod(modFactory, modName);
@@ -2082,6 +2375,7 @@ bool TryReadModuleContainerSEH(uintptr_t ptr, LiveLootContainer& outLoot) {
             return false;
         }
         const uint8_t* mod = *reinterpret_cast<const uint8_t* const*>(base + 0x864);
+        if (EscapePodHooks::IsRescuePodModule(mod)) return false;
         if (mod && *reinterpret_cast<const uint32_t*>(mod + 0x418) == kVtblXmlInt) {
             const int32_t costVal = *reinterpret_cast<const int32_t*>(mod + 0x448);
             if (costVal > 0 && costVal <= 2000000) {
@@ -2244,12 +2538,26 @@ bool EnsureEmptyArenaLevelFiles() {
     }
     exeDir.resize(slash);
 
-    const std::string dirData    = exeDir + "\\DATA";
-    const std::string dirScripts = dirData + "\\Scripts";
-    const std::string dirArena   = dirScripts + "\\mp_arena";
+    const std::string dirData     = exeDir + "\\DATA";
+    const std::string dirScripts  = dirData + "\\Scripts";
+    const std::string dirArena    = dirScripts + "\\mp_arena";
+    const std::string dirGui      = dirData + "\\GUI";
+    const std::string dirSplash   = dirGui + "\\Splash";
+    const std::string dirPreCache = dirData + "\\PreCache";
     CreateDirectoryA(dirData.c_str(), nullptr);
     CreateDirectoryA(dirScripts.c_str(), nullptr);
     CreateDirectoryA(dirArena.c_str(), nullptr);
+    CreateDirectoryA(dirGui.c_str(), nullptr);
+    CreateDirectoryA(dirSplash.c_str(), nullptr);
+    CreateDirectoryA(dirPreCache.c_str(), nullptr);
+
+    static constexpr const char* kSplashSpl =
+        "[SystemInformation]\r\n"
+        "systems_count = 0\r\n";
+    static constexpr const char* kPreCacheTxt =
+        "PRIORITY    FORMAT WIDTH HEIGHT MIPCNT MAXRFC ZERORFC LIFETIME SIZE Kb NAME\r\n";
+    WriteTextFileAtomic(dirSplash + "\\mp_arena.spl", kSplashSpl);
+    WriteTextFileAtomic(dirPreCache + "\\mp_arena.txtcache", kPreCacheTxt);
 
     static constexpr const char* kLevelLst =
         "sys_IncludeFileList =\r\n"
@@ -2459,6 +2767,14 @@ bool EnsureEmptyArenaLevelFiles() {
         "function MP_OnMatchEndOK()\r\n"
         "  Exit();\r\n"
         "end\r\n\r\n"
+        "function Case_Eject(pilot)\r\n"
+        "  local side = pilot:GetSide()\r\n"
+        "  if side == \"Player\" or side == \"MP_Ally_Team\" then\r\n"
+        "    if pilot:HavePerk(\"AI\") == TRUE then return 3 else return 1 end\r\n"
+        "  end\r\n"
+        "  if pilot:HavePerk(\"AI\") or pilot:HavePerk(\"Alien\") then return 2 end\r\n"
+        "  if RANDF(100) < 30 then return 1 else return 2 end\r\n"
+        "end\r\n\r\n"
         "function OnStartGame()\r\n"
         "end\r\n";
 
@@ -2499,6 +2815,353 @@ bool StartLevelAndEnterGameSEH(void* worldMgr, const char* levelName) {
 
 } // namespace
 
+bool CollectFlightMembersRawSEH(void* flight, bool arenaMode, uint32_t outIds[kMaxSyncedFlightMembers], size_t& outCount) {
+    outCount = 0;
+    __try {
+        if (!flight) return false;
+        auto* fBytes = reinterpret_cast<uint8_t*>(flight);
+        auto fnGetLeaderShip = reinterpret_cast<FnFlightGetLeaderShip>(kAddrFlightGetLeaderShip);
+        auto fnMemberGetShip = reinterpret_cast<FnFlightMemberGetShip>(kAddrFlightMemberGetShip);
+        auto fnSeek          = reinterpret_cast<FnListSeek>(kAddrListSeek);
+
+        void* leaderShip = fnGetLeaderShip(flight);
+        if (leaderShip && !ReadIsDeadSEH(leaderShip)) {
+            uint32_t leaderId = 0;
+            if (TryReadCarcassNetIdNoBodyCheckSEH(reinterpret_cast<uintptr_t>(leaderShip), arenaMode, leaderId) &&
+                leaderId != 0u) {
+                outIds[outCount++] = leaderId;
+            }
+        }
+
+        void* membersList = fBytes + 0xFC;
+        const int32_t count = std::clamp(*reinterpret_cast<const int32_t*>(fBytes + 0x104), 0, 16);
+        for (int32_t i = 0; i < count && outCount < kMaxSyncedFlightMembers; ++i) {
+            fnSeek(membersList, i);
+            void* node   = *reinterpret_cast<void**>(fBytes + 0xFC + 0x0C);
+            void* member = node ? *reinterpret_cast<void**>(node) : nullptr;
+            void* ship   = member ? fnMemberGetShip(member) : nullptr;
+            if (!ship || ReadIsDeadSEH(ship)) continue;
+            uint32_t netId = 0;
+            if (!TryReadCarcassNetIdNoBodyCheckSEH(reinterpret_cast<uintptr_t>(ship), arenaMode, netId) || netId == 0u) {
+                continue;
+            }
+            bool dup = false;
+            for (size_t j = 0; j < outCount; ++j) {
+                if (outIds[j] == netId) {
+                    dup = true;
+                    break;
+                }
+            }
+            if (!dup) {
+                outIds[outCount++] = netId;
+            }
+        }
+        return outCount > 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        outCount = 0;
+        return false;
+    }
+}
+
+bool CollectFlightMembersFromPtrSEH(void* flight, bool arenaMode, std::vector<uint32_t>& outMemberNetIds) {
+    outMemberNetIds.clear();
+    uint32_t ids[kMaxSyncedFlightMembers] = {};
+    size_t count = 0;
+    if (!CollectFlightMembersRawSEH(flight, arenaMode, ids, count)) {
+        return false;
+    }
+    outMemberNetIds.assign(ids, ids + count);
+    return !outMemberNetIds.empty();
+}
+
+bool TryResolvePilotShipNetIdSEH(void* pilot, bool arenaMode, uint32_t& outNetId) {
+    outNetId = 0;
+    __try {
+        if (!pilot) return false;
+        auto fnPilotGetShip = reinterpret_cast<FnPilotGetShip>(kAddrPilotGetShip);
+        void* ship = fnPilotGetShip(pilot);
+        if (!ship) return false;
+        return TryReadCarcassNetIdNoBodyCheckSEH(reinterpret_cast<uintptr_t>(ship), arenaMode, outNetId) && outNetId != 0u;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        outNetId = 0;
+        return false;
+    }
+}
+
+void* GetShipFlightSEH(void* ship) {
+    __try {
+        if (!ship) return nullptr;
+        auto fnGetFlight = reinterpret_cast<FnShipGetFlight>(kAddrShipGetFlight);
+        return fnGetFlight(ship);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return nullptr;
+    }
+}
+
+void NotifyLocalFlightChangedIfOwned(void* flight, void* pilot) {
+    if (g_applyingRemoteFlight || !flight || !pilot || !MpSession::IsArenaModeActive()) {
+        return;
+    }
+    const bool hostSync   = MpSession::IsHostSyncActive();
+    const bool clientSync = MpSession::IsClientSyncActive();
+    if (!hostSync && !clientSync) {
+        return;
+    }
+    uint32_t shipNetId = 0;
+    if (!TryResolvePilotShipNetIdSEH(pilot, true, shipNetId) || IsBaseMothershipNetId(shipNetId)) {
+        return;
+    }
+    const bool isLocalOwned = (hostSync && IsFleet1NetId(shipNetId)) ||
+                              (clientSync && IsFleet2NetId(shipNetId));
+    if (!isLocalOwned) {
+        return;
+    }
+    std::vector<uint32_t> members;
+    if (CollectFlightMembersFromPtrSEH(flight, true, members)) {
+        MpSession::OnLocalFlightChanged(members);
+    }
+}
+
+int __fastcall Hook_FlightAddPilot(void* ecx, void*, void* pilot) {
+    const int ret = g_origFlightAddPilot(ecx, pilot);
+    if (ret != 0) {
+        NotifyLocalFlightChangedIfOwned(ecx, pilot);
+    }
+    return ret;
+}
+
+void __fastcall Hook_FlightSetLeaderPilot(void* ecx, void*, void* pilot) {
+    g_origFlightSetLeaderPilot(ecx, pilot);
+    if (pilot) {
+        NotifyLocalFlightChangedIfOwned(ecx, pilot);
+    }
+}
+
+bool IsFlightFullyDockedSEH(void* flight) {
+    __try {
+        if (!flight) return false;
+        auto* fBytes = reinterpret_cast<uint8_t*>(flight);
+        auto fnMemberGetShip = reinterpret_cast<FnFlightMemberGetShip>(kAddrFlightMemberGetShip);
+        auto fnSeek          = reinterpret_cast<FnListSeek>(kAddrListSeek);
+
+        void* membersList = fBytes + 0xFC;
+        const int32_t count = std::clamp(*reinterpret_cast<const int32_t*>(fBytes + 0x104), 0, 16);
+        int aliveCount = 0;
+        int undockedAliveCount = 0;
+        for (int32_t i = 0; i < count; ++i) {
+            fnSeek(membersList, i);
+            void* node   = *reinterpret_cast<void**>(fBytes + 0xFC + 0x0C);
+            void* member = node ? *reinterpret_cast<void**>(node) : nullptr;
+            void* ship   = member ? fnMemberGetShip(member) : nullptr;
+            if (!ship || ReadIsDeadSEH(ship)) continue;
+            ++aliveCount;
+            if (!IsShipDockedSEH(ship)) {
+                ++undockedAliveCount;
+            }
+        }
+        return (aliveCount > 0 && undockedAliveCount == 0);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+int __fastcall Hook_FlightIsVisible(void* ecx, void*) {
+    const int vis = g_origFlightIsVisible(ecx);
+    if (vis == 0) {
+        return 0;
+    }
+    if (MpSession::IsArenaModeActive() &&
+        (MpSession::IsHostSyncActive() || MpSession::IsClientSyncActive()) &&
+        IsFlightFullyDockedSEH(ecx)) {
+        return 0;
+    }
+    return vis;
+}
+
+int CheckAndRefreshContactBadgeSEH(void* badge) {
+    __try {
+        if (!badge) return 1;
+        auto* bBytes = reinterpret_cast<const uint8_t*>(badge);
+        void* flight = *reinterpret_cast<void* const*>(bBytes + 0x24);
+        if (!flight) return 1;
+        if (*reinterpret_cast<const uint32_t*>(reinterpret_cast<const uint8_t*>(flight) + 0x20) != 0u) {
+            return 1;
+        }
+        if (IsFlightFullyDockedSEH(flight)) {
+            return 0;
+        }
+        const int32_t cachedCount = *reinterpret_cast<const int32_t*>(bBytes + 0x14);
+        const int32_t flightCount = reinterpret_cast<FnFlightGetCount>(kAddrFlightGetCount)(flight);
+        if (flightCount > 0 && cachedCount != flightCount) {
+            reinterpret_cast<FnContactBadgeRebuildShips>(kAddrContactBadgeRebuildShips)(badge);
+        }
+        return 1;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return 1;
+    }
+}
+
+void MarkContactsPanelDirtySEH(void* panel) {
+    __try {
+        if (panel) {
+            *reinterpret_cast<uint32_t*>(reinterpret_cast<uint8_t*>(panel) + 0x2C) |= 1u;
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+}
+
+int __fastcall Hook_ContactBadgeUpdate(void* ecx, void*, float dt) {
+    if (MpSession::IsArenaModeActive() &&
+        (MpSession::IsHostSyncActive() || MpSession::IsClientSyncActive()) &&
+        CheckAndRefreshContactBadgeSEH(ecx) == 0) {
+        return 0;
+    }
+    return g_origContactBadgeUpdate(ecx, dt);
+}
+
+void* __fastcall Hook_ContactsPanelAddBadge(void* ecx, void*, void* flight) {
+    if (MpSession::IsArenaModeActive() &&
+        (MpSession::IsHostSyncActive() || MpSession::IsClientSyncActive()) &&
+        flight && IsFlightFullyDockedSEH(flight)) {
+        return nullptr;
+    }
+    return g_origContactsPanelAddBadge(ecx, flight);
+}
+
+void __fastcall Hook_ContactsPanelTick(void* ecx, void*, float dt) {
+    if (MpSession::IsArenaModeActive() &&
+        (MpSession::IsHostSyncActive() || MpSession::IsClientSyncActive())) {
+        const ULONGLONG now = GetTickCount64();
+        if (now - g_lastContactsPanelSyncMs >= 500u) {
+            g_lastContactsPanelSyncMs = now;
+            MarkContactsPanelDirtySEH(ecx);
+        }
+    }
+    g_origContactsPanelTick(ecx, dt);
+}
+
+bool ApplyRemoteFlightGroupSEH(const uint32_t* memberNetIds, size_t memberCount) {
+    __try {
+        if (!memberNetIds || memberCount == 0 || !g_origFlightAddPilot || !g_origFlightSetLeaderPilot) {
+            return false;
+        }
+        auto fnGetFlight      = reinterpret_cast<FnShipGetFlight>(kAddrShipGetFlight);
+        auto fnGetGroup       = reinterpret_cast<FnFlightGetGroup>(kAddrFlightGetGroup);
+        auto fnGetLeaderPilot = reinterpret_cast<FnFlightGetLeaderPilot>(kAddrFlightGetLeaderPilot);
+        auto fnGetLeaderShip  = reinterpret_cast<FnFlightGetLeaderShip>(kAddrFlightGetLeaderShip);
+        auto fnRemovePilot    = reinterpret_cast<FnFlightRemovePilot>(kAddrFlightRemovePilot);
+        auto fnAutoPickLeader = reinterpret_cast<FnFlightAutoPickLeader>(kAddrFlightAutoPickLeader);
+        auto fnSetFormation   = reinterpret_cast<FnFlightSetFormation>(kAddrFlightSetFormation);
+        auto fnCreateFlight   = reinterpret_cast<FnGroupCreateFlight>(kAddrGroupCreateFlight);
+        auto fnShipGetPilot   = reinterpret_cast<FnShipGetPilot>(kAddrShipGetPilot);
+
+        void*    ships[kMaxSyncedFlightMembers]  = {};
+        void*    pilots[kMaxSyncedFlightMembers] = {};
+        uint32_t ids[kMaxSyncedFlightMembers]    = {};
+        size_t   n = 0;
+
+        const size_t limit = (memberCount < kMaxSyncedFlightMembers) ? memberCount : kMaxSyncedFlightMembers;
+        for (size_t i = 0; i < limit; ++i) {
+            const uint32_t netId = memberNetIds[i];
+            if (netId == 0u || IsBaseMothershipNetId(netId)) continue;
+            void* ship = FindCarcassByNetIdNoBodyCheckSEH(netId);
+            if (!ship || ReadIsDeadSEH(ship)) continue;
+            void* pilot = fnShipGetPilot(ship);
+            if (!pilot) continue;
+            ships[n]  = ship;
+            pilots[n] = pilot;
+            ids[n]    = netId;
+            ++n;
+        }
+        if (n == 0) return false;
+
+        void* leaderOldFlight = fnGetFlight(ships[0]);
+        uint32_t curIds[kMaxSyncedFlightMembers] = {};
+        size_t curCount = 0;
+        if (leaderOldFlight) {
+            CollectFlightMembersRawSEH(leaderOldFlight, true, curIds, curCount);
+        }
+
+        if (curCount == n && std::memcmp(curIds, ids, n * sizeof(uint32_t)) == 0) {
+            return true;
+        }
+
+        bool canReuse = (leaderOldFlight != nullptr && curCount > 0);
+        if (canReuse) {
+            for (size_t ci = 0; ci < curCount; ++ci) {
+                bool found = false;
+                for (size_t ni = 0; ni < n; ++ni) {
+                    if (curIds[ci] == ids[ni]) {
+                        found = true;
+                        break;
+                    }
+                }
+                if (!found) {
+                    canReuse = false;
+                    break;
+                }
+            }
+        }
+
+        void* targetFlight = nullptr;
+        if (canReuse) {
+            targetFlight = leaderOldFlight;
+        } else {
+            void* group = leaderOldFlight ? fnGetGroup(leaderOldFlight) : nullptr;
+            if (!group) {
+                for (size_t i = 1; i < n && !group; ++i) {
+                    void* f = fnGetFlight(ships[i]);
+                    if (f) group = fnGetGroup(f);
+                }
+            }
+            if (!group) {
+                const uint32_t baseStart = IsFleet1NetId(ids[0]) ? 1001u : 2001u;
+                for (uint32_t probeId = baseStart; probeId <= baseStart + 6u && !group; ++probeId) {
+                    void* s = FindCarcassByNetIdNoBodyCheckSEH(probeId);
+                    if (!s || ReadIsDeadSEH(s)) continue;
+                    void* f = fnGetFlight(s);
+                    if (f) group = fnGetGroup(f);
+                }
+            }
+            if (!group) return false;
+
+            char fltName[48] = {};
+            std::snprintf(fltName, sizeof(fltName), "MP_SYNC_FLT_%u", ++g_remoteFlightSeq);
+            targetFlight = fnCreateFlight(group, fltName);
+            if (!targetFlight) return false;
+        }
+
+        for (size_t i = 0; i < n; ++i) {
+            void* curFlight = fnGetFlight(ships[i]);
+            if (curFlight == targetFlight) {
+                continue;
+            }
+            if (curFlight && curFlight != targetFlight) {
+                fnRemovePilot(curFlight, pilots[i]);
+                if (!fnGetLeaderPilot(curFlight)) {
+                    fnAutoPickLeader(curFlight);
+                }
+            }
+            g_origFlightAddPilot(targetFlight, pilots[i]);
+            void** shipVtbl = *reinterpret_cast<void***>(ships[i]);
+            if (shipVtbl && shipVtbl[0x50 / sizeof(void*)]) {
+                auto fnOnFltChanged = reinterpret_cast<FnShipOnFlightChanged>(shipVtbl[0x50 / sizeof(void*)]);
+                fnOnFltChanged(ships[i]);
+            }
+        }
+
+        if (fnGetLeaderShip(targetFlight) != ships[0]) {
+            g_origFlightSetLeaderPilot(targetFlight, pilots[0]);
+        }
+        if (!canReuse) {
+            fnSetFormation(targetFlight, "shipFormation");
+        }
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
 bool MpHooks::Install() {
     if (g_installed) return true;
     if (!VerifyStarWolves1PE()) return false;
@@ -2527,12 +3190,7 @@ bool MpHooks::Install() {
             MP_LOG_ERROR("MH_CreateHook(%s @ 0x%08X) failed (%d)", name, static_cast<uint32_t>(addr), static_cast<int>(s1));
             return false;
         }
-        const MH_STATUS s2 = MH_EnableHook(reinterpret_cast<void*>(addr));
-        if (s2 != MH_OK) {
-            MP_LOG_ERROR("MH_EnableHook(%s @ 0x%08X) failed (%d)", name, static_cast<uint32_t>(addr), static_cast<int>(s2));
-            return false;
-        }
-        MP_LOG_INFO("Hooked %s @ 0x%08X", name, static_cast<uint32_t>(addr));
+        MP_LOG_INFO("Prepared hook %s @ 0x%08X", name, static_cast<uint32_t>(addr));
         return true;
     };
 
@@ -2559,6 +3217,23 @@ bool MpHooks::Install() {
     ok &= hookFn(kAddrGetCurrentState,          reinterpret_cast<void*>(&Hook_GetCurrentState),          reinterpret_cast<void**>(&g_origGetCurrentState),          "GameStateMachine::GetCurrentState");
     ok &= hookFn(kAddrHangarLaunchShip,         reinterpret_cast<void*>(&Hook_HangarLaunchShip),         reinterpret_cast<void**>(&g_origHangarLaunchShip),         "BigShipHangar::LaunchShip");
     ok &= hookFn(kAddrHangarPlaceShip,          reinterpret_cast<void*>(&Hook_HangarPlaceShip),          reinterpret_cast<void**>(&g_origHangarPlaceShip),          "BigShipHangar::PlaceShipToHangar");
+    ok &= hookFn(kAddrResolveVoicePath,         reinterpret_cast<void*>(&Hook_ResolveVoicePath),         reinterpret_cast<void**>(&g_origResolveVoicePath),         "Sound::ResolveVoicePath");
+    ok &= hookFn(kAddrFlightAddPilot,            reinterpret_cast<void*>(&Hook_FlightAddPilot),            reinterpret_cast<void**>(&g_origFlightAddPilot),            "Flight::AddPilot");
+    ok &= hookFn(kAddrFlightSetLeaderPilot,      reinterpret_cast<void*>(&Hook_FlightSetLeaderPilot),      reinterpret_cast<void**>(&g_origFlightSetLeaderPilot),      "Flight::SetLeaderPilot");
+    ok &= hookFn(kAddrFlightIsVisible,           reinterpret_cast<void*>(&Hook_FlightIsVisible),           reinterpret_cast<void**>(&g_origFlightIsVisible),           "Flight::IsVisible");
+    ok &= hookFn(kAddrContactBadgeUpdate,        reinterpret_cast<void*>(&Hook_ContactBadgeUpdate),        reinterpret_cast<void**>(&g_origContactBadgeUpdate),        "ContactFlightBadge::Update");
+    ok &= hookFn(kAddrContactsPanelAddBadge,     reinterpret_cast<void*>(&Hook_ContactsPanelAddBadge),     reinterpret_cast<void**>(&g_origContactsPanelAddBadge),     "ContactsPanel::AddFlightBadge");
+    ok &= hookFn(kAddrContactsPanelTick,         reinterpret_cast<void*>(&Hook_ContactsPanelTick),         reinterpret_cast<void**>(&g_origContactsPanelTick),         "ContactsPanel::Tick");
+
+    const MH_STATUS enAll = MH_EnableHook(MH_ALL_HOOKS);
+    if (enAll != MH_OK) {
+        MP_LOG_ERROR("MH_EnableHook(MH_ALL_HOOKS) failed (%d)", static_cast<int>(enAll));
+        ok = false;
+    } else {
+        MP_LOG_INFO("All engine hooks enabled cleanly (batched)");
+    }
+    ok &= EscapePodHooks::Install();
+    ok &= CampaignHooks::Install();
 
     static constexpr uint8_t kExpectedPeek[9] = { 0xA1, 0x68, 0x45, 0x6D, 0x00, 0x85, 0xC0, 0x74, 0x11 };
     static constexpr uint8_t kExpectedTick[9] = { 0xA1, 0x68, 0x45, 0x6D, 0x00, 0x85, 0xC0, 0x74, 0x40 };
@@ -2617,8 +3292,17 @@ void MpHooks::Uninstall() {
     MH_DisableHook(reinterpret_cast<void*>(kAddrPushScreen));
     MH_DisableHook(reinterpret_cast<void*>(kAddrSetPause));
     MH_DisableHook(reinterpret_cast<void*>(kAddrMainTick));
-    MH_Uninitialize();
+    g_lastContactsPanelSyncMs = 0;
+    MH_DisableHook(reinterpret_cast<void*>(kAddrContactsPanelTick));
+    MH_DisableHook(reinterpret_cast<void*>(kAddrContactsPanelAddBadge));
+    MH_DisableHook(reinterpret_cast<void*>(kAddrContactBadgeUpdate));
+    MH_DisableHook(reinterpret_cast<void*>(kAddrFlightIsVisible));
+    MH_DisableHook(reinterpret_cast<void*>(kAddrFlightSetLeaderPilot));
+    MH_DisableHook(reinterpret_cast<void*>(kAddrFlightAddPilot));
     g_installed = false;
+    CampaignHooks::Shutdown();
+    EscapePodHooks::Shutdown();
+    MH_Uninitialize();
     g_worldMgr = nullptr;
     g_projMgr = nullptr;
     g_hostLocalIdToNetId.clear();
@@ -2726,6 +3410,34 @@ bool MpHooks::IsShipDocked(void* carcass) {
     return IsShipDockedSEH(carcass);
 }
 
+namespace {
+void DeselectShipSEH(void* ship) {
+    __try {
+        if (!ship) return;
+        uint8_t* root = *reinterpret_cast<uint8_t* const*>(kAddrGlobalRoot);
+        void* selMgr = root ? *reinterpret_cast<void* const*>(root + 0x04) : nullptr;
+        if (!selMgr) return;
+        reinterpret_cast<FnDeselectShip>(kAddrDeselectShip)(selMgr, ship);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+}
+
+void EmitFlightDockEventSEH(void* ship) {
+    __try {
+        if (!ship) return;
+        void* flight = reinterpret_cast<FnShipGetFlight>(kAddrShipGetFlight)(ship);
+        if (!flight) return;
+        const uint32_t shipEntityId = *reinterpret_cast<const uint32_t*>(reinterpret_cast<const uint8_t*>(ship) + 0x94);
+        void* eventBus = reinterpret_cast<uint8_t*>(flight) + 0xA0;
+        void** vtbl = *reinterpret_cast<void***>(eventBus);
+        if (!vtbl || !vtbl[3]) return;
+        const uint32_t ev[4] = { 5u, 0u, shipEntityId, 1u };
+        reinterpret_cast<FnEventBusEmit>(vtbl[3])(eventBus, ev);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+}
+} // namespace
+
 bool MpHooks::ForceDockShipNative(uint32_t shipNetId, void* ship, bool silent) {
     if (!ship || !g_origHangarPlaceShip || IsShipDockedSEH(ship)) {
         return false;
@@ -2737,10 +3449,14 @@ bool MpHooks::ForceDockShipNative(uint32_t shipNetId, void* ship, bool silent) {
     void* hangar = ReadBigShipHangarSEH(baseShip);
     if (!hangar) return false;
 
+    DeselectShipSEH(ship);
     g_applyingRemoteDock = true;
     const int32_t res = g_origHangarPlaceShip(hangar, ship, silent ? 1 : 0);
     g_applyingRemoteDock = false;
     ResetLaunchControllerBayLockSEH(hangar, false);
+    if (res != 0) {
+        EmitFlightDockEventSEH(ship);
+    }
     return res != 0;
 }
 
@@ -2998,7 +3714,9 @@ bool MpHooks::SpawnSkirmishArena(uint32_t arenaSeq, ArenaPreset preset, bool isH
         g_coopRadarSharingActive.store(true);
         g_coopRadarScanLogged.store(false);
         g_applyingRemoteDeath = true;
+        g_applyingRemoteFlight = true;
         const bool ok = RunLuaString(lua.c_str());
+        g_applyingRemoteFlight = false;
         g_applyingRemoteDeath = false;
         if (ok) {
             MP_LOG_INFO("[CO-OP] Spawned Allied Bases #%u (%s side = Player, shared ally radar attached)",
@@ -3141,7 +3859,9 @@ bool MpHooks::SpawnSkirmishArena(uint32_t arenaSeq, ArenaPreset preset, bool isH
 
     g_coopRadarSharingActive.store(false);
     g_applyingRemoteDeath = true;
+    g_applyingRemoteFlight = true;
     const bool ok = RunLuaString(lua.c_str());
+    g_applyingRemoteFlight = false;
     g_applyingRemoteDeath = false;
     if (ok) {
         MP_LOG_INFO("[ARENA] Spawned 1v1 #%u [%s] (%s side = Player)",
@@ -3340,12 +4060,20 @@ bool MpHooks::SpawnCustomMatch(uint32_t arenaSeq, ArenaPreset preset, bool isHos
         }
         lua += block;
 
-        // Create fighter flight AFTER Mothership/Base so PLAYER_MOTHERSHIP gets hotkey '`' (index 0)
-        // and the fighter squadron gets hotkey '1' (index 1).
-        if (CountActivePilots(cfg) > 0) {
+        // Create fighter flights AFTER Mothership/Base so PLAYER_MOTHERSHIP gets hotkey '`' (index 0)
+        // and fighter flights get hotkeys '1'/'2' (max 3 per flight to stay within FlightAIControl's 4-slot limit).
+        const size_t activePilotCount = CountActivePilots(cfg);
+        if (activePilotCount > 0) {
             std::snprintf(
                 block, sizeof(block),
                 "%s = %s:CreateFlight(\"MP_P%d_%u\")\n",
+                fltVar, grpVar, playerNum, arenaSeq);
+            lua += block;
+        }
+        if (activePilotCount > 3) {
+            std::snprintf(
+                block, sizeof(block),
+                "%sB = %s:CreateFlight(\"MP_P%dB_%u\")\n",
                 fltVar, grpVar, playerNum, arenaSeq);
             lua += block;
         }
@@ -3375,6 +4103,7 @@ bool MpHooks::SpawnCustomMatch(uint32_t arenaSeq, ArenaPreset preset, bool isHos
                 fx = (playerNum == 1) ? -xDist : xDist;
                 fz = static_cast<float>(row) * 28.0f;
             }
+            const bool secondFlight = (activeIndex >= 3u);
             ++activeIndex;
 
             std::snprintf(
@@ -3403,6 +4132,7 @@ bool MpHooks::SpawnCustomMatch(uint32_t arenaSeq, ArenaPreset preset, bool isHos
                 appendModuleLine(GetFighterSystemSpecSafe(ps.systems[k]).xmlName);
             }
 
+            const std::string targetFltVar = secondFlight ? (std::string(fltVar) + "B") : std::string(fltVar);
             std::snprintf(
                 block, sizeof(block),
                 "    %s:AddShip(s)\n"
@@ -3412,7 +4142,7 @@ bool MpHooks::SpawnCustomMatch(uint32_t arenaSeq, ArenaPreset preset, bool isHos
                 "    if isHost == %d and not focusShip then focusShip = s end\n"
                 "  end\n"
                 "end\n",
-                fltVar,
+                targetFltVar.c_str(),
                 (isCoop && !isLocalPlayer)
                     ? "    local r = pGrp:CreateShipAttachedRadar(s)\n"
                       "    if r then mp_ally_radar_count = mp_ally_radar_count + 1; mp_ally_radars[mp_ally_radar_count] = r end\n"
@@ -3425,8 +4155,10 @@ bool MpHooks::SpawnCustomMatch(uint32_t arenaSeq, ArenaPreset preset, bool isHos
     emitPlayerFleet(1, p1);
     emitPlayerFleet(2, p2);
 
-    lua += "if flt1 then flt1:SetFormation(\"shipFormation\") end\n";
-    lua += "if flt2 then flt2:SetFormation(\"shipFormation\") end\n";
+    lua += "if flt1  then flt1:SetFormation(\"shipFormation\") end\n";
+    lua += "if flt1B then flt1B:SetFormation(\"shipFormation\") end\n";
+    lua += "if flt2  then flt2:SetFormation(\"shipFormation\") end\n";
+    lua += "if flt2B then flt2B:SetFormation(\"shipFormation\") end\n";
     lua += isCoop
         ? "if focusShip then FocusOn(focusShip, Vector3(0, 0.4, -1)) end\n"
         : "if focusShip then FocusOn(focusShip, Vector3(0, 0.35, -1)) end\n";
@@ -3436,7 +4168,9 @@ bool MpHooks::SpawnCustomMatch(uint32_t arenaSeq, ArenaPreset preset, bool isHos
         g_coopRadarScanLogged.store(false);
     }
     g_applyingRemoteDeath = true;
+    g_applyingRemoteFlight = true;
     const bool ok = RunLuaString(lua.c_str());
+    g_applyingRemoteFlight = false;
     g_applyingRemoteDeath = false;
     if (ok) {
         MP_LOG_INFO("[HANGAR] Spawned %s #%u (P1: %u pilots, P2: %u pilots%s)",
@@ -3667,7 +4401,9 @@ bool MpHooks::SpawnCoopPirateWave(uint32_t arenaSeq, uint32_t waveNum, bool isHo
     }
 
     const std::string luaCp1250 = Utf8ToCp1250(lua);
+    g_applyingRemoteFlight = true;
     const bool ok = RunLuaString(luaCp1250.c_str());
+    g_applyingRemoteFlight = false;
     if (ok) {
         MP_LOG_INFO("[CO-OP] Spawned Pirate Wave %u/5 (%zu ships)", waveNum, count);
     }
@@ -4199,4 +4935,27 @@ bool MpHooks::ApplyRemoteShipModules(uint32_t shipNetId, const std::vector<std::
     return ok;
 }
 
+bool MpHooks::IsFlightLeader(void* ship) {
+    return IsFlightLeaderSEH(ship);
+}
+
+bool MpHooks::CollectFlightMembers(uint32_t anyMemberNetId, std::vector<uint32_t>& outMemberNetIds) {
+    outMemberNetIds.clear();
+    void* ship = FindCarcassByNetIdNoBodyCheckSEH(anyMemberNetId);
+    if (!ship || ReadIsDeadSEH(ship)) return false;
+    void* flight = GetShipFlightSEH(ship);
+    return CollectFlightMembersFromPtrSEH(flight, true, outMemberNetIds);
+}
+
+bool MpHooks::ApplyRemoteFlightGroup(const std::vector<uint32_t>& memberNetIds) {
+    if (memberNetIds.empty()) return false;
+    g_applyingRemoteFlight = true;
+    const bool ok = ApplyRemoteFlightGroupSEH(memberNetIds.data(), memberNetIds.size());
+    g_applyingRemoteFlight = false;
+    if (ok) {
+        MP_LOG_INFO("[FLIGHT] Synced remote flight (%zu ships, leader=#%u)",
+                    memberNetIds.size(), memberNetIds[0]);
+    }
+    return ok;
+}
 } // namespace swmp

@@ -5,7 +5,7 @@
 
 namespace swmp {
 
-constexpr uint16_t kProtocolVersion = 15;
+constexpr uint16_t kProtocolVersion = 19;
 
 enum class ArenaPreset : uint8_t {
     Fighters4v4      = 0,
@@ -66,6 +66,16 @@ enum class MsgType : uint8_t {
     LootCollected  = 18,
     UseSpecial     = 19,
     ShipLoadoutSync= 20,
+    FlightSync      = 21,
+    RescuePodSpawn     = 22,
+    RescuePodPickupReq = 23,
+    RescuePodPickedUp  = 24,
+    RescuePodDestroyed = 25,
+    CampaignSaveHeader     = 26,
+    CampaignSaveChunk      = 27,
+    CampaignLaunchContract = 28,
+    CampaignContractResult = 29,
+    CampaignClientCredits  = 30,
 };
 
 enum class OrderType : uint8_t {
@@ -73,8 +83,9 @@ enum class OrderType : uint8_t {
     Attack = 2,
     Stop   = 3,
     Escort = 4,
-    Dock   = 5,
-    Undock = 6,
+    Dock          = 5,
+    Undock        = 6,
+    AttackMissile = 7,
 };
 
 inline bool IsFleet1NetId(uint32_t id) { return id >= 1000u && id < 2000u; }
@@ -260,6 +271,87 @@ struct MsgShipLoadoutSync {
     uint8_t   reserved[3];
     char      modules[kMaxSyncedModulesPerShip][32];
 };
+
+constexpr size_t kMaxSyncedFlightMembers = 8;
+
+struct MsgFlightSync {
+    MsgHeader hdr;
+    uint8_t   memberCount;
+    uint8_t   reserved[3];
+    uint32_t  memberNetIds[kMaxSyncedFlightMembers];
+};
+
+struct MsgRescuePodSpawn {
+    MsgHeader hdr;
+    uint32_t  podNetId;
+    uint8_t   ownerTeam; // 1 = Host (P1), 2 = Client (P2)
+    uint8_t   reserved[3];
+    float     pos[3];
+    char      pilotId[48];
+};
+
+struct MsgRescuePodPickupReq {
+    MsgHeader hdr;
+    uint32_t  podNetId;
+    uint32_t  collectorNetId;
+};
+
+struct MsgRescuePodPickedUp {
+    MsgHeader hdr;
+    uint32_t  podNetId;
+    uint32_t  collectorNetId;
+    char      pilotId[48];
+};
+
+struct MsgRescuePodDestroyed {
+    MsgHeader hdr;
+    uint32_t  podNetId;
+    char      pilotId[48];
+};
+
+struct MsgCampaignSaveHeader {
+    MsgHeader hdr;
+    uint32_t  revision;
+    uint32_t  lastSyncedRevision;
+    uint64_t  contentHash;
+    uint32_t  totalBytes;
+    char      campaignId[48];
+};
+
+constexpr size_t kCampaignSaveChunkMaxBytes = 960;
+
+struct MsgCampaignSaveChunk {
+    MsgHeader hdr;
+    uint32_t  revision;
+    uint16_t  chunkIndex;
+    uint16_t  chunkCount;
+    uint16_t  payloadLen;
+    uint8_t   reserved[2];
+    char      data[kCampaignSaveChunkMaxBytes];
+};
+
+struct MsgCampaignLaunchContract {
+    MsgHeader hdr;
+    uint32_t  revision;
+    uint64_t  contentHash;
+    char      contractId[48];
+    char      levelName[48];
+};
+
+struct MsgCampaignContractResult {
+    MsgHeader hdr;
+    uint8_t   victory;
+    uint8_t   reserved[3];
+    uint32_t  newRevision;
+    int32_t   rewardEach;
+    char      contractId[48];
+};
+
+struct MsgCampaignClientCredits {
+    MsgHeader hdr;
+    int32_t   credits;
+};
+
 #pragma pack(pop)
 
 static_assert(sizeof(MsgLaunchCustom) < 1024, "MsgLaunchCustom should stay compact");
