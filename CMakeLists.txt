@@ -74,6 +74,7 @@ add_library(sw_mp SHARED
     src/game/CoopCampaignSave.cpp
     src/game/FleetProfile.cpp
     src/game/HangarCatalog.cpp
+    src/game/IntermissionTrade.cpp
     src/net/EnetTransport.cpp
     src/net/MpSession.cpp
     src/hooks/CampaignHooks.cpp
@@ -246,5 +247,23 @@ if(NOT MINGW)
     )
     if(MSVC)
         target_compile_options(test_coop_campaign_save PRIVATE /W3 /MP /EHsc /utf-8)
+    endif()
+
+    add_executable(test_intermission_trade
+        tests/test_intermission_trade.cpp
+        src/game/FleetProfile.cpp
+        src/game/HangarCatalog.cpp
+        src/game/IntermissionTrade.cpp
+    )
+    target_include_directories(test_intermission_trade PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    )
+    target_compile_definitions(test_intermission_trade PRIVATE
+        NOMINMAX
+        WIN32_LEAN_AND_MEAN
+        _CRT_SECURE_NO_WARNINGS
+    )
+    if(MSVC)
+        target_compile_options(test_intermission_trade PRIVATE /W3 /MP /EHsc /utf-8)
     endif()
 endif()

@@ -1265,12 +1265,13 @@ uint32_t LookupSalvageCreditValue(const char* xmlName) {
 
     size_t cnt = 0;
     uint32_t cost = 0;
-    if (scanTable(GetBigGunCatalog(cnt), cnt, cost))        return cost;
-    if (scanTable(GetSmallGunCatalog(cnt), cnt, cost))      return cost;
-    if (scanTable(GetRocketCatalog(cnt), cnt, cost))        return cost;
-    if (scanTable(GetTurretCatalog(cnt), cnt, cost))        return cost;
-    if (scanTable(GetFighterSystemCatalog(cnt), cnt, cost)) return cost;
-    if (scanTable(GetBaseSystemCatalog(cnt), cnt, cost))    return cost;
+    const ModuleSpec* tbl = nullptr;
+    tbl = GetBigGunCatalog(cnt);        if (scanTable(tbl, cnt, cost)) return cost;
+    tbl = GetSmallGunCatalog(cnt);      if (scanTable(tbl, cnt, cost)) return cost;
+    tbl = GetRocketCatalog(cnt);        if (scanTable(tbl, cnt, cost)) return cost;
+    tbl = GetTurretCatalog(cnt);        if (scanTable(tbl, cnt, cost)) return cost;
+    tbl = GetFighterSystemCatalog(cnt); if (scanTable(tbl, cnt, cost)) return cost;
+    tbl = GetBaseSystemCatalog(cnt);    if (scanTable(tbl, cnt, cost)) return cost;
 
     if (ieq(xmlName, "rescuePod")) return 1500u;
     return 2500u;
