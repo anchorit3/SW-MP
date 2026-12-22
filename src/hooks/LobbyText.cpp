@@ -54,6 +54,7 @@ constexpr Entry kEntries[] = {
     {Text::NextWaitHost, "Both ready, the host can start", "Obie strony gotowe, host może zacząć"},
     {Text::NextStart, "Both ready, start the match", "Obie strony gotowe, rozpocznij grę"},
     {Text::VersionMismatch, "Partner uses a different mod version", "Partner ma inną wersję moda"},
+    {Text::ChatHint, "Chat: type a message and press Enter", "Czat: wpisz wiadomość i naciśnij Enter"},
     {Text::FleetTitle, "Fleet", "Flota"},
     {Text::FleetSpent, "Spent", "Wydano"},
     {Text::FleetOver, "Over budget", "Przekroczono budżet"},

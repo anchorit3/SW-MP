@@ -41,7 +41,8 @@ constexpr int     kNoField            = -1;
 constexpr int     kReopenDelayTicks   = 3;
 
 enum Action { kHost, kJoin, kDisconnect, kMode, kBudget, kFleet, kReady, kStart, kBack, kActionCount };
-enum EditField { kNameField, kIpField, kPortField, kFieldCount };
+enum EditField { kNameField, kIpField, kPortField, kChatField, kFieldCount };
+constexpr int kChatLines = 2;
 
 using ScreenFactoryFn = void*(__thiscall*)(void*, int32_t);
 using MainMenuShowFn = int(__thiscall*)(void*);
@@ -68,8 +69,10 @@ struct LobbyView {
     gui::TextSlot status;
     gui::TextSlot detail;
     gui::TextSlot nextStep;
+    std::array<gui::TextSlot, kChatLines> chat;
     int           focus = kNoField;
-    int           fieldsEnabled = -1;
+    int           firstField = kNoField;
+    int           fieldCount = 0;
 };
 
 LobbyView g_view;
@@ -87,10 +90,26 @@ void FocusField(int field) {
     g_view.focus = field;
 }
 
-void SetFieldsEnabled(bool enabled) {
-    if (g_view.fieldsEnabled == static_cast<int>(enabled)) return;
-    g_view.fieldsEnabled = enabled;
-    FocusField(enabled ? kNameField : kNoField);
+void SetActiveFields(int first, int count) {
+    if (g_view.firstField == first && g_view.fieldCount == count) return;
+    g_view.firstField = first;
+    g_view.fieldCount = count;
+    FocusField(first);
+}
+
+bool IsActiveField(int field) {
+    return field >= g_view.firstField && field < g_view.firstField + g_view.fieldCount;
+}
+
+void ShowFields(const SessionSnapshot& session) {
+    if (session.isConnected) {
+        SetActiveFields(kChatField, 1);
+    } else if (session.isActive) {
+        SetActiveFields(kNoField, 0);
+    } else {
+        SetActiveFields(kNameField, kChatField);
+    }
+    gui::SetVisible(g_view.panels[kChatField], session.isConnected);
 }
 
 void StoreFields() {
@@ -257,22 +276,54 @@ void TrackConnection(const SessionSnapshot& session) {
     g_wasActive = session.isActive;
 }
 
-void CycleFieldWithTab() {
+bool IsGameInForeground() {
+    DWORD process = 0;
+    GetWindowThreadProcessId(GetForegroundWindow(), &process);
+    return process == GetCurrentProcessId();
+}
+
+template <int Key>
+bool WasKeyPressed() {
     static bool wasDown = false;
-    const bool down = (GetAsyncKeyState(VK_TAB) & 0x8000) != 0;
-    if (down && !wasDown && g_view.focus != kNoField) FocusField((g_view.focus + 1) % kFieldCount);
+    const bool down = IsGameInForeground() && (GetAsyncKeyState(Key) & 0x8000) != 0;
+    const bool pressed = down && !wasDown;
     wasDown = down;
+    return pressed;
+}
+
+void SendChat() {
+    const std::string text = gui::GetText(g_view.edits[kChatField]);
+    if (text.find_first_not_of(' ') == std::string::npos) return;
+    MpSession::RequestSendChat(text);
+    gui::SetText(g_view.edits[kChatField], "");
+    FocusField(kChatField);
+}
+
+void HandleKeys() {
+    if (WasKeyPressed<VK_TAB>() && g_view.fieldCount > 1) {
+        FocusField(g_view.firstField + (g_view.focus - g_view.firstField + 1) % g_view.fieldCount);
+    }
+    if (WasKeyPressed<VK_RETURN>() && g_view.focus == kChatField) SendChat();
+}
+
+void ShowChat(const SessionSnapshot& session) {
+    for (size_t i = 0; i < g_view.chat.size(); ++i) {
+        const bool present = session.isConnected && i < session.chat.size();
+        const bool hint = session.isConnected && session.chat.empty() && i + 1 == g_view.chat.size();
+        g_view.chat[i].Set(present ? session.chat[i] : hint ? Tr(Text::ChatHint) : "");
+    }
 }
 
 void UpdateLobby() {
     const SessionSnapshot session = MpSession::GetSnapshot();
     KeepStarterFleetInSync(session);
     TrackConnection(session);
-    SetFieldsEnabled(!session.isActive);
+    ShowFields(session);
     ShowActions(session);
     ShowStatus(session);
     ShowPlayers(session);
-    CycleFieldWithTab();
+    ShowChat(session);
+    HandleKeys();
 }
 
 void BindCard(PlayerCard& card, void* window, const std::string& prefix) {
@@ -283,8 +334,8 @@ void BindCard(PlayerCard& card, void* window, const std::string& prefix) {
 }
 
 void BindLobby(void* window) {
-    static constexpr const char* kEditNames[kFieldCount] = {"pEditName", "pEditIp", "pEditPort"};
-    static constexpr const char* kPanelNames[kFieldCount] = {"pPanelName", "pPanelIp", "pPanelPort"};
+    static constexpr const char* kEditNames[kFieldCount] = {"pEditName", "pEditIp", "pEditPort", "pEditChat"};
+    static constexpr const char* kPanelNames[kFieldCount] = {"pPanelName", "pPanelIp", "pPanelPort", "pPanelChat"};
     static constexpr gui::ClickHandler kHandlers[kActionCount] = {
         &OnHost, &OnJoin, &OnDisconnect, &OnMode, &OnBudget, &OnFleet, &OnReady, &OnStart, nullptr};
 
@@ -306,6 +357,9 @@ void BindLobby(void* window) {
     BindCard(g_view.partner, window, "pPartner");
     g_view.status.Bind(gui::FindWidget(window, "pStatus"));
     g_view.detail.Bind(gui::FindWidget(window, "pDetail"));
+    for (size_t i = 0; i < g_view.chat.size(); ++i) {
+        g_view.chat[i].Bind(gui::FindWidget(window, ("pChatLine" + std::to_string(i)).c_str()));
+    }
     g_view.nextStep.Bind(gui::FindWidget(window, "pNextStep"));
 
     gui::SetText(gui::FindWidget(window, "pTitle"), Tr(Text::Title));
@@ -386,7 +440,7 @@ int __fastcall OnWidgetMessage(void* widget, void*, const uint32_t* message) {
     if (message && message[0] == kMouseMessage && g_view.focus != kNoField && widget == g_view.edits[kNameField] &&
         (GetAsyncKeyState(VK_LBUTTON) & 0x8000)) {
         for (int i = 0; i < kFieldCount; ++i) {
-            if (i != g_view.focus && gui::IsMouseInside(g_view.panels[i], message)) {
+            if (i != g_view.focus && IsActiveField(i) && gui::IsMouseInside(g_view.panels[i], message)) {
                 FocusField(i);
                 break;
             }

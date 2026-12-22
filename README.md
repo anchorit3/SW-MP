@@ -6,6 +6,9 @@ Fan-made online multiplayer for **Star Wolves (2004)**: a C++20 x86 DLL (`sw_mp.
 
 ## Features
 - Host / Join over direct IP (LAN, ZeroTier, Radmin, ...), 2 players, from the in-game Multiplayer menu.
+- Native fleet editor: mothership and 6 pilots, hulls, paint, weapons and systems, auto-equip, live cost against the budget.
+- Lobby in Polish or English, following the game language. Name, address, budget and fleet are remembered in `sw_mp.ini`.
+- Partner status, ping, version check and chat. Leaving a match brings both players back to the lobby, still connected.
 - Ready check and Start match for the host; the arena level is loaded on both sides before the fleets spawn.
 - Modes: **CO-OP Pirate Waves** and **1v1 Custom Arena** with a shared credit budget (up to 10M Cr).
 - Host-authoritative simulation: ship snapshots (20 Hz), orders, weapon/missile replay, special actions, shared pause/speed.
@@ -28,7 +31,8 @@ Dependencies (MinHook, ENet) are fetched by CMake.
 1. Copy `sw_mp_starter.exe`, `sw_mp.dll` and the `mod_data\` folder into the Star Wolves folder (next to `StarWolves.exe`).
 2. Start `sw_mp_starter.exe`. It copies `mod_data\` into `DATA\`, starts the game and loads the mod.
 3. In the game's main menu choose **Multiplayer**. One player clicks **Host game**, the other enters the host's IP and clicks **Join game** (default port `27015`).
-4. Both click **Ready**, the host clicks **Start match**.
+4. Optionally open **Edit fleet**. The host picks the mode and the budget.
+5. Both click **I am ready**, the host clicks **Start match**.
 
 ## Project layout
 | Path | Contents |

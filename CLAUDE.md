@@ -8,7 +8,7 @@ Write no comments in code. Names and structure must carry the meaning.
 
 ## What this is
 
-Star Wolves (2004) 2-player multiplayer mod: `sw_mp.dll` (x86, injected into the unmodified `StarWolves.exe`, MinHook + ENet) and `sw_mp_starter.exe` (syncs `mod_data/`, starts the game, injects the DLL). The lobby is a native in-game screen opened from a **Multiplayer** item in the main menu. No test suite: verification means running the game.
+Star Wolves (2004) 2-player multiplayer mod: `sw_mp.dll` (x86, injected into the unmodified `StarWolves.exe`, MinHook + ENet) and `sw_mp_starter.exe` (syncs `mod_data/`, starts the game, injects the DLL). The lobby is a native in-game screen opened from a **Multiplayer** item in the main menu. `tests/` covers pure logic; everything on screen is verified by running the game.
 
 ## Build and run (NixOS + Proton)
 
@@ -22,7 +22,10 @@ Star Wolves (2004) 2-player multiplayer mod: `sw_mp.dll` (x86, injected into the
 ## Architecture
 
 - Host-authoritative with mirrored sides. Host runs Fleet 1 (netId 1000-1999), client Fleet 2 (2000-2999), pirate waves 3000-3999. See `src/net/Protocol.h`.
-- `src/hooks/MpHooks.cpp`: all detours at hard-coded addresses (guarded by `VerifyStarWolves1PE`), the Multiplayer menu item, the lobby screen (id `0x1C`, loads `DATA\GUI\SwMpLobby.scr`) and the menu-launch spawn gate (`MenuLaunchSpawnGate`).
+- `src/hooks/MpHooks.cpp`: gameplay detours at hard-coded addresses (guarded by `VerifyStarWolves1PE`) and the menu-launch spawn gate (`MenuLaunchSpawnGate`).
+- `src/hooks/LobbyScreen.cpp` (id `0x1C`) and `FleetScreen.cpp` (id `0x1D`): native screens. `GuiKit` is the only place that touches engine GUI memory, `LobbyModel` owns the profile, `src/game/FleetEditor` holds the testable fleet logic.
+- Leaving a match sends `MatchLeft`; both games then return to the lobby and stay connected.
+- `scripts/tools/sw_probe.c`: injected test driver that fakes mouse and keyboard, for unattended runs.
 - `src/net/`: `MpSession` (state, `RequestHost/Connect/SetReady/LaunchCustomMatch`), ENet transport.
 - `src/starter/`: starter executable. `mod_data/GUI/` holds the loose `.scr` files.
 - Game-side rules learned the hard way (GUIEdit focus emulation, `A_RETURN` at `0x4F1060`, screen factory) are in `docs/RE_MAP.md`.

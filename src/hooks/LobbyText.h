@@ -10,7 +10,7 @@ enum class Text {
     Host, Join, Disconnect, Cancel, Mode, ModeCoop, ModeDuel, Budget, EditFleet, Ready, NotReady, Start, Back,
     StatusIdle, StatusHosting, StatusConnecting, StatusConnected, StatusFailed, YourAddress,
     You, Partner, PartnerWaiting, Pilots, StateReady, StateNotReady, StateOverBudget,
-    NextReady, PartnerLeft, NextFixBudget, NextWaitPartner, NextWaitHost, NextStart, VersionMismatch,
+    NextReady, PartnerLeft, NextFixBudget, NextWaitPartner, NextWaitHost, NextStart, VersionMismatch, ChatHint,
     FleetTitle, FleetSpent, FleetOver, Mothership, EmptySlot, UnitCost, EmptyHint,
     AddPilot, RemovePilot, AutoEquip, Strip, StarterFleet, BackToLobby,
     Commander, Pilot, Variant, Hull, Skin, Turret, System, BigGun, SmallGun, Rocket, EmptyModule,

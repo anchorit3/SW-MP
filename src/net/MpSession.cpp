@@ -15,6 +15,7 @@
 #include <windows.h>
 #include <algorithm>
 #include <atomic>
+#include <deque>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -200,6 +201,7 @@ std::string       g_remotePlayerName;
 std::string       g_remoteVersion;
 bool              g_protocolMismatch = false;
 bool              g_partnerLeftMatch = false;
+std::deque<std::string> g_chat;
 std::atomic<bool> g_matchAborted{false};
 uint64_t          g_hangarRevision = 1;
 bool              g_hasPendingCustomSpawn = false;
@@ -306,6 +308,12 @@ void ResetCombatStateLocked() {
     g_pendingClientLootSpawns.clear();
     g_pendingLootRemovals.clear();
     g_lastLootScanMs = 0;
+}
+
+void RememberChatLocked(const std::string& sender, const std::string& text) {
+    constexpr size_t kVisibleChatLines = 2;
+    g_chat.push_back(sender + ": " + text);
+    if (g_chat.size() > kVisibleChatLines) g_chat.pop_front();
 }
 
 void EndMatchLocked() {
@@ -522,6 +530,7 @@ void ProcessAction(const Action& act) {
         g_remotePlayerName.clear();
         g_remoteVersion.clear();
         g_protocolMismatch = false;
+        g_chat.clear();
         ++g_hangarRevision;
         if (g_transport->StartHost(act.port, 4)) {
             MP_LOG_INFO("[NET] Hosting on UDP port %u as '%s'", act.port, g_playerName.c_str());
@@ -545,6 +554,7 @@ void ProcessAction(const Action& act) {
         g_remotePlayerName.clear();
         g_remoteVersion.clear();
         g_protocolMismatch = false;
+        g_chat.clear();
         ++g_hangarRevision;
         if (g_transport->Connect(g_targetIp, act.port)) {
             MP_LOG_INFO("[NET] Connecting to %s:%u as '%s'", g_targetIp.c_str(), act.port, g_playerName.c_str());
@@ -567,6 +577,7 @@ void ProcessAction(const Action& act) {
         g_remotePlayerName.clear();
         g_remoteVersion.clear();
         g_protocolMismatch = false;
+        g_chat.clear();
         ++g_hangarRevision;
         RefreshHookFlagsLocked();
         MP_LOG_INFO("[NET] Disconnected");
@@ -574,6 +585,7 @@ void ProcessAction(const Action& act) {
 
     case PendingOp::Chat:
         if (!act.strA.empty()) {
+            RememberChatLocked(g_playerName, act.strA);
             MP_LOG_INFO("[CHAT] %s: %s", g_playerName.c_str(), act.strA.c_str());
             if (g_transport->IsConnected()) {
                 MsgChat msg{};
@@ -688,7 +700,8 @@ void ProcessAction(const Action& act) {
             g_pendingCustomPreset = preset;
             g_pendingCustomCenter[0] = MpHooks::ArenaMapExpected() ? 0.0f : 12000.0f;
             g_pendingCustomCenter[1] = MpHooks::ArenaMapExpected() ? 0.0f : 500.0f;
-            g_pendingCustomCenter[2] = MpHooks::ArenaMapExpected()
+            const bool freshMap = !MpHooks::IsEmptyArenaMapLoaded() && MpHooks::ArenaMapExpected();
+            g_pendingCustomCenter[2] = freshMap ? 0.0f : MpHooks::ArenaMapExpected()
                 ? (static_cast<float>((g_arenaSeq - 1u) % 3u) * 350.0f - 350.0f)
                 : (12000.0f + static_cast<float>((g_arenaSeq - 1u) % 5u) * 600.0f);
             g_currentArenaCenter[0] = g_pendingCustomCenter[0];
@@ -844,6 +857,7 @@ void HandlePacket(uint32_t peerId, const std::vector<uint8_t>& payload) {
             std::memcpy(&msg, payload.data(), sizeof(msg));
             msg.sender[sizeof(msg.sender) - 1] = '\0';
             msg.text[sizeof(msg.text) - 1] = '\0';
+            RememberChatLocked(msg.sender, msg.text);
             MP_LOG_INFO("[CHAT] %s: %s", msg.sender, msg.text);
             if (g_transport && g_transport->IsHost()) {
                 for (const auto& [id, name] : g_peerNames) {
@@ -1414,6 +1428,7 @@ void PumpNetworkOnce() {
             g_remotePlayerName.clear();
             g_remoteVersion.clear();
             g_protocolMismatch = false;
+            g_chat.clear();
             ++g_hangarRevision;
             RefreshHookFlagsLocked();
             MP_LOG_INFO("[NET] Peer #%u ('%s') disconnected", ev.peerId, nm.c_str());
@@ -1582,6 +1597,7 @@ void MpSession::InitFromEnv() {
         g_remotePlayerName.clear();
         g_remoteVersion.clear();
         g_protocolMismatch = false;
+        g_chat.clear();
         g_hangarRevision = 1;
         RefreshHookFlagsLocked();
 
@@ -3087,6 +3103,7 @@ SessionSnapshot MpSession::GetSnapshot() {
         snap.remoteVersion      = g_remoteVersion;
         snap.protocolMismatch   = g_protocolMismatch;
         snap.partnerLeftMatch   = g_partnerLeftMatch;
+        snap.chat.assign(g_chat.begin(), g_chat.end());
         snap.hangarRevision     = g_hangarRevision;
     }
     snap.recentLogs = Logger::GetRecentLines(&snap.logRevision);

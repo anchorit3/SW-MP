@@ -22,7 +22,7 @@ Consolidated technical memory from reverse-engineering, implementation, debuggin
   - `ShipSnapshot` flags include `bDocked` (bit 2) so Host maintains dock/undock truth.
 
 ### 1.3 [Removed from this branch] Peer Version Verification & One-Click Auto-Updater (`src/launcher/Updater.h/.cpp`)
-> Historical. The launcher and its updater were deleted on `in-game-lobby`; see `main` history. Version mismatch handling has to be re-implemented in the in-game lobby.
+> Historical. The launcher and its updater were deleted on `in-game-lobby`; see `main` history. The in-game lobby blocks Ready and Start when `MsgHello.swMpVersion` or the protocol version differs; there is no auto-updater.
 - **Peer Verification**:
   - `SW-MP` mismatch (or protocol mismatch) **blocks** `Ready` / `Launch Mission` and displays a red warning banner (`#update-bar`) with one-click **UPDATE SW-MP**.
   - `StarWolvesDX11` (`DX12+DXR`) mismatch is **informational** (badge + amber banner + optional **INSTALL DX12** / **UPDATE DX12**), allowing Linux/Proton players without DX12 to still co-op cleanly.

@@ -159,6 +159,10 @@ static void RunCommand(char* line) {
     }
 }
 
+static HWND WINAPI FakeForeground(void) {
+    return FindWindowA(NULL, "Star Wolves");
+}
+
 static LRESULT CALLBACK KeepActive(HWND window, UINT message, WPARAM wide, LPARAM lparam) {
     const BOOL deactivates = ((message == WM_ACTIVATE || message == WM_ACTIVATEAPP || message == WM_NCACTIVATE) && !LOWORD(wide)) ||
                              message == WM_KILLFOCUS;
@@ -178,6 +182,7 @@ static DWORD WINAPI CommandLoop(LPVOID unused) {
     PatchImport(GetModuleHandleA(NULL), "ScreenToClient", FakeScreenToClient);
     PatchImport(GetModuleHandleA(NULL), "GetSystemMetrics", FakeSystemMetrics);
     PatchImport(GetModuleHandleA("sw_mp.dll"), "GetAsyncKeyState", FakeAsyncKey);
+    PatchImport(GetModuleHandleA("sw_mp.dll"), "GetForegroundWindow", FakeForeground);
     IgnoreFocusLoss();
     for (;; Sleep(30)) {
         FILE* file = fopen(g_commandPath, "r");

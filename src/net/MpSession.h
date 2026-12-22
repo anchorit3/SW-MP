@@ -53,6 +53,7 @@ struct SessionSnapshot {
     std::string remoteVersion;
     bool        protocolMismatch = false;
     bool        partnerLeftMatch = false;
+    std::vector<std::string> chat;
     uint64_t    hangarRevision = 0;
 };
 
