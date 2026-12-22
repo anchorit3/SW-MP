@@ -331,6 +331,7 @@ std::unordered_map<void*, std::string> g_lootNameByPtr;
 std::atomic<int32_t> g_currentPauseMode{-1};
 std::atomic<bool> g_emptyArenaMapLoaded{false};
 std::atomic<bool> g_matchEndDialogShown{false};
+std::atomic<bool> g_returnToLobbyRequested{false};
 std::atomic<ULONGLONG> g_arenaLoadStartedMs{0};
 std::atomic<bool> g_coopRadarSharingActive{false};
 std::atomic<bool> g_coopRadarScanLogged{false};
@@ -1122,6 +1123,11 @@ int __cdecl LuaCb_DockShopNo(void*) {
     return 0;
 }
 
+int __cdecl LuaCb_ReturnToLobby(void*) {
+    g_returnToLobbyRequested.store(true, std::memory_order_release);
+    return 0;
+}
+
 void EnsureDockLuaCallbacksRegisteredSEH() {
     __try {
         void* L = *reinterpret_cast<void* const*>(kAddrLuaState);
@@ -1129,6 +1135,7 @@ void EnsureDockLuaCallbacksRegisteredSEH() {
         auto fnReg = reinterpret_cast<FnRegisterLuaGlobal>(kAddrRegisterLuaGlobal);
         fnReg("MP_NativeDockYes", &LuaCb_DockShopYes);
         fnReg("MP_NativeDockNo", &LuaCb_DockShopNo);
+        if (!g_autoBootEnabled) fnReg("MP_ReturnToLobby", &LuaCb_ReturnToLobby);
         g_registeredLuaState = L;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
     }
@@ -1360,7 +1367,9 @@ int __fastcall Hook_MainTick(void* ecx, void*) {
     EscapePodHooks::Tick();
     CampaignHooks::Tick();
     lobby::Tick();
-    if (MpSession::ConsumeMatchAborted() && !g_autoBootEnabled &&
+    const bool matchAborted = MpSession::ConsumeMatchAborted();
+    const bool matchClosed = g_returnToLobbyRequested.exchange(false, std::memory_order_acq_rel);
+    if ((matchAborted || matchClosed) && !g_autoBootEnabled &&
         g_emptyArenaMapLoaded.load(std::memory_order_acquire)) {
         if (void* worldManager = ResolveWorldManager()) {
             Hook_SetState(static_cast<uint8_t*>(worldManager) + 0x11C, nullptr, kStateMainMenu);
@@ -2320,7 +2329,7 @@ bool EnsureEmptyArenaLevelFiles() {
         "  if MP_NativeDockNo then MP_NativeDockNo() end\r\n"
         "end\r\n\r\n"
         "function MP_OnMatchEndOK()\r\n"
-        "  Exit();\r\n"
+        "  if MP_ReturnToLobby then MP_ReturnToLobby() else Exit() end\r\n"
         "end\r\n\r\n"
         "function Case_Eject(pilot)\r\n"
         "  local side = pilot:GetSide()\r\n"
