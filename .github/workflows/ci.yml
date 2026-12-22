@@ -1,0 +1,125 @@
+name: Build & Test (Win32 x86)
+
+on:
+  push:
+    branches:
+      - main
+      - 'feat/**'
+      - 'fix/**'
+      - 'chore/**'
+      - in-game-lobby
+    tags:
+      - 'v*'
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-win-x86:
+    name: Build MSVC Win32 x86 & Unit Tests
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Configure CMake (Win32 x86)
+        run: cmake -S . -B build -A Win32
+
+      - name: Build Release (Win32 x86)
+        run: cmake --build build --config Release --parallel --target sw_mp sw_mp_launcher
+
+      - name: Verify build artifacts
+        run: |
+          foreach ($f in @("build/sw_mp.dll", "build/sw_mp_launcher.exe", "build/WebView2Loader.dll")) {
+            if (-not (Test-Path $f)) {
+              throw "Missing required build artifact: $f"
+            }
+          }
+          Get-Item build/sw_mp.dll, build/sw_mp_launcher.exe, build/WebView2Loader.dll | Format-Table Name, Length
+
+      - name: Build and run Debug unit tests
+        run: |
+          $cmakeText = Get-Content -Raw "CMakeLists.txt"
+          $targets = [regex]::Matches($cmakeText, 'add_executable\(\s*(test_[A-Za-z0-9_]+)') |
+            ForEach-Object { $_.Groups[1].Value } |
+            Select-Object -Unique
+          if (-not $targets -or @($targets).Count -eq 0) {
+            throw "No test_* executables found in CMakeLists.txt"
+          }
+          Write-Host ("Discovered unit tests: " + ($targets -join ", "))
+          cmake --build build --config Debug --parallel --target $targets
+          if ($LASTEXITCODE -ne 0) {
+            throw "Debug unit test build failed ($LASTEXITCODE)"
+          }
+          foreach ($t in $targets) {
+            $exe = "build/$t.exe"
+            if (-not (Test-Path $exe)) {
+              throw "Expected unit test binary missing: $exe"
+            }
+            Write-Host "Running $exe (Debug, assertions enabled)..."
+            & "./$exe"
+            if ($LASTEXITCODE -ne 0) {
+              throw "Unit test failed ($LASTEXITCODE): $exe"
+            }
+          }
+
+      - name: Package Win32 x86 ZIP
+        run: |
+          $stage = "dist/stage"
+          $zip = "dist/SW-MP-win-x86.zip"
+          if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
+          if (Test-Path "dist") { Remove-Item -Recurse -Force "dist" }
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+
+          foreach ($bin in @("sw_mp_launcher.exe", "sw_mp.dll", "WebView2Loader.dll")) {
+            Copy-Item (Join-Path "build" $bin) $stage -Force
+          }
+          foreach ($doc in @("README.md", "LICENSE")) {
+            if (Test-Path $doc) { Copy-Item $doc $stage -Force }
+          }
+          foreach ($d in @("ui", "lang", "assets", "mod_data")) {
+            $srcSub = Join-Path "build" $d
+            if (Test-Path $srcSub) { Copy-Item -Recurse -Force $srcSub (Join-Path $stage $d) }
+          }
+
+          Compress-Archive -Path "$stage\*" -DestinationPath $zip -CompressionLevel Optimal
+          Remove-Item -Recurse -Force $stage
+          Get-Item $zip | Format-Table Name, Length
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: SW-MP-win-x86
+          path: dist/SW-MP-win-x86.zip
+          retention-days: 14
+
+  release:
+    name: Publish GitHub Release
+    needs: build-win-x86
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download build artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: SW-MP-win-x86
+          path: dist
+
+      - name: Rename release archive
+        run: mv dist/SW-MP-win-x86.zip "dist/SW-MP-${GITHUB_REF_NAME}-win-x86.zip"
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          files: dist/SW-MP-${{ github.ref_name }}-win-x86.zip
+          generate_release_notes: true
