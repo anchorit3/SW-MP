@@ -60,6 +60,7 @@ enum class PendingOp : uint8_t {
     SendCampaignClientCredits,
     SendMatchLeft,
     SendRoundPatrol,
+    SendShipStance,
 };
 
 struct Action {
@@ -88,6 +89,7 @@ struct Action {
     MsgCampaignSpawnWave campaignWaveMsg{};
     MsgCampaignClientCredits campaignClientCreditsMsg{};
     MsgRoundPatrolOrder roundPatrolMsg{};
+    MsgShipStanceSync stanceMsg{};
 };
 
 struct RemoteShipTarget {
@@ -109,6 +111,7 @@ std::unordered_map<uint32_t, std::string> g_peerNames;
 std::unordered_map<uint32_t, RemoteShipTarget> g_remoteTargets;
 std::vector<MsgPlayerOrder> g_pendingRemoteOrders;
 std::vector<MsgRoundPatrolOrder> g_pendingRemoteRoundPatrols;
+std::vector<MsgShipStanceSync> g_pendingRemoteStances;
 std::vector<MsgUseSpecial> g_pendingRemoteSpecials;
 std::vector<MsgShipLoadoutSync> g_pendingRemoteLoadouts;
 std::vector<MsgFlightSync> g_pendingRemoteFlights;
@@ -268,6 +271,7 @@ void ResetCombatStateLocked() {
     g_remoteTargets.clear();
     g_pendingRemoteOrders.clear();
     g_pendingRemoteRoundPatrols.clear();
+    g_pendingRemoteStances.clear();
     g_pendingRemoteSpecials.clear();
     g_pendingRemoteLoadouts.clear();
     g_pendingRemoteFlights.clear();
@@ -681,6 +685,14 @@ void ProcessAction(const Action& act) {
         }
         break;
 
+    case PendingOp::SendShipStance:
+        if (g_transport->IsConnected()) {
+            MsgShipStanceSync msg = act.stanceMsg;
+            msg.hdr = { MsgType::ShipStanceSync, 0, kProtocolVersion };
+            g_transport->Broadcast(EnetTransport::kChanReliable, &msg, sizeof(msg), true);
+        }
+        break;
+
     case PendingOp::SpawnArena:
         if (g_transport->IsConnected()) {
             const ArenaPreset preset = ClampArenaPreset(static_cast<uint8_t>(act.intVal));
@@ -1020,6 +1032,18 @@ void HandlePacket(uint32_t peerId, const std::vector<uint8_t>& payload) {
             if (ord.waypointCount > 0u && ord.waypointCount <= kMaxPatrolWaypoints &&
                 (g_transport->IsHost() || g_syncEnabled)) {
                 g_pendingRemoteRoundPatrols.push_back(ord);
+            }
+        }
+        break;
+
+    case MsgType::ShipStanceSync:
+        if (g_transport && payload.size() >= sizeof(MsgShipStanceSync)) {
+            MsgShipStanceSync st{};
+            std::memcpy(&st, payload.data(), sizeof(st));
+            const bool validRole = (st.kind == StanceKind::WingRole && st.value >= 0 && st.value <= 3);
+            const bool validToggle = (st.kind == StanceKind::WeaponToggle && (st.value == 0 || st.value == 1));
+            if ((validRole || validToggle) && (g_transport->IsHost() || g_syncEnabled)) {
+                g_pendingRemoteStances.push_back(st);
             }
         }
         break;
@@ -2012,6 +2036,19 @@ void MpSession::OnHostRoundPatrolExecuted(const MsgRoundPatrolOrder& msg) {
     ++g_ordersForwarded;
 }
 
+void MpSession::OnLocalShipStanceChanged(StanceKind kind, uint32_t shipId, uint8_t slotIndex, int32_t value) {
+    std::lock_guard<std::mutex> lock(g_stateMutex);
+    Action act{};
+    act.op = PendingOp::SendShipStance;
+    act.stanceMsg.hdr = { MsgType::ShipStanceSync, 0, kProtocolVersion };
+    act.stanceMsg.kind = kind;
+    act.stanceMsg.slotIndex = slotIndex;
+    act.stanceMsg.shipId = shipId;
+    act.stanceMsg.value = value;
+    g_pendingActions.push_back(act);
+    ++g_ordersForwarded;
+}
+
 void MpSession::OnHostShipDestroyed(uint32_t netId) {
     std::lock_guard<std::mutex> lock(g_stateMutex);
     QueueHostShipDestroyedLocked(netId);
@@ -2098,6 +2135,7 @@ void MpSession::TickOnGameThread() {
     bool clearClientOrders = false;
     std::vector<MsgPlayerOrder> remoteOrders;
     std::vector<MsgRoundPatrolOrder> remoteRoundPatrols;
+    std::vector<MsgShipStanceSync> remoteStances;
     std::vector<MsgUseSpecial> remoteSpecials;
     std::vector<uint32_t> pendingKills;
     std::vector<MsgWeaponShot> clientShots;
@@ -2190,6 +2228,10 @@ void MpSession::TickOnGameThread() {
         if (!g_pendingRemoteRoundPatrols.empty()) {
             remoteRoundPatrols = std::move(g_pendingRemoteRoundPatrols);
             g_pendingRemoteRoundPatrols.clear();
+        }
+        if (!g_pendingRemoteStances.empty()) {
+            remoteStances = std::move(g_pendingRemoteStances);
+            g_pendingRemoteStances.clear();
         }
         if (!g_pendingRemoteSpecials.empty()) {
             remoteSpecials = std::move(g_pendingRemoteSpecials);
@@ -2468,7 +2510,7 @@ void MpSession::TickOnGameThread() {
     }
 
     // 1. Clear stale pre-sync orders on Client & execute incoming orders
-    if (clearClientOrders || !remoteOrders.empty() || !remoteRoundPatrols.empty()) {
+    if (clearClientOrders || !remoteOrders.empty() || !remoteRoundPatrols.empty() || !remoteStances.empty()) {
         std::unordered_map<uint32_t, void*> entityMap;
         MpHooks::BuildEntityMap(entityMap, arenaOnly);
 
@@ -2544,7 +2586,7 @@ void MpSession::TickOnGameThread() {
                         MP_LOG_INFO("[ORDER] Ship #%u -> ComeToPortal (%.0f, %.0f, %.0f)",
                                     ord.shipId, ord.destPos[0], ord.destPos[1], ord.destPos[2]);
                     } else {
-                        MP_LOG_INFO("[ORDER] Ship #%u -> Stop", ord.shipId);
+                        MP_LOG_INFO("[ORDER] Ship #%u -> %s", ord.shipId, ord.moveFlags == 0u ? "Hold" : "Stop");
                     }
                 }
             }
@@ -2570,6 +2612,39 @@ void MpSession::TickOnGameThread() {
                     }
                     MP_LOG_INFO("[ORDER] Ship #%u -> RoundPatrol (%u waypoints)",
                                 patrol.shipId, static_cast<unsigned>(patrol.waypointCount));
+                }
+            }
+        }
+
+        for (const auto& st : remoteStances) {
+            auto shipIt = entityMap.find(st.shipId);
+            if (shipIt == entityMap.end()) {
+                if (isHost) {
+                    MP_LOG_INFO("[STANCE] Dropped kind=%u ship=#%u (ship not found)",
+                                static_cast<unsigned>(st.kind), st.shipId);
+                }
+                continue;
+            }
+            bool applied = false;
+            if (st.kind == StanceKind::WingRole) {
+                applied = MpHooks::ApplyRemoteWingRole(shipIt->second, st.value);
+            } else if (st.kind == StanceKind::WeaponToggle) {
+                applied = MpHooks::ApplyRemoteWeaponToggle(shipIt->second, st.slotIndex, st.value != 0);
+            }
+            if (applied && isHost) {
+                {
+                    std::lock_guard<std::mutex> lock(g_stateMutex);
+                    Action act{};
+                    act.op = PendingOp::SendShipStance;
+                    act.stanceMsg = st;
+                    g_pendingActions.push_back(act);
+                    ++g_ordersForwarded;
+                }
+                if (st.kind == StanceKind::WingRole) {
+                    MP_LOG_INFO("[STANCE] Ship #%u -> WingRole %d", st.shipId, st.value);
+                } else {
+                    MP_LOG_INFO("[STANCE] Ship #%u -> WeaponSlot %u %s",
+                                st.shipId, static_cast<unsigned>(st.slotIndex), st.value ? "ON" : "OFF");
                 }
             }
         }
@@ -3247,6 +3322,7 @@ void MpSession::ResetEntityTrackingForNewLevel() {
     g_remoteTargets.clear();
     g_pendingClientKills.clear();
     g_pendingRemoteRoundPatrols.clear();
+    g_pendingRemoteStances.clear();
     g_pauseController.Reset(kPauseMode1x);
     g_hasPendingGamePause = false;
     g_pendingGamePauseActor.clear();

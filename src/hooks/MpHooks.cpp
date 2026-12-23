@@ -121,6 +121,12 @@ constexpr uintptr_t kAddrLocKeyDtor               = 0x00451770; // void  __thisc
 constexpr uintptr_t kAddrLocMapFind               = 0x0046AD40; // void** __thiscall LocMap::find(void** outIter, const void* locKey)
 constexpr uintptr_t kAddrInvalidEntityId          = 0x006D77D0; // uint32_t sentinel for unlocked LaunchController bay (+0x34)
 constexpr uintptr_t kAddrResolveVoicePath         = 0x0057B040; // EngineString* __stdcall ResolveVoicePath(const char* relVoicePath)
+constexpr uintptr_t kAddrFlightFindMemberByShip   = 0x00551BD0; // void* __thiscall Flight::FindMemberByShip(void* ship)
+constexpr uintptr_t kAddrFlightMemberSetRole      = 0x00548110; // void  __thiscall FlightMember::SetRole(int32_t role)
+constexpr uintptr_t kRetUiSetRole                 = 0x005253B1u; // HUD btAssign call site after 0x005253AC
+constexpr uintptr_t kAddrModuleGetOwnerShip       = 0x0058C870; // void* __thiscall Module::GetOwnerShip()
+constexpr uintptr_t kAddrWeaponEnable             = 0x005B39F0; // void  __thiscall WeaponModule::Enable()
+constexpr uintptr_t kAddrWeaponDisable            = 0x005B3A00; // void  __thiscall WeaponModule::Disable()
 
 constexpr float kTradeStationPos[3]     = { -390.0f, -15.0f, -340.0f };
 constexpr float kTradeDockTriggerRadius = 95.0f;
@@ -202,6 +208,10 @@ using FnContactBadgeUpdate        = int   (__thiscall*)(void* badge, float dt);
 using FnContactBadgeRebuildShips  = void  (__thiscall*)(void* badge);
 using FnContactsPanelAddBadge     = void* (__thiscall*)(void* panel, void* flight);
 using FnContactsPanelTick         = void  (__thiscall*)(void* panel, float dt);
+using FnFlightFindMemberByShip    = void* (__thiscall*)(void* flight, void* ship);
+using FnFlightMemberSetRole       = void  (__thiscall*)(void* member, int32_t role);
+using FnModuleGetOwnerShip        = void* (__thiscall*)(void* mod);
+using FnWeaponToggle              = void  (__thiscall*)(void* mod);
 
 FnFlightAddPilot        g_origFlightAddPilot        = nullptr;
 FnFlightSetLeaderPilot  g_origFlightSetLeaderPilot  = nullptr;
@@ -209,8 +219,12 @@ FnFlightIsVisible       g_origFlightIsVisible       = nullptr;
 FnContactBadgeUpdate    g_origContactBadgeUpdate    = nullptr;
 FnContactsPanelAddBadge g_origContactsPanelAddBadge = nullptr;
 FnContactsPanelTick     g_origContactsPanelTick     = nullptr;
+FnFlightMemberSetRole   g_origFlightMemberSetRole   = nullptr;
+FnWeaponToggle          g_origWeaponEnable          = nullptr;
+FnWeaponToggle          g_origWeaponDisable         = nullptr;
 ULONGLONG               g_lastContactsPanelSyncMs   = 0;
 thread_local bool g_applyingRemoteFlight = false;
+thread_local bool g_applyingRemoteStance = false;
 uint32_t g_remoteFlightSeq = 0;
 
 struct EngineRefPoint {
@@ -1151,7 +1165,7 @@ bool ExecuteRemoteOrderSEH(void* ship, OrderType orderType, void* targetShip, co
         if (orderType == OrderType::Stop) {
             auto ctor = reinterpret_cast<FnCmdStopCtor>(kAddrCmdStopCtor);
             auto dtor = reinterpret_cast<FnCmdDtor>(kAddrCmdStopDtor);
-            ctor(cmdBuf, moveFlags ? moveFlags : 1u);
+            ctor(cmdBuf, moveFlags);
             g_origShipPushCmd(cmdQueue, cmdBuf);
             dtor(cmdBuf);
             return true;
@@ -1197,6 +1211,223 @@ bool ExecuteRemoteRoundPatrolSEH(void* ship, const MsgRoundPatrolOrder& msg) {
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
     }
+}
+
+bool TryFindMountedModuleSlotIndexSEH(void* ship, void* targetMod, uint8_t& outSlotIndex) {
+    __try {
+        if (!ship || !targetMod) return false;
+        auto* bytes = reinterpret_cast<uint8_t*>(ship);
+        auto fnSeek = reinterpret_cast<FnListSeek>(kAddrListSeek);
+        auto fnSlotGetMod = reinterpret_cast<FnModuleSlotGetModule>(kAddrModuleSlotGetModule);
+        const int32_t holderCount = std::clamp(*reinterpret_cast<const int32_t*>(bytes + 0xDF0), 0, 32);
+        void* holdersList = bytes + 0xDE8;
+        uint32_t idx = 0;
+        for (int32_t hi = 0; hi < holderCount; ++hi) {
+            fnSeek(holdersList, hi);
+            void* hNode = *reinterpret_cast<void**>(bytes + 0xDE8 + 0x0C);
+            void* holder = hNode ? *reinterpret_cast<void**>(hNode) : nullptr;
+            if (!holder) continue;
+            auto* hBytes = reinterpret_cast<uint8_t*>(holder);
+            const int32_t slotCount = std::clamp(*reinterpret_cast<const int32_t*>(hBytes + 0x44), 0, 32);
+            void* slotsList = hBytes + 0x3C;
+            for (int32_t si = 0; si < slotCount; ++si) {
+                fnSeek(slotsList, si);
+                void* sNode = *reinterpret_cast<void**>(hBytes + 0x3C + 0x0C);
+                void* slot = sNode ? *reinterpret_cast<void**>(sNode) : nullptr;
+                if (!slot) continue;
+                void* mod = fnSlotGetMod(slot);
+                if (!mod) continue;
+                if (mod == targetMod) {
+                    outSlotIndex = static_cast<uint8_t>(idx);
+                    return true;
+                }
+                ++idx;
+                if (idx >= 64u) return false;
+            }
+        }
+        return false;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+void* FindMountedModuleBySlotIndexSEH(void* ship, uint8_t slotIndex) {
+    __try {
+        if (!ship || slotIndex >= 64u) return nullptr;
+        auto* bytes = reinterpret_cast<uint8_t*>(ship);
+        auto fnSeek = reinterpret_cast<FnListSeek>(kAddrListSeek);
+        auto fnSlotGetMod = reinterpret_cast<FnModuleSlotGetModule>(kAddrModuleSlotGetModule);
+        const int32_t holderCount = std::clamp(*reinterpret_cast<const int32_t*>(bytes + 0xDF0), 0, 32);
+        void* holdersList = bytes + 0xDE8;
+        uint32_t idx = 0;
+        for (int32_t hi = 0; hi < holderCount; ++hi) {
+            fnSeek(holdersList, hi);
+            void* hNode = *reinterpret_cast<void**>(bytes + 0xDE8 + 0x0C);
+            void* holder = hNode ? *reinterpret_cast<void**>(hNode) : nullptr;
+            if (!holder) continue;
+            auto* hBytes = reinterpret_cast<uint8_t*>(holder);
+            const int32_t slotCount = std::clamp(*reinterpret_cast<const int32_t*>(hBytes + 0x44), 0, 32);
+            void* slotsList = hBytes + 0x3C;
+            for (int32_t si = 0; si < slotCount; ++si) {
+                fnSeek(slotsList, si);
+                void* sNode = *reinterpret_cast<void**>(hBytes + 0x3C + 0x0C);
+                void* slot = sNode ? *reinterpret_cast<void**>(sNode) : nullptr;
+                if (!slot) continue;
+                void* mod = fnSlotGetMod(slot);
+                if (!mod) continue;
+                if (idx == slotIndex) {
+                    return mod;
+                }
+                ++idx;
+                if (idx >= 64u) return nullptr;
+            }
+        }
+        return nullptr;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return nullptr;
+    }
+}
+
+bool TryReadWeaponEnabledFlagSEH(void* mod, uint32_t& outEnabled) {
+    __try {
+        if (!mod) return false;
+        outEnabled = *reinterpret_cast<const uint32_t*>(reinterpret_cast<const uint8_t*>(mod) + 0x9EC);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+bool IsWeaponToggleModuleSEH(void* mod) {
+    __try {
+        if (!mod) return false;
+        const uintptr_t vtbl = *reinterpret_cast<const uintptr_t*>(mod);
+        return vtbl != 0 && *reinterpret_cast<const uintptr_t*>(vtbl + 0x70) == kAddrWeaponEnable;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+void* TryGetModuleOwnerShipSEH(void* mod) {
+    __try {
+        if (!mod) return nullptr;
+        auto fnOwner = reinterpret_cast<FnModuleGetOwnerShip>(kAddrModuleGetOwnerShip);
+        return fnOwner(mod);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return nullptr;
+    }
+}
+
+bool TryReadFlightMemberShipIdSEH(void* member, bool arenaOnly, uint32_t& outShipId) {
+    __try {
+        if (!member) return false;
+        auto fnGetShip = reinterpret_cast<FnFlightMemberGetShip>(kAddrFlightMemberGetShip);
+        void* ship = fnGetShip(member);
+        if (!ship) return false;
+        return TryReadCarcassNetIdNoBodyCheckSEH(reinterpret_cast<uintptr_t>(ship), arenaOnly, outShipId);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+bool ApplyRemoteWingRoleSEH(void* ship, int32_t role) {
+    __try {
+        if (!ship || !g_origFlightMemberSetRole || role < 0 || role > 3) return false;
+        if (!IsShipCarcassSEH(reinterpret_cast<uintptr_t>(ship))) return false;
+        auto fnGetFlight = reinterpret_cast<FnShipGetFlight>(kAddrShipGetFlight);
+        auto fnFindMember = reinterpret_cast<FnFlightFindMemberByShip>(kAddrFlightFindMemberByShip);
+        void* flight = fnGetFlight(ship);
+        if (!flight) return false;
+        void* member = fnFindMember(flight, ship);
+        if (!member) return false;
+        g_origFlightMemberSetRole(member, role);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+bool ApplyRemoteWeaponToggleSEH(void* ship, uint8_t slotIndex, bool enabled) {
+    __try {
+        if (!ship || !g_origWeaponEnable || !g_origWeaponDisable) return false;
+        if (!IsShipCarcassSEH(reinterpret_cast<uintptr_t>(ship))) return false;
+        void* mod = FindMountedModuleBySlotIndexSEH(ship, slotIndex);
+        if (!mod || !IsWeaponToggleModuleSEH(mod)) return false;
+        if (enabled) {
+            g_origWeaponEnable(mod);
+        } else {
+            g_origWeaponDisable(mod);
+        }
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+void __fastcall Hook_FlightMemberSetRole(void* ecx, void*, int32_t role) {
+    const uintptr_t retAddr = reinterpret_cast<uintptr_t>(_ReturnAddress());
+    g_origFlightMemberSetRole(ecx, role);
+    if (g_applyingRemoteStance || retAddr != kRetUiSetRole || role < 0 || role > 3) {
+        return;
+    }
+    const bool isClient = MpSession::IsClientSyncActive();
+    const bool isHost = MpSession::IsHostSyncActive();
+    if (!isClient && !isHost) {
+        return;
+    }
+    const bool arenaMode = MpSession::IsArenaModeActive();
+    uint32_t shipId = 0u;
+    if (!TryReadFlightMemberShipIdSEH(ecx, arenaMode, shipId)) {
+        return;
+    }
+    const bool owned = isClient ? (!arenaMode || IsFleet2NetId(shipId)) : (!arenaMode || IsFleet1NetId(shipId));
+    if (owned) {
+        MpSession::OnLocalShipStanceChanged(StanceKind::WingRole, shipId, 0u, role);
+    }
+}
+
+void HandleWeaponToggleHook(void* mod, bool enable) {
+    uint32_t prevEnabled = 0u;
+    const bool hadPrev = TryReadWeaponEnabledFlagSEH(mod, prevEnabled);
+    if (enable) {
+        g_origWeaponEnable(mod);
+    } else {
+        g_origWeaponDisable(mod);
+    }
+    if (g_applyingRemoteStance || !hadPrev || prevEnabled == (enable ? 1u : 0u)) {
+        return;
+    }
+    const bool isClient = MpSession::IsClientSyncActive();
+    const bool isHost = MpSession::IsHostSyncActive();
+    if (!isClient && !isHost) {
+        return;
+    }
+    void* ownerShip = TryGetModuleOwnerShipSEH(mod);
+    if (!ownerShip) {
+        return;
+    }
+    const bool arenaMode = MpSession::IsArenaModeActive();
+    uint32_t shipId = 0u;
+    if (!TryReadCarcassNetIdSEH(reinterpret_cast<uintptr_t>(ownerShip), arenaMode, shipId)) {
+        return;
+    }
+    const bool owned = isClient ? (!arenaMode || IsFleet2NetId(shipId)) : (!arenaMode || IsFleet1NetId(shipId));
+    if (!owned) {
+        return;
+    }
+    uint8_t slotIdx = 0u;
+    if (!TryFindMountedModuleSlotIndexSEH(ownerShip, mod, slotIdx)) {
+        return;
+    }
+    MpSession::OnLocalShipStanceChanged(StanceKind::WeaponToggle, shipId, slotIdx, enable ? 1 : 0);
+}
+
+void __fastcall Hook_WeaponEnable(void* ecx, void*) {
+    HandleWeaponToggleHook(ecx, true);
+}
+
+void __fastcall Hook_WeaponDisable(void* ecx, void*) {
+    HandleWeaponToggleHook(ecx, false);
 }
 
 int RunLuaStringSEH(const char* luaCode) {
@@ -3102,6 +3333,9 @@ bool MpHooks::Install() {
     ok &= hookFn(kAddrContactBadgeUpdate,        reinterpret_cast<void*>(&Hook_ContactBadgeUpdate),        reinterpret_cast<void**>(&g_origContactBadgeUpdate),        "ContactFlightBadge::Update");
     ok &= hookFn(kAddrContactsPanelAddBadge,     reinterpret_cast<void*>(&Hook_ContactsPanelAddBadge),     reinterpret_cast<void**>(&g_origContactsPanelAddBadge),     "ContactsPanel::AddFlightBadge");
     ok &= hookFn(kAddrContactsPanelTick,         reinterpret_cast<void*>(&Hook_ContactsPanelTick),         reinterpret_cast<void**>(&g_origContactsPanelTick),         "ContactsPanel::Tick");
+    ok &= hookFn(kAddrFlightMemberSetRole,       reinterpret_cast<void*>(&Hook_FlightMemberSetRole),       reinterpret_cast<void**>(&g_origFlightMemberSetRole),       "FlightMember::SetRole");
+    ok &= hookFn(kAddrWeaponEnable,              reinterpret_cast<void*>(&Hook_WeaponEnable),              reinterpret_cast<void**>(&g_origWeaponEnable),              "WeaponModule::Enable");
+    ok &= hookFn(kAddrWeaponDisable,             reinterpret_cast<void*>(&Hook_WeaponDisable),             reinterpret_cast<void**>(&g_origWeaponDisable),             "WeaponModule::Disable");
 
     const MH_STATUS enAll = MH_EnableHook(MH_ALL_HOOKS);
     if (enAll != MH_OK) {
@@ -3149,6 +3383,9 @@ void MpHooks::Uninstall() {
     MpHooks::ResetDockingStationState();
     g_registeredLuaState = nullptr;
     g_lobbyMenuLocPatched = false;
+    MH_DisableHook(reinterpret_cast<void*>(kAddrWeaponDisable));
+    MH_DisableHook(reinterpret_cast<void*>(kAddrWeaponEnable));
+    MH_DisableHook(reinterpret_cast<void*>(kAddrFlightMemberSetRole));
     MH_DisableHook(reinterpret_cast<void*>(kAddrHangarPlaceShip));
     MH_DisableHook(reinterpret_cast<void*>(kAddrHangarLaunchShip));
     MH_DisableHook(reinterpret_cast<void*>(kAddrGetCurrentState));
@@ -3386,6 +3623,20 @@ bool MpHooks::ExecuteRemoteRoundPatrol(void* ship, const MsgRoundPatrolOrder& ms
     g_applyingRemoteOrder = true;
     const bool ok = ExecuteRemoteRoundPatrolSEH(ship, msg);
     g_applyingRemoteOrder = false;
+    return ok;
+}
+
+bool MpHooks::ApplyRemoteWingRole(void* ship, int32_t role) {
+    g_applyingRemoteStance = true;
+    const bool ok = ApplyRemoteWingRoleSEH(ship, role);
+    g_applyingRemoteStance = false;
+    return ok;
+}
+
+bool MpHooks::ApplyRemoteWeaponToggle(void* ship, uint8_t slotIndex, bool enabled) {
+    g_applyingRemoteStance = true;
+    const bool ok = ApplyRemoteWeaponToggleSEH(ship, slotIndex, enabled);
+    g_applyingRemoteStance = false;
     return ok;
 }
 

@@ -97,6 +97,7 @@ public:
     static void OnHostOrderExecuted(OrderType type, uint32_t shipId, uint32_t targetId, const float destPos[3], uint32_t moveFlags);
     static void OnLocalClientRoundPatrol(const MsgRoundPatrolOrder& msg);
     static void OnHostRoundPatrolExecuted(const MsgRoundPatrolOrder& msg);
+    static void OnLocalShipStanceChanged(StanceKind kind, uint32_t shipId, uint8_t slotIndex, int32_t value);
     static void OnHostShipDestroyed(uint32_t netId);
     static void OnHostWeaponShot(const MsgWeaponShot& msg);
     static void OnHostMissileLaunch(const MsgMissileLaunch& msg);

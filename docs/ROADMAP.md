@@ -44,7 +44,7 @@
 - **Brakujące rozkazy i logika taktyczna**
   - [x] **Przelot i wejście do portalu (`CommandComeToPortal`)**: zsynchronizowane przez dopasowanie pozycji 3D portalu (lub `MP_<id>`, jeśli portal ma tag) w `TryExtractOrderSEH` / `ExecuteRemoteOrderSEH` (`OrderType::ComeToPortal`, `kVtblCmdComeToPortal = 0x0064F4BC`).
   - [x] **Patrol okrężny (`RoundPatrol`, adres `0x00546579`)**: zsynchronizowany dwukierunkowo przez `MsgType::RoundPatrolOrder` (`MsgRoundPatrolOrder`, do 16 waypointów, `kVtblCmdRoundPatrol = 0x0064F770`).
-  - [ ] **Postawy bojowe i role w skrzydle**: synchronizacja trybów zachowania (agresywna / defensywna / zakaz używania rakiet / trzymanie pozycji), żeby AI skrzydeł Klienta nie rozjeżdżało się ze stanem na Hoście.
+  - [x] **Postawy bojowe i role w skrzydle**: zsynchronizowane `btHold` (`CommandStop(0)`) vs `btStop` (`CommandStop(1)`), role w skrzydle (`FlightMember::SetRole` `0x00548110`) oraz przełącznik ognia/rakiet (`WeaponModule::Enable/Disable` `0x005B39F0`/`0x005B3A00`) przez `MsgType::ShipStanceSync`.
 
 - **Stan bojowy na HUD Klienta**
   - [ ] **Licznik amunicji rakietowej**: synchronizacja bieżącej liczby rakiet myśliwców i baz na HUD Klienta.
