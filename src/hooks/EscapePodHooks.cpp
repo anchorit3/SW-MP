@@ -1434,4 +1434,15 @@ void OnClientRemotePodDestroyed(uint32_t podNetId, const char* pilotId) {
     }
 }
 
+std::vector<DriftingPodInfo> GetActiveDriftingPods() {
+    std::vector<DriftingPodInfo> out;
+    std::lock_guard<std::mutex> lock(g_podMutex);
+    for (const auto& pod : g_pods) {
+        if (!pod.pickedUp && !pod.destroyed && !pod.isClientProxy && !pod.pilotId.empty()) {
+            out.push_back(DriftingPodInfo{ pod.ownerTeam, pod.pilotId });
+        }
+    }
+    return out;
+}
+
 } // namespace swmp::EscapePodHooks

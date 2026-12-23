@@ -1,0 +1,7 @@
+LOCALE_FILE
+FILETYPE STANDART
+#M_coop_contract_debt_name	=	Debt Repayment: Wolf Squadron
+#M_coop_contract_debt_sector	=	Red Frontier
+#M_coop_contract_debt_system	=	Red Frontier
+#M_coop_contract_debt_short_desc	=	Clears all debt upon victory.
+#M_coop_contract_debt_desc	=	Defeat the pirate squadron to wipe your debt with the Star Wolves.

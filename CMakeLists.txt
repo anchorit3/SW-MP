@@ -72,11 +72,14 @@ add_library(sw_mp SHARED
     src/core/Logger.cpp
     src/core/TextEncoding.cpp
     src/game/ContractCatalog.cpp
+    src/game/ContractMail.cpp
     src/game/CoopCampaignSave.cpp
     src/game/FleetEditor.cpp
     src/game/FleetProfile.cpp
     src/game/HangarCatalog.cpp
+    src/game/IntermissionTrade.cpp
     src/game/LobbyProfile.cpp
+    src/game/MercenaryPool.cpp
     src/net/EnetTransport.cpp
     src/net/MpSession.cpp
     src/hooks/ActivePauseController.cpp
@@ -185,6 +188,7 @@ if(NOT MINGW)
         src/game/ContractCatalog.cpp
         src/game/CoopCampaignSave.cpp
         src/game/FleetProfile.cpp
+        src/game/HangarCatalog.cpp
     )
     target_include_directories(test_coop_campaign_save PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/src"
@@ -214,5 +218,56 @@ if(NOT MINGW)
     )
     if(MSVC)
         target_compile_options(test_lobby_model PRIVATE /W3 /MP /EHsc /utf-8)
+    endif()
+
+    add_executable(test_contract_mail
+        tests/test_contract_mail.cpp
+        src/game/ContractCatalog.cpp
+        src/game/ContractMail.cpp
+    )
+    target_include_directories(test_contract_mail PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    )
+    target_compile_definitions(test_contract_mail PRIVATE
+        NOMINMAX
+        WIN32_LEAN_AND_MEAN
+        _CRT_SECURE_NO_WARNINGS
+    )
+    if(MSVC)
+        target_compile_options(test_contract_mail PRIVATE /W3 /MP /EHsc /utf-8)
+    endif()
+
+    add_executable(test_intermission_trade
+        tests/test_intermission_trade.cpp
+        src/game/FleetProfile.cpp
+        src/game/HangarCatalog.cpp
+        src/game/IntermissionTrade.cpp
+    )
+    target_include_directories(test_intermission_trade PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    )
+    target_compile_definitions(test_intermission_trade PRIVATE
+        NOMINMAX
+        WIN32_LEAN_AND_MEAN
+        _CRT_SECURE_NO_WARNINGS
+    )
+    if(MSVC)
+        target_compile_options(test_intermission_trade PRIVATE /W3 /MP /EHsc /utf-8)
+    endif()
+
+    add_executable(test_mercenary_pool
+        tests/test_mercenary_pool.cpp
+        src/game/MercenaryPool.cpp
+    )
+    target_include_directories(test_mercenary_pool PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    )
+    target_compile_definitions(test_mercenary_pool PRIVATE
+        NOMINMAX
+        WIN32_LEAN_AND_MEAN
+        _CRT_SECURE_NO_WARNINGS
+    )
+    if(MSVC)
+        target_compile_options(test_mercenary_pool PRIVATE /W3 /MP /EHsc /utf-8)
     endif()
 endif()
