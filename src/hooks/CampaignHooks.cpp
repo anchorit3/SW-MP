@@ -4,6 +4,7 @@
 #include "MpHooks.h"
 #include "../core/Logger.h"
 #include "../game/ContractCatalog.h"
+#include "../game/ContractMail.h"
 #include "../game/CoopCampaignSave.h"
 #include "../net/MpSession.h"
 
@@ -88,6 +89,7 @@ int32_t g_lastReportedClientCredits = -1;
 int32_t g_lastSentClientCredits = -1;
 std::unordered_map<std::string, std::string> g_spawnedHullByPilotId;
 std::vector<uint32_t> g_expectedEnemyNetIds;
+size_t g_currentWaveIndex = 0;
 uint32_t g_pendingRemoteSaveRev = 0;
 uint64_t g_pendingRemoteSaveHash = 0;
 PendingRemoteLaunch g_pendingRemoteLaunch{};
@@ -155,6 +157,20 @@ std::string EscapeLuaString(const std::string& s) {
         if (ch == '\\' || ch == '"') out.push_back('\\');
         out.push_back(ch);
     }
+    return out;
+}
+
+std::string Utf8ToCp1250(const std::string& utf8) {
+    if (utf8.empty()) return {};
+    const int wlen = MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(), static_cast<int>(utf8.size()), nullptr, 0);
+    if (wlen <= 0) return utf8;
+    std::wstring wide(static_cast<size_t>(wlen), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(), static_cast<int>(utf8.size()), wide.data(), wlen);
+
+    const int cpLen = WideCharToMultiByte(1250, 0, wide.c_str(), wlen, nullptr, 0, nullptr, nullptr);
+    if (cpLen <= 0) return utf8;
+    std::string out(static_cast<size_t>(cpLen), '\0');
+    WideCharToMultiByte(1250, 0, wide.c_str(), wlen, out.data(), cpLen, nullptr, nullptr);
     return out;
 }
 
@@ -374,18 +390,46 @@ bool EnsureContractLevelFiles() {
         return true;
     };
 
-    auto writeOne = [&](const char* id, const char* script, const char* locPl, const char* locEn) -> bool {
+    auto writeIfChanged = [](const std::string& path, const char* content) -> bool {
+        if (!content) return false;
+        const size_t len = std::strlen(content);
+        {
+            std::ifstream ifs(path, std::ios::binary | std::ios::ate);
+            if (ifs.is_open()) {
+                const std::streamoff size = ifs.tellg();
+                if (size >= 0 && static_cast<size_t>(size) == len) {
+                    std::string existing(len, '\0');
+                    ifs.seekg(0, std::ios::beg);
+                    if (len == 0 || (ifs.read(existing.data(), static_cast<std::streamsize>(len)) &&
+                                     std::memcmp(existing.data(), content, len) == 0)) {
+                        return true;
+                    }
+                }
+            }
+        }
+        if (!WriteTextFileAtomicA(path, content)) {
+            MP_LOG_ERROR("[CAMPAIGN] Failed to write contract asset '%s'", path.c_str());
+            return false;
+        }
+        return true;
+    };
+
+    auto writeOne = [&](const char* id, const char* script, const char* locPl, const char* locEn,
+                        bool overwriteIfChanged = false) -> bool {
         const std::string dir = dirScripts + "\\" + id;
         bool ok = EnsureDirectoryOk(dir);
         if (!ok) {
             MP_LOG_ERROR("[CAMPAIGN] Failed to create contract script dir '%s'", dir.c_str());
         }
-        ok &= writeIfMissing(dir + "\\level.lst", kLevelLst);
-        ok &= writeIfMissing(dir + "\\mission.script", script);
-        ok &= writeIfMissing(dirSplash + "\\" + id + ".spl", kSplashSpl);
-        ok &= writeIfMissing(dirPreCache + "\\" + id + ".txtcache", kPreCacheTxt);
-        ok &= writeIfMissing(dirLocPl + "\\" + id + ".loc", locPl);
-        ok &= writeIfMissing(dirLocEn + "\\" + id + ".loc", locEn);
+        auto writeFile = [&](const std::string& path, const char* content) -> bool {
+            return overwriteIfChanged ? writeIfChanged(path, content) : writeIfMissing(path, content);
+        };
+        ok &= writeFile(dir + "\\level.lst", kLevelLst);
+        ok &= writeFile(dir + "\\mission.script", script);
+        ok &= writeFile(dirSplash + "\\" + id + ".spl", kSplashSpl);
+        ok &= writeFile(dirPreCache + "\\" + id + ".txtcache", kPreCacheTxt);
+        ok &= writeFile(dirLocPl + "\\" + id + ".loc", locPl);
+        ok &= writeFile(dirLocEn + "\\" + id + ".loc", locEn);
         return ok;
     };
 
@@ -513,11 +557,110 @@ bool EnsureContractLevelFiles() {
         "#M_coop_contract_debt_short_desc\t=\tClears all debt upon victory.\r\n"
         "#M_coop_contract_debt_desc\t=\tDefeat the pirate squadron to wipe your debt with the Star Wolves.\r\n";
 
-    const bool ok1 = writeOne("coop_contract_01", kScript01, kLoc01Pl, kLoc01En);
-    const bool ok2 = writeOne("coop_contract_02", kScript02, kLoc02Pl, kLoc02En);
-    const bool ok3 = writeOne("coop_contract_recovery", kScriptRec, kLocRecPl, kLocRecEn);
-    const bool ok4 = writeOne("coop_contract_debt", kScriptDebt, kLocDebtPl, kLocDebtEn);
-    return ok1 && ok2 && ok3 && ok4;
+    bool allOk = writeOne("coop_contract_01", kScript01, kLoc01Pl, kLoc01En);
+    allOk &= writeOne("coop_contract_02", kScript02, kLoc02Pl, kLoc02En);
+    allOk &= writeOne("coop_contract_recovery", kScriptRec, kLocRecPl, kLocRecEn);
+    allOk &= writeOne("coop_contract_debt", kScriptDebt, kLocDebtPl, kLocDebtEn);
+
+    for (const auto& c : GetContractCatalog()) {
+        if (EqualsIgnoreCaseStr(c.contractId, "coop_contract_01") ||
+            EqualsIgnoreCaseStr(c.contractId, "coop_contract_02") ||
+            EqualsIgnoreCaseStr(c.contractId, "coop_contract_recovery") ||
+            EqualsIgnoreCaseStr(c.contractId, "coop_contract_debt")) {
+            continue;
+        }
+        const std::string env = (c.environmentFile && c.environmentFile[0]) ? c.environmentFile : "GreenBlue.env";
+        const std::string secPl = (c.sectorNamePl && c.sectorNamePl[0]) ? c.sectorNamePl : "Korynt";
+        const std::string secEn = (c.sectorNameEn && c.sectorNameEn[0]) ? c.sectorNameEn : "Corinth";
+        std::string script =
+            "-- StarWolvesMP Co-op Contract: " + c.contractId + "\r\n"
+            "MP_CONTRACT_TAG = \"" + EscapeLuaString(c.levelName) + "\";\r\n"
+            "MP_CONTRACT_SPAWNED = 0;\r\n"
+            "InitMap(2400, 2400, 10, 100);\r\n"
+            "InitEnvironment(\"" + EscapeLuaString(env) + "\");\r\n\r\n"
+            "LoadCloud(\"cl_round_l.cld\", Vector3(-420, 35, 390), Vector3(0.3, -0.3, -0.9));\r\n"
+            "LoadCloud(\"cl_round_m.cld\", Vector3(420, -25, 360), Vector3(-0.5, 0.2, -0.8));\r\n"
+            "LoadCloud(\"as_round_m.cld\", Vector3(0, 10, 520), Vector3(0.2, 0.1, -0.9));\r\n\r\n"
+            "CreatePortal(\"Portal\", \" \", Vector3(0, 0, 620), Vector3(0, 0, -1));\r\n"
+            "CreatePortal(\"Portal\", \" \", Vector3(0, 0, -620), Vector3(0, 0, 1));\r\n\r\n"
+            "gen_buoy1 = CreateCarcass(\"buoy_1\", Vector3(240, 0, 120), Vector3(0, 1, 0));\r\n"
+            "gen_ast1  = CreateCarcass(\"Asteroid_01\", Vector3(-280, 12, 260), Vector3(0.4, 0.2, -0.8));\r\n"
+            "gen_wreck = CreateCarcass(\"Broken_station\", Vector3(360, -10, 320), Vector3(-0.6, 0.1, -0.7));\r\n\r\n"
+            "CreateNavPoint(\"" + EscapeLuaString(secPl) + "\", Vector3(0, 0, 0), \"nav_default.dds\", RGB(90, 240, 150));\r\n"
+            "CreateNavPoint(\"Wrakowisko\", Vector3(360, -10, 320), \"nav_Broken_station.dds\", RGB(220, 180, 110), gen_wreck);\r\n\r\n"
+            "Player_Team = CreateTeam(PLAYER_TEAM);\r\n"
+            "Player_Group = Player_Team:CreateGroup(PLAYER_GROUP);\r\n"
+            "Ally_Team = CreateTeam(\"MP_Ally_Team\");\r\n"
+            "Ally_Group = Ally_Team:CreateGroup(\"MP_Ally_Group\");\r\n"
+            "Enemy_Team = CreateTeam(\"MP_Enemy_Team\");\r\n"
+            "Enemy_Group = Enemy_Team:CreateGroup(\"MP_Enemy_Group\");\r\n"
+            "SetInitTeamRelation(Player_Team, Ally_Team, RELATION_FRIEND);\r\n"
+            "SetInitTeamRelation(Ally_Team, Player_Team, RELATION_FRIEND);\r\n"
+            "SetGroupRelation(Player_Group, Ally_Group, RELATION_FRIEND);\r\n"
+            "SetGroupRelation(Ally_Group, Player_Group, RELATION_FRIEND);\r\n"
+            "SetInitTeamRelation(Player_Team, Enemy_Team, RELATION_WAR);\r\n"
+            "SetInitTeamRelation(Enemy_Team, Player_Team, RELATION_WAR);\r\n"
+            "SetInitTeamRelation(Ally_Team, Enemy_Team, RELATION_WAR);\r\n"
+            "SetInitTeamRelation(Enemy_Team, Ally_Team, RELATION_WAR);\r\n"
+            "SetGroupRelation(Player_Group, Enemy_Group, RELATION_WAR);\r\n"
+            "SetGroupRelation(Enemy_Group, Player_Group, RELATION_WAR);\r\n"
+            "SetGroupRelation(Ally_Group, Enemy_Group, RELATION_WAR);\r\n"
+            "SetGroupRelation(Enemy_Group, Ally_Group, RELATION_WAR);\r\n\r\n"
+            "AddMusicToPlayList(\"Ambient_18\");\r\n"
+            "StartPlayList();\r\n"
+            "AddMusicToBattlePlayList(\"Battle_5\");\r\n\r\n"
+            "mp_dlg_queue = {};\r\n"
+            "mp_dlg_idx = 0;\r\n"
+            "function MP_DialogNext()\r\n"
+            "  mp_dlg_idx = mp_dlg_idx + 1;\r\n"
+            "  local item = mp_dlg_queue[mp_dlg_idx];\r\n"
+            "  if item and item[1] then item[1]:Message(item[2], item[3], \"MP_DialogNext\"); end\r\n"
+            "end\r\n"
+            "function MP_PlayDialog(lines)\r\n"
+            "  mp_dlg_queue = lines or {};\r\n"
+            "  mp_dlg_idx = 0;\r\n"
+            "  MP_DialogNext();\r\n"
+            "end\r\n\r\n"
+            "function Case_Eject(pilot)\r\n"
+            "  local side = pilot:GetSide()\r\n"
+            "  if side == \"Player\" or side == \"MP_Ally_Team\" then\r\n"
+            "    if pilot:HavePerk(\"AI\") == TRUE then return 3 else return 1 end\r\n"
+            "  end\r\n"
+            "  if pilot:HavePerk(\"AI\") or pilot:HavePerk(\"Alien\") then return 2 end\r\n"
+            "  if RANDF(100) < 30 then return 1 else return 2 end\r\n"
+            "end\r\n\r\n"
+            "function OnStartGame()\r\n"
+            "end\r\n";
+
+        const std::string locPl =
+            "LOCALE_FILE\r\nFILETYPE STANDART\r\n"
+            "#M_" + c.contractId + "_name\t=\t" + c.title + "\r\n"
+            "#M_" + c.contractId + "_sector\t=\t" + secPl + "\r\n"
+            "#M_" + c.contractId + "_system\t=\t" + secPl + "\r\n"
+            "#M_" + c.contractId + "_short_desc\t=\t" + c.briefing + "\r\n"
+            "#M_" + c.contractId + "_desc\t=\t" + c.briefing + "\r\n";
+        std::string titleEn = c.contractId;
+        std::string bodyEn = c.briefing;
+        for (const auto& mail : GetDefaultContractMails()) {
+            if (EqualsIgnoreCaseStr(mail.contractId, c.contractId)) {
+                if (!mail.titleEn.empty()) titleEn = mail.titleEn;
+                if (!mail.bodyEn.empty()) bodyEn = mail.bodyEn;
+                break;
+            }
+        }
+        const std::string locEn =
+            "LOCALE_FILE\r\nFILETYPE STANDART\r\n"
+            "#M_" + c.contractId + "_name\t=\t" + titleEn + "\r\n"
+            "#M_" + c.contractId + "_sector\t=\t" + secEn + "\r\n"
+            "#M_" + c.contractId + "_system\t=\t" + secEn + "\r\n"
+            "#M_" + c.contractId + "_short_desc\t=\t" + bodyEn + "\r\n"
+            "#M_" + c.contractId + "_desc\t=\t" + bodyEn + "\r\n";
+
+        const std::string scriptCp1250 = Utf8ToCp1250(script);
+        const std::string locPlCp1250 = Utf8ToCp1250(locPl);
+        allOk &= writeOne(c.levelName.c_str(), scriptCp1250.c_str(), locPlCp1250.c_str(), locEn.c_str(), true);
+    }
+    return allOk;
 }
 
 bool IsLuaStateAliveSEH() {
@@ -828,6 +971,7 @@ void AbortActiveContract(const char* reason) {
         saveSnap = g_activeSave;
         g_phase = ContractPhase::Idle;
         g_expectedEnemyNetIds.clear();
+        g_currentWaveIndex = 0;
         g_sawLiveEnemyInContract = false;
         g_sawLiveMothershipInContract = false;
         g_sawP1MsAlive = false;
@@ -1075,17 +1219,159 @@ void SpawnActiveContractEntities() {
         g_phaseStartedMs = now;
         g_lastCheckMs = now;
     }
-    MP_LOG_INFO("[CAMPAIGN] Contract '%s' ACTIVE (rev=%u, P1_Cr=%d, P2_Cr=%d, enemies=%zu)",
+    MP_LOG_INFO("[CAMPAIGN] Contract '%s' ACTIVE (rev=%u, P1_Cr=%d, P2_Cr=%d, enemies=%zu, waves=%zu)",
                 contract->contractId.c_str(), saveSnap.revision,
                 saveSnap.player1Fleet.credits, saveSnap.player2Fleet.credits,
-                contract->enemies.size());
+                contract->enemies.size(), GetContractTotalWaveCount(*contract));
+
+    if (isHostSide) {
+        std::string lua;
+        lua += "if not MP_PlayDialog then\n"
+               "  mp_dlg_queue = {}; mp_dlg_idx = 0;\n"
+               "  function MP_DialogNext()\n"
+               "    mp_dlg_idx = mp_dlg_idx + 1;\n"
+               "    local item = mp_dlg_queue[mp_dlg_idx];\n"
+               "    if item and item[1] then item[1]:Message(item[2], item[3], \"MP_DialogNext\"); end\n"
+               "  end\n"
+               "  function MP_PlayDialog(lines) mp_dlg_queue = lines or {}; mp_dlg_idx = 0; MP_DialogNext(); end\n"
+               "end\n";
+        lua += "if AddQuest then AddQuest(\"mp_q_contract_w0\", \"" +
+               EscapeLuaString(contract->title) + "\", \"" +
+               EscapeLuaString(contract->briefing) + "\", QUEST_PROCESS) end\n";
+        if (!contract->openingRadio.empty()) {
+            lua += "if MP_PlayDialog then\n  local q = {}; local qn = 0;\n";
+            for (size_t i = 0; i < contract->openingRadio.size(); ++i) {
+                const auto& r = contract->openingRadio[i];
+                const char* spk = (r.speakerPilotId && r.speakerPilotId[0]) ? r.speakerPilotId : "BasePilot";
+                const char* msg = r.message ? r.message : "";
+                const int32_t dur = (r.durationSec > 0) ? r.durationSec : 5;
+                MP_LOG_INFO("[CAMPAIGN-RADIO] [%s] %s", spk, msg);
+                char rseg[512] = {};
+                std::snprintf(rseg, sizeof(rseg),
+                              "  local rp_%zu = CreatePilot(\"%s\");\n"
+                              "  if rp_%zu then qn = qn + 1; q[qn] = { rp_%zu, \"%s\", %d }; end\n",
+                              i, EscapeLuaString(spk).c_str(),
+                              i, i, EscapeLuaString(msg).c_str(), dur);
+                lua += rseg;
+            }
+            lua += "  if qn > 0 then MP_PlayDialog(q); end\nend\n";
+        }
+        const std::string luaCp1250 = Utf8ToCp1250(lua);
+        MpHooks::RunLuaString(luaCp1250.c_str());
+    }
+}
+
+void EmitContractQuestState(size_t waveIdx, const char* questState) {
+    char lua[192] = {};
+    std::snprintf(lua, sizeof(lua),
+                  "if SetQuestState then SetQuestState(\"mp_q_contract_w%zu\", %s) end\n",
+                  waveIdx, questState);
+    MpHooks::RunLuaString(lua);
+}
+
+bool SpawnReinforcementWave(const ContractDefinition& contract, size_t waveIdx) {
+    if (waveIdx == 0 || waveIdx > contract.reinforcementWaves.size()) return false;
+    const ContractWaveSpec& wave = contract.reinforcementWaves[waveIdx - 1u];
+    std::vector<uint32_t> newNetIds;
+    std::string lua;
+    lua += "if MP_CONTRACT_TAG == \"" + EscapeLuaString(contract.levelName) + "\" then\n";
+    lua += "  local eTeam = CreateTeam(\"MP_Enemy_Team\");\n";
+    lua += "  local eGrp  = eTeam:CreateGroup(\"MP_Enemy_Group\");\n";
+    for (const auto& e : wave.enemies) {
+        newNetIds.push_back(e.netId);
+        char eTag[32] = {};
+        std::snprintf(eTag, sizeof(eTag), "MP_%u", e.netId);
+        FleetTransfer::RegisterRuntimeHullTemplate(eTag, e.hull);
+        if (!FindCarcassByExactNameSEH(eTag)) {
+            char eseg[512] = {};
+            std::snprintf(
+                eseg, sizeof(eseg),
+                "  local es_%u = CreateCarcass(\"%s\", Vector3(%.1f, %.1f, %.1f), Vector3(0, 0, -1));\n"
+                "  if es_%u and es_%u.SetName then\n"
+                "    es_%u:SetName(\"MP_%u\");\n"
+                "    local epl_%u = CreatePilot(\"%s\");\n"
+                "    if epl_%u then es_%u:AssignPilot(epl_%u); end\n"
+                "    local efl_%u = eGrp:CreateFlight(\"MP_EN_%u\");\n"
+                "    if efl_%u then efl_%u:AddShip(es_%u); end\n"
+                "  end\n",
+                e.netId, EscapeLuaString(e.hull).c_str(), e.x, e.y, e.z,
+                e.netId, e.netId, e.netId, e.netId,
+                e.netId, EscapeLuaString(e.pilotId).c_str(),
+                e.netId, e.netId, e.netId,
+                e.netId, e.netId,
+                e.netId, e.netId, e.netId);
+            lua += eseg;
+        }
+    }
+    lua += "end\n";
+
+    if (!MpHooks::RunLuaString(lua.c_str())) {
+        AbortActiveContract("reinforcement wave Lua failed");
+        return false;
+    }
+
+    for (uint32_t netId : newNetIds) {
+        char tag[32] = {};
+        std::snprintf(tag, sizeof(tag), "MP_%u", netId);
+        void* e = FindCarcassByExactNameSEH(tag);
+        if (!e || !IsCarcassAliveAndNotDyingSEH(e)) {
+            MP_LOG_ERROR("[CAMPAIGN] Reinforcement wave enemy '%s' missing after spawn", tag);
+            AbortActiveContract("reinforcement wave enemy failed to spawn");
+            return false;
+        }
+    }
+
+    const size_t prevWave = waveIdx - 1u;
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        g_expectedEnemyNetIds = std::move(newNetIds);
+        g_currentWaveIndex = waveIdx;
+        g_sawLiveEnemyInContract = true;
+    }
+
+    std::string rlua;
+    char qbuf[512] = {};
+    std::snprintf(qbuf, sizeof(qbuf),
+                  "if SetQuestState then SetQuestState(\"mp_q_contract_w%zu\", QUEST_DONE) end\n"
+                  "if AddQuest then AddQuest(\"mp_q_contract_w%zu\", \"%s\", \"%s\", QUEST_PROCESS) end\n",
+                  prevWave, waveIdx,
+                  EscapeLuaString(wave.questTitle ? wave.questTitle : "").c_str(),
+                  EscapeLuaString(wave.questDesc ? wave.questDesc : "").c_str());
+    rlua += qbuf;
+    if (!wave.onTriggerRadio.empty()) {
+        rlua += "if MP_PlayDialog then\n  local q = {}; local qn = 0;\n";
+        for (size_t i = 0; i < wave.onTriggerRadio.size(); ++i) {
+            const auto& r = wave.onTriggerRadio[i];
+            const char* spk = (r.speakerPilotId && r.speakerPilotId[0]) ? r.speakerPilotId : "BasePilot";
+            const char* msg = r.message ? r.message : "";
+            const int32_t dur = (r.durationSec > 0) ? r.durationSec : 5;
+            MP_LOG_INFO("[CAMPAIGN-RADIO] [%s] %s", spk, msg);
+            char rseg[512] = {};
+            std::snprintf(rseg, sizeof(rseg),
+                          "  local wp_%zu = CreatePilot(\"%s\");\n"
+                          "  if wp_%zu then qn = qn + 1; q[qn] = { wp_%zu, \"%s\", %d }; end\n",
+                          i, EscapeLuaString(spk).c_str(),
+                          i, i, EscapeLuaString(msg).c_str(), dur);
+            rlua += rseg;
+        }
+        rlua += "  if qn > 0 then MP_PlayDialog(q); end\nend\n";
+    }
+    const std::string rluaCp1250 = Utf8ToCp1250(rlua);
+    MpHooks::RunLuaString(rluaCp1250.c_str());
+
+    MP_LOG_INFO("[CAMPAIGN] Contract '%s' reinforcement wave %zu/%zu ACTIVE (%zu enemies)",
+                contract.contractId.c_str(), waveIdx + 1u, GetContractTotalWaveCount(contract),
+                wave.enemies.size());
+    return true;
 }
 
 bool IsAutomatedTestMode() {
     char b1[16] = {};
     char b2[16] = {};
+    char b3[16] = {};
     return (GetEnvironmentVariableA("SW_MP_CAMPAIGN_MVP_TEST", b1, sizeof(b1)) > 0 && b1[0] != '\0') ||
-           (GetEnvironmentVariableA("SW_MP_STEP4_TEST", b2, sizeof(b2)) > 0 && b2[0] != '\0');
+           (GetEnvironmentVariableA("SW_MP_STEP4_TEST", b2, sizeof(b2)) > 0 && b2[0] != '\0') ||
+           (GetEnvironmentVariableA("SW_MP_WAVE_TEST", b3, sizeof(b3)) > 0 && b3[0] != '\0');
 }
 
 void CompleteActiveContractVictory() {
@@ -1178,7 +1464,8 @@ void CompleteActiveContractVictory() {
                 "\"%s ukonczony!|Nagroda: P1 +%d Cr, P2 +%d Cr.|Zapis kampanii: rev %u\", nil, nil) end\n",
                 EscapeLuaString(contract->title).c_str(), half1, half2, saveSnap.revision);
         }
-        MpHooks::RunLuaString(lua);
+        const std::string luaCp1250 = Utf8ToCp1250(lua);
+        MpHooks::RunLuaString(luaCp1250.c_str());
     }
 }
 
@@ -1187,6 +1474,7 @@ void CompleteActiveContractDefeat(bool p1BaseDestroyed, bool p2BaseDestroyed, bo
     std::wstring savePath;
     CoopCampaignSave saveSnap;
     int32_t clientCr = -1;
+    size_t waveIdx = 0;
     {
         std::lock_guard<std::mutex> lock(g_mutex);
         if (g_phase != ContractPhase::Active) return;
@@ -1194,7 +1482,9 @@ void CompleteActiveContractDefeat(bool p1BaseDestroyed, bool p2BaseDestroyed, bo
         savePath = g_activeSavePath;
         saveSnap = g_activeSave;
         clientCr = g_lastReportedClientCredits;
+        waveIdx = g_currentWaveIndex;
     }
+    EmitContractQuestState(waveIdx, "QUEST_FAILED");
 
     const auto livePods = EscapePodHooks::GetActiveDriftingPods();
     ContractDefeatInput input{};
@@ -1287,7 +1577,8 @@ void CompleteActiveContractDefeat(bool p1BaseDestroyed, bool p2BaseDestroyed, bo
             summary.player1RebuildCost, saveSnap.player1Debt,
             summary.player2RebuildCost, saveSnap.player2Debt,
             summary.lostPilotsCount, saveSnap.revision);
-        MpHooks::RunLuaString(lua);
+        const std::string luaCp1250 = Utf8ToCp1250(lua);
+        MpHooks::RunLuaString(luaCp1250.c_str());
     }
 }
 
@@ -1799,6 +2090,161 @@ void Tick() {
 
 } // namespace Step4DefeatTest
 
+namespace MultiWaveTest {
+
+enum class Stage {
+    Inactive = 0,
+    WaitInitialBoot,
+    WaitWave1Active,
+    KillWave1,
+    WaitWave2AndKill,
+    WaitVictorySaved,
+    Done,
+};
+
+bool IsEnabled() {
+    static int s_enabled = -1;
+    if (s_enabled < 0) {
+        char buf[16] = {};
+        s_enabled = (GetEnvironmentVariableA("SW_MP_WAVE_TEST", buf, sizeof(buf)) > 0 &&
+                     std::strcmp(buf, "1") == 0) ? 1 : 0;
+    }
+    return s_enabled == 1;
+}
+
+Stage g_stage = Stage::Inactive;
+ULONGLONG g_stageAtMs = 0;
+std::wstring g_savePath;
+
+void Fail(const char* reason) {
+    MP_LOG_ERROR("[MULTIWAVE-E2E] RESULT: FAIL - %s", reason ? reason : "unknown");
+    g_stage = Stage::Done;
+    ExitProcess(1);
+}
+
+void KillExpectedEnemies() {
+    std::vector<uint32_t> enemies;
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        enemies = g_expectedEnemyNetIds;
+    }
+    for (uint32_t netId : enemies) {
+        char tag[32] = {};
+        std::snprintf(tag, sizeof(tag), "MP_%u", netId);
+        void* e = FindCarcassByExactNameSEH(tag);
+        if (e) ApplyShipDamageSEH(e, 99999.0f, 3u);
+    }
+}
+
+void Tick() {
+    if (!IsEnabled()) return;
+    const ULONGLONG now = GetTickCount64();
+    if (g_stage == Stage::Inactive) {
+        g_savePath = GetDllDirectoryPath() + L"\\multiwave_test.save";
+        g_stage = Stage::WaitInitialBoot;
+        g_stageAtMs = now;
+        MP_LOG_INFO("[MULTIWAVE-E2E] Starting automated multi-wave test (save=%ls)", g_savePath.c_str());
+    }
+
+    switch (g_stage) {
+    case Stage::WaitInitialBoot:
+        if (MpHooks::IsEmptyArenaMapLoaded() && MpHooks::IsArenaReadyForSpawn()) {
+            CoopCampaignSave starter = CreateStarterCampaignSave("wave_e2e", "Host", "Client");
+            starter.completedContracts = { "coop_contract_01", "coop_contract_02" };
+            MarkMailCompleted(starter.mailInbox, "coop_contract_01");
+            MarkMailCompleted(starter.mailInbox, "coop_contract_02");
+            if (!SaveCoopCampaignToFile(g_savePath, starter)) {
+                Fail("Could not write starter multiwave_test.save");
+                return;
+            }
+            if (!StartContract("coop_contract_03", g_savePath, true)) {
+                Fail("Failed to launch coop_contract_03");
+                return;
+            }
+            g_stage = Stage::WaitWave1Active;
+            g_stageAtMs = now;
+        } else if (now - g_stageAtMs > 25000u) {
+            Fail("Timed out waiting for initial mp_arena boot");
+        }
+        break;
+
+    case Stage::WaitWave1Active:
+        if (g_phase == ContractPhase::Active) {
+            g_stage = Stage::KillWave1;
+            g_stageAtMs = now;
+        } else if (now - g_stageAtMs > 25000u) {
+            Fail("Timed out waiting for coop_contract_03 wave 1 Active");
+        }
+        break;
+
+    case Stage::KillWave1:
+        MpHooks::ApplyRemotePause(1);
+        KillExpectedEnemies();
+        MP_LOG_INFO("[MULTIWAVE-E2E] Eliminated Wave 1; waiting for reinforcement wave 2");
+        g_stage = Stage::WaitWave2AndKill;
+        g_stageAtMs = now;
+        break;
+
+    case Stage::WaitWave2AndKill: {
+        MpHooks::ApplyRemotePause(1);
+        ContractPhase phase;
+        size_t waveIdx = 0;
+        {
+            std::lock_guard<std::mutex> lock(g_mutex);
+            phase = g_phase;
+            waveIdx = g_currentWaveIndex;
+        }
+        if (phase == ContractPhase::Completed) {
+            Fail("Contract completed prematurely after Wave 1 without spawning Wave 2");
+            return;
+        }
+        if (phase == ContractPhase::Active && waveIdx == 1u) {
+            KillExpectedEnemies();
+            MP_LOG_INFO("[MULTIWAVE-E2E] Reinforcement wave 2 detected and eliminated; waiting for victory save");
+            g_stage = Stage::WaitVictorySaved;
+            g_stageAtMs = now;
+        } else if (now - g_stageAtMs > 15000u) {
+            Fail("Timed out waiting for reinforcement wave 2");
+        }
+        break;
+    }
+
+    case Stage::WaitVictorySaved:
+        if (g_phase == ContractPhase::Completed) {
+            CoopCampaignSave saved{};
+            if (!LoadCoopCampaignFromFile(g_savePath, saved)) {
+                Fail("Could not reload multiwave_test.save after victory");
+                return;
+            }
+            if (!HasCompletedContract(saved, "coop_contract_03") ||
+                !IsMailCompleted(saved.mailInbox, "coop_contract_03") ||
+                saved.player1Fleet.credits != 42500 ||
+                saved.player2Fleet.credits != 42500) {
+                MP_LOG_ERROR("[MULTIWAVE-E2E] Save mismatch: P1=%d P2=%d done=%d mail=%d",
+                             saved.player1Fleet.credits, saved.player2Fleet.credits,
+                             HasCompletedContract(saved, "coop_contract_03") ? 1 : 0,
+                             IsMailCompleted(saved.mailInbox, "coop_contract_03") ? 1 : 0);
+                Fail("Multi-wave victory assertions failed");
+                return;
+            }
+            MP_LOG_INFO("[MULTIWAVE-E2E] RESULT: PASS (rev=%u, P1=%d, P2=%d)",
+                        saved.revision, saved.player1Fleet.credits, saved.player2Fleet.credits);
+            g_stage = Stage::Done;
+            ExitProcess(0);
+        } else if (now - g_stageAtMs > 15000u) {
+            Fail("Timed out waiting for coop_contract_03 victory save");
+        }
+        break;
+
+    case Stage::Done:
+    case Stage::Inactive:
+    default:
+        break;
+    }
+}
+
+} // namespace MultiWaveTest
+
 bool StartContractInternal(const std::string& contractId,
                            const std::wstring& savePath,
                            bool isHostSide,
@@ -1885,6 +2331,7 @@ bool StartContractInternal(const std::string& contractId,
         g_phaseStartedMs = GetTickCount64();
         g_lastCheckMs = g_phaseStartedMs;
         g_expectedEnemyNetIds.clear();
+        g_currentWaveIndex = 0;
         g_spawnedHullByPilotId.clear();
         g_sawLiveEnemyInContract = false;
         g_sawLiveMothershipInContract = false;
@@ -1934,6 +2381,7 @@ void Shutdown() {
     std::lock_guard<std::mutex> lock(g_mutex);
     g_phase = ContractPhase::Idle;
     g_expectedEnemyNetIds.clear();
+    g_currentWaveIndex = 0;
     g_spawnedHullByPilotId.clear();
     g_sawLiveEnemyInContract = false;
     g_sawLiveMothershipInContract = false;
@@ -2119,7 +2567,20 @@ void Tick() {
                     }
                 }
                 if (aliveEnemies == 0) {
-                    CompleteActiveContractVictory();
+                    std::string activeId;
+                    size_t waveIdx = 0;
+                    {
+                        std::lock_guard<std::mutex> lock(g_mutex);
+                        activeId = g_activeContractId;
+                        waveIdx = g_currentWaveIndex;
+                    }
+                    const ContractDefinition* contract = FindContractById(activeId);
+                    if (contract && waveIdx < contract->reinforcementWaves.size()) {
+                        SpawnReinforcementWave(*contract, waveIdx + 1u);
+                    } else {
+                        EmitContractQuestState(waveIdx, "QUEST_DONE");
+                        CompleteActiveContractVictory();
+                    }
                 }
             }
         }
@@ -2127,6 +2588,7 @@ void Tick() {
 
     CampaignMvpTest::Tick();
     Step4DefeatTest::Tick();
+    MultiWaveTest::Tick();
 
     static int s_hotkeysEnabled = -1;
     if (s_hotkeysEnabled < 0) {
@@ -2137,6 +2599,7 @@ void Tick() {
     if (s_hotkeysEnabled == 1 &&
         CampaignMvpTest::GetMode() == CampaignMvpTest::Mode::None &&
         !Step4DefeatTest::IsEnabled() &&
+        !MultiWaveTest::IsEnabled() &&
         !MpSession::IsClientSyncActive() &&
         IsGameWindowFocused()) {
         static bool s_prevF5 = false, s_prevF6 = false, s_prevF7 = false, s_prevF8 = false, s_prevF9 = false, s_prevF10 = false;

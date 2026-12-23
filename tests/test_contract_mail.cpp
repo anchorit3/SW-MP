@@ -19,8 +19,17 @@ int main() {
     assert(defaults.size() == catalog.size());
     assert(ContainsMailId(defaults, "coop_contract_01"));
     assert(ContainsMailId(defaults, "coop_contract_02"));
+    assert(ContainsMailId(defaults, "coop_contract_03"));
+    assert(ContainsMailId(defaults, "coop_contract_04"));
+    assert(ContainsMailId(defaults, "coop_contract_05"));
     assert(ContainsMailId(defaults, "coop_contract_recovery"));
     assert(ContainsMailId(defaults, "coop_contract_debt"));
+
+    for (const auto& m : defaults) {
+        if (m.contractId == "coop_contract_03" || m.contractId == "coop_contract_04" || m.contractId == "coop_contract_05") {
+            assert(m.briefingType == swmp::ContractBriefingType::LiveRadioMeeting);
+        }
+    }
 
     for (const auto& m : defaults) {
         const auto* c = swmp::FindContractById(m.contractId);
@@ -59,8 +68,14 @@ int main() {
     assert(!ContainsMailId(avail1, "coop_contract_debt"));
 
     auto avail2 = swmp::GetAvailableMails(state, { "coop_contract_01", "coop_contract_02" }, false);
-    assert(avail2.size() == 1);
-    assert(avail2[0].contractId == "coop_contract_recovery");
+    assert(avail2.size() == 2);
+    assert(ContainsMailId(avail2, "coop_contract_03"));
+    assert(ContainsMailId(avail2, "coop_contract_recovery"));
+
+    auto availAll = swmp::GetAvailableMails(
+        state, { "coop_contract_01", "coop_contract_02", "coop_contract_03", "coop_contract_04", "coop_contract_05" }, false);
+    assert(availAll.size() == 1);
+    assert(availAll[0].contractId == "coop_contract_recovery");
 
     swmp::MailInboxState stateCompleted;
     swmp::MarkMailCompleted(stateCompleted, "coop_contract_01");

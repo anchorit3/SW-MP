@@ -145,6 +145,33 @@ const MailPresentationMeta* FindPresentationMeta(const std::string& contractId) 
             3,
             2,
         },
+        {
+            "coop_contract_03",
+            "Corinth Syndicate Intel",
+            ContractBriefingType::LiveRadioMeeting,
+            "Corporate Convoy Ambush",
+            "Intercept an armed syndicate convoy in Sirius Sector and repel its portal reinforcements.",
+            3,
+            2,
+        },
+        {
+            "coop_contract_04",
+            "Star Wolves Patron",
+            ContractBriefingType::LiveRadioMeeting,
+            "Wolf Contract: Berserk Nest",
+            "A Star Wolves patron requests clearing a heavy pirate nest in the Ash Belt across two waves.",
+            4,
+            2,
+        },
+        {
+            "coop_contract_05",
+            "Precursor Signal Relay",
+            ContractBriefingType::LiveRadioMeeting,
+            "Echo of the Star Hammer",
+            "A mysterious Precursor echo draws three escalating hostile squadrons. Hold both motherships.",
+            5,
+            2,
+        },
     };
     for (const auto& m : kMeta) {
         if (EqualsIgnoreCase(m.contractId, contractId)) {
