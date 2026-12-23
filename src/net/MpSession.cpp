@@ -422,14 +422,16 @@ void QueueScreenMessageLocked(const std::string& text) {
     }
 }
 
-void EndMatchLocked() {
+void EndMatchLocked(bool preserveRemoteReady = false) {
     g_arenaMode = false;
     g_syncEnabled = false;
     g_hasPendingArenaSpawn = false;
     g_hasPendingCustomSpawn = false;
     g_hasPendingCoopWave = false;
     g_localReady = false;
-    g_remoteReady = false;
+    if (!preserveRemoteReady) {
+        g_remoteReady = false;
+    }
     g_matchBanner.clear();
     g_lastPauseBy.clear();
     g_pendingRestorePauseHud = true;
@@ -848,6 +850,8 @@ void ProcessAction(const Action& act) {
             g_currentArenaCenter[1] = g_pendingArenaCenter[1];
             g_currentArenaCenter[2] = g_pendingArenaCenter[2];
             g_hasPendingArenaSpawn = true;
+            g_localReady = false;
+            g_remoteReady = false;
             FormatFightBannerLocked();
             RefreshHookFlagsLocked();
             MP_LOG_INFO("[ARENA] Launching 1v1 #%u [%s] (by %s)",
@@ -1270,6 +1274,8 @@ void HandlePacket(uint32_t peerId, const std::vector<uint8_t>& payload) {
             g_currentArenaCenter[1] = msg.center[1];
             g_currentArenaCenter[2] = msg.center[2];
             g_hasPendingArenaSpawn = true;
+            g_localReady = false;
+            g_remoteReady = false;
             FormatFightBannerLocked();
             RefreshHookFlagsLocked();
             MP_LOG_INFO("[ARENA] Remote spawn 1v1 #%u [%s] (by %s)",
@@ -1706,7 +1712,7 @@ void HandlePacket(uint32_t peerId, const std::vector<uint8_t>& payload) {
     case MsgType::MatchLeft:
         MP_LOG_INFO("[MATCH] Partner left the match");
         if (g_arenaVictoryLogged) {
-            EndMatchLocked();
+            EndMatchLocked(true);
             g_matchAborted.store(true, std::memory_order_release);
         } else if (g_transport && g_transport->IsHost() && IsCampaignPreset(g_arenaPreset)) {
             g_pendingCampaignPartnerRetreat = true;
@@ -4063,7 +4069,7 @@ void MpSession::LeaveMatch() {
     std::lock_guard<std::mutex> lock(g_stateMutex);
     if (!g_arenaMode) return;
     const bool alreadyEnded = g_arenaVictoryLogged;
-    EndMatchLocked();
+    EndMatchLocked(alreadyEnded);
     if (!alreadyEnded) {
         g_pendingActions.push_back({ PendingOp::SendMatchLeft });
         MP_LOG_INFO("[MATCH] You left the match");
