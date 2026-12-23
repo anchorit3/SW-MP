@@ -336,4 +336,14 @@ Out of **340** extracted global/method bindings:
   - `owner` (`[+0x3c]`) is `nullptr` and `vtable[4]` (`+0x10`) is a no-op (`0x005217A0`), so `PortalGlow` survives `SetState(kStateMainMenu)` / `SetState(kStateLoadLevel)` while the scene graph frees its 3D nodes — causing a rematch UAF crash (`0x00402AB9`, write to `0x006449B0`, `ecx = 0x00644964`).
 - **`Bucket::DeleteMarkedEntities`**: **`0x00428360`** (`__thiscall`, deletes all entities in bucket with `[entity + 0x10] != 0`, advancing iterator safely across `EffectBase::Unlink` **`0x00427160`**).
 
+---
+
+## Hangar, Pilot Assignment & Inventory Helpers
+
+- **`Carcass::SetName`**: `vtable[8]` (`+0x20`, `void __thiscall (void* carcass, const char* name)`).
+- **`Ship::AssignPilot`**: **`0x005A20B0`** (`void __thiscall (void* ship, void* pilot)`).
+- **`InventoryList::EraseAndDeleteSlot`**: **`0x0059CC00`** (`void __thiscall (void* invList, void* slot)`). Clear cached selection `*(int32_t*)(inv + 0x54) = -1` after removing a slot.
+- **`BigShipHangar`** (`[mothership + 0xF5C]`): `+0x70` = `int32_t slotCapacity`, `+0x7C` = `void** slotShipArray`. Release old refcount via `0x0049CB40` (`ship + 0x1C`) when clearing a slot directly.
+
+
 

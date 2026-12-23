@@ -25,6 +25,7 @@ bool ReadLivePilotState(void* pilot, float& outXp,
 bool ReadShipPilotProgress(void* ship, float& outXp,
                            std::vector<std::string>& outPassivePerks,
                            std::vector<std::string>& outActivePerks);
+bool ReadShipHullAndPilot(void* ship, std::string& outHull, std::string& outPilotId);
 bool ApplyShipPilotXp(void* ship, float xp);
 bool GrantShipPilotPerk(void* ship, const char* perkName, bool isActive);
 bool LearnShipPilotPerk(void* ship, const char* perkName);

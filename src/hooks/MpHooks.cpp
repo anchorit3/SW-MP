@@ -93,6 +93,12 @@ constexpr uintptr_t kAddrSetCurrentTradeStation   = 0x00549630; // int __thiscal
 constexpr uintptr_t kAddrRegisterLuaGlobal        = 0x0055FB60; // int __cdecl RegisterLuaGlobal(const char* name, int(__cdecl* fn)(void*))
 constexpr uintptr_t kAddrListSeek                 = 0x0053D440; // void __thiscall EngineList::Seek(int32_t index)
 constexpr uintptr_t kAddrModuleSlotGetModule      = 0x004F0FC0; // void* __thiscall ModuleSlot::GetModule()
+constexpr uintptr_t kAddrShipAssignPilot          = 0x005A20B0;
+constexpr uintptr_t kAddrPilotGetSideName         = 0x004E60E0;
+constexpr uintptr_t kAddrInventoryAddModule       = 0x0059D290;
+constexpr uintptr_t kAddrInventoryAddShip         = 0x0059DB20;
+constexpr uintptr_t kAddrInventoryListEraseSlot   = 0x0059CC00;
+constexpr uintptr_t kAddrRefCountRelease          = 0x0049CB40;
 constexpr uintptr_t kAddrGetModuleFactory         = 0x0048F380; // void* __cdecl GetModuleFactory()
 constexpr uintptr_t kAddrCreateModule             = 0x0058DE90; // void* __thiscall ModuleFactory::CreateModule(const char* modName)
 constexpr uintptr_t kAddrShipMountModule          = 0x005A58C0; // int __thiscall Ship::MountModule(void* mod, int32_t slotIdx, int32_t checkValid)
@@ -303,6 +309,13 @@ using FnGetModuleFactory         = void*(__cdecl*)();
 using FnCreateModule             = void*(__thiscall*)(void* factory, const char* modName);
 using FnShipMountModule          = int  (__thiscall*)(void* ship, void* mod, int32_t slotIdx, int32_t checkValid);
 using FnShipUnmountModule        = int  (__thiscall*)(void* ship, void* mod);
+using FnShipAssignPilot          = void (__thiscall*)(void* ship, void* pilot);
+using FnPilotGetSideName         = const void*(__thiscall*)(void* pilot);
+using FnInventoryAdd             = int  (__thiscall*)(void* inv, const char* name, int32_t count);
+using FnInventoryListEraseSlot   = void (__thiscall*)(void* invList, void* slot);
+using FnRefCountRelease          = void (__thiscall*)(void* refCountObj);
+using FnCarcassSetName           = void (__thiscall*)(void* carcass, const char* name);
+using FnXmlObjIsType             = int  (__thiscall*)(void* iface, uint32_t typeId);
 using FnWidgetSetVisible         = void (__thiscall*)(void* widget, int32_t visible);
 using FnSwitchBaseTab            = int  (__thiscall*)(void* tabIf, int32_t tabId);
 using FnGetCurrentState          = int32_t(__thiscall*)(void* fsm);
@@ -355,6 +368,8 @@ void* g_activeBaseWindow2 = nullptr;
 void* g_registeredLuaState = nullptr;
 std::unordered_map<uint32_t, uint32_t> g_hostLocalIdToNetId;
 std::unordered_map<void*, std::string> g_lootNameByPtr;
+std::unordered_map<std::string, uint32_t> g_localPilotToNetId;
+std::vector<StationStockItem> g_preTradeStationStock;
 std::atomic<int32_t> g_currentPauseMode{-1};
 std::atomic<bool> g_emptyArenaMapLoaded{false};
 std::atomic<bool> g_matchEndDialogShown{false};
@@ -1690,6 +1705,9 @@ void __fastcall Hook_PushScreen(void* ecx, void*, int32_t screenId, int32_t flag
     g_uiScreenStack = ecx;
     if (g_emptyArenaMapLoaded.load(std::memory_order_acquire) && screenId == kScreenIdBaseHangar) {
         g_baseHangarOpen.store(true, std::memory_order_release);
+        if (g_dockedAtShopStation.load(std::memory_order_acquire)) {
+            MpHooks::SnapshotStationStock();
+        }
     }
     g_origPushScreen(ecx, screenId, flag);
 }
@@ -1700,9 +1718,9 @@ int __fastcall Hook_PopScreen(void* ecx, void*, int32_t flag) {
     const int ret = g_origPopScreen(ecx, flag);
     if (g_emptyArenaMapLoaded.load(std::memory_order_acquire) && topScreenId == kScreenIdBaseHangar) {
         g_baseHangarOpen.store(false, std::memory_order_release);
-        g_dockedAtShopStation.store(false, std::memory_order_release);
+        const bool wasDockedAtShop = g_dockedAtShopStation.exchange(false, std::memory_order_acq_rel);
         g_activeBaseWindow2 = nullptr;
-        MpSession::OnLocalHangarClosed();
+        MpSession::OnLocalHangarClosed(wasDockedAtShop);
     }
     return ret;
 }
@@ -1956,6 +1974,7 @@ int __fastcall Hook_MainTick(void* ecx, void*) {
                 !g_baseHangarOpen.load(std::memory_order_acquire)) {
                 g_dockedAtShopStation.store(true, std::memory_order_release);
                 g_baseHangarOpen.store(true, std::memory_order_release);
+                MpHooks::SnapshotStationStock();
                 g_origPushScreen(g_uiScreenStack, kScreenIdBaseHangar, 0);
                 if (g_activeBaseWindow2) {
                     SwitchBaseWindowTabSEH(g_activeBaseWindow2, 2);
@@ -3059,6 +3078,7 @@ bool StartLevelAndEnterGameSEH(void* worldMgr, const char* levelName) {
         if (g_emptyArenaMapLoaded.load(std::memory_order_acquire)) {
             *reinterpret_cast<uint32_t*>(reinterpret_cast<uint8_t*>(worldMgr) + 0x1B4) = 0u;
         }
+        MpHooks::CleanupStaleLevelEffects();
         g_origSetState(reinterpret_cast<uint8_t*>(worldMgr) + 0x11C, kStateLoadLevel);
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -3945,6 +3965,7 @@ bool MpHooks::SpawnSkirmishArena(uint32_t arenaSeq, ArenaPreset preset, bool isH
             { "Hammerhead_pl1", "NAVYPilot",     0.0f, 45.0f, false },
         };
         const size_t n = sizeof(kCoopFleet) / sizeof(kCoopFleet[0]);
+        FleetTransfer::ClearRuntimeHullTemplates();
         std::string lua;
         lua.reserve(4096);
         char hdrBuf[2048] = {};
@@ -3989,6 +4010,7 @@ bool MpHooks::SpawnSkirmishArena(uint32_t arenaSeq, ArenaPreset preset, bool isH
             "local isHost = %d\n"
             "local grp1, grp2\n"
             "if isHost == 1 then grp1 = pGrp; grp2 = aGrp else grp1 = aGrp; grp2 = pGrp end\n"
+            "mp_grp1 = grp1; mp_grp2 = grp2; mp_pilots = {}\n"
             "local flt1 = nil\n"
             "local flt2 = nil\n"
             "local focusShip = nil\n",
@@ -4025,6 +4047,12 @@ bool MpHooks::SpawnSkirmishArena(uint32_t arenaSeq, ArenaPreset preset, bool isH
                               arenaSeq, idx2);
             }
 
+            char tagBuf[32] = {};
+            std::snprintf(tagBuf, sizeof(tagBuf), "MP_%u", static_cast<unsigned>(1001u + i));
+            FleetTransfer::RegisterRuntimeHullTemplate(tagBuf, sp.hull);
+            std::snprintf(tagBuf, sizeof(tagBuf), "MP_%u", static_cast<unsigned>(2001u + i));
+            FleetTransfer::RegisterRuntimeHullTemplate(tagBuf, sp.hull);
+
             char lineBuf[1024] = {};
             std::snprintf(
                 lineBuf, sizeof(lineBuf),
@@ -4032,7 +4060,7 @@ bool MpHooks::SpawnSkirmishArena(uint32_t arenaSeq, ArenaPreset preset, bool isH
                 "if s1_%zu then\n"
                 "  s1_%zu:SetName(\"MP_%u\")\n"
                 "  local pl1 = CreatePilot(\"%s\")\n"
-                "  if pl1 then s1_%zu:AssignPilot(pl1) end\n"
+                "  if pl1 then mp_pilots[\"%s\"] = pl1; s1_%zu:AssignPilot(pl1) end\n"
                 "%s"
                 "  mp_ships[%zu] = s1_%zu\n"
                 "  if isHost == 0 then local r = pGrp:CreateShipAttachedRadar(s1_%zu); if r then mp_ally_radar_count = mp_ally_radar_count + 1; mp_ally_radars[mp_ally_radar_count] = r end end\n"
@@ -4040,7 +4068,7 @@ bool MpHooks::SpawnSkirmishArena(uint32_t arenaSeq, ArenaPreset preset, bool isH
                 "end\n",
                 idx1, sp.hull, x1, sp.zOff,
                 idx1, idx1, static_cast<unsigned>(1001u + i),
-                sp.pilot, idx1,
+                sp.pilot, sp.pilot, idx1,
                 fltLine1,
                 idx1, idx1, idx1, idx1);
             lua += lineBuf;
@@ -4051,7 +4079,7 @@ bool MpHooks::SpawnSkirmishArena(uint32_t arenaSeq, ArenaPreset preset, bool isH
                 "if s2_%zu then\n"
                 "  s2_%zu:SetName(\"MP_%u\")\n"
                 "  local pl2 = CreatePilot(\"%s\")\n"
-                "  if pl2 then s2_%zu:AssignPilot(pl2) end\n"
+                "  if pl2 then mp_pilots[\"%s\"] = pl2; s2_%zu:AssignPilot(pl2) end\n"
                 "%s"
                 "  mp_ships[%zu] = s2_%zu\n"
                 "  if isHost == 1 then local r = pGrp:CreateShipAttachedRadar(s2_%zu); if r then mp_ally_radar_count = mp_ally_radar_count + 1; mp_ally_radars[mp_ally_radar_count] = r end end\n"
@@ -4059,7 +4087,7 @@ bool MpHooks::SpawnSkirmishArena(uint32_t arenaSeq, ArenaPreset preset, bool isH
                 "end\n",
                 idx2, sp.hull, x2, sp.zOff,
                 idx2, idx2, static_cast<unsigned>(2001u + i),
-                sp.pilot, idx2,
+                sp.pilot, sp.pilot, idx2,
                 fltLine2,
                 idx2, idx2, idx2, idx2);
             lua += lineBuf;
@@ -4143,6 +4171,11 @@ bool MpHooks::SpawnSkirmishArena(uint32_t arenaSeq, ArenaPreset preset, bool isH
         const ArenaShipSpec& sp = specs[i];
         const size_t idx1 = i + 1u;
         const size_t idx2 = count + i + 1u;
+        char tagBuf[32] = {};
+        std::snprintf(tagBuf, sizeof(tagBuf), "MP_%u", static_cast<unsigned>(1001u + i));
+        FleetTransfer::RegisterRuntimeHullTemplate(tagBuf, sp.hull);
+        std::snprintf(tagBuf, sizeof(tagBuf), "MP_%u", static_cast<unsigned>(2001u + i));
+        FleetTransfer::RegisterRuntimeHullTemplate(tagBuf, sp.hull);
         char flight1Line[192] = {};
         char flight2Line[192] = {};
         if (sp.ownFlight) {
@@ -4237,6 +4270,7 @@ bool MpHooks::SpawnCustomMatch(uint32_t arenaSeq, ArenaPreset preset, bool isHos
 
     const bool isCoop = IsCoopPreset(preset);
 
+    FleetTransfer::ClearRuntimeHullTemplates();
     std::string lua;
     lua.reserve(16384);
     g_lootNameByPtr.clear();
@@ -4283,6 +4317,7 @@ bool MpHooks::SpawnCustomMatch(uint32_t arenaSeq, ArenaPreset preset, bool isHos
             "local isHost = %d\n"
             "local grp1, grp2\n"
             "if isHost == 1 then grp1 = pGrp; grp2 = aGrp else grp1 = aGrp; grp2 = pGrp end\n"
+            "mp_grp1 = grp1; mp_grp2 = grp2; mp_pilots = {}\n"
             "local flt1 = nil\n"
             "local flt2 = nil\n"
             "local focusShip = nil\n",
@@ -4319,6 +4354,7 @@ bool MpHooks::SpawnCustomMatch(uint32_t arenaSeq, ArenaPreset preset, bool isHos
             "local isHost = %d\n"
             "local grp1, grp2\n"
             "if isHost == 1 then grp1 = pGrp; grp2 = eGrp else grp1 = eGrp; grp2 = pGrp end\n"
+            "mp_grp1 = grp1; mp_grp2 = grp2; mp_pilots = {}\n"
             "local flt1 = nil\n"
             "local flt2 = nil\n"
             "local focusShip = nil\n",
@@ -4360,6 +4396,9 @@ bool MpHooks::SpawnCustomMatch(uint32_t arenaSeq, ArenaPreset preset, bool isHos
         if (std::strcmp(basePilotXml, "BasePilot") == 0 && baseHull.basePilotXml && baseHull.basePilotXml[0]) {
             basePilotXml = baseHull.basePilotXml;
         }
+        char baseTagBuf[32] = {};
+        std::snprintf(baseTagBuf, sizeof(baseTagBuf), "MP_%u", baseNetId);
+        FleetTransfer::RegisterRuntimeHullTemplate(baseTagBuf, baseHull.xmlName);
         char block[1024] = {};
         std::snprintf(
             block, sizeof(block),
@@ -4368,11 +4407,11 @@ bool MpHooks::SpawnCustomMatch(uint32_t arenaSeq, ArenaPreset preset, bool isHos
             "  if s then\n"
             "    s:SetName(\"MP_%u\")\n"
             "    local pl = CreatePilot(\"%s\")\n"
-            "    if pl then s:AssignPilot(pl) end\n",
+            "    if pl then mp_pilots[\"%s\"] = pl; s:AssignPilot(pl) end\n",
             baseHull.xmlName,
             bx, bz, dirX, dirZ,
             baseNetId,
-            basePilotXml);
+            basePilotXml, basePilotXml);
         lua += block;
 
         for (size_t t = 0; t < kMaxBaseTurrets; ++t) {
@@ -4464,6 +4503,9 @@ bool MpHooks::SpawnCustomMatch(uint32_t arenaSeq, ArenaPreset preset, bool isHos
             const bool secondFlight = (activeIndex >= 3u);
             ++activeIndex;
 
+            char fighterTagBuf[32] = {};
+            std::snprintf(fighterTagBuf, sizeof(fighterTagBuf), "MP_%u", netId);
+            FleetTransfer::RegisterRuntimeHullTemplate(fighterTagBuf, hullSkinXml);
             std::snprintf(
                 block, sizeof(block),
                 "do\n"
@@ -4471,10 +4513,10 @@ bool MpHooks::SpawnCustomMatch(uint32_t arenaSeq, ArenaPreset preset, bool isHos
                 "  if s then\n"
                 "    s:SetName(\"MP_%u\")\n"
                 "    local pl = CreatePilot(\"%s\")\n"
-                "    if pl then s:AssignPilot(pl) end\n",
+                "    if pl then mp_pilots[\"%s\"] = pl; s:AssignPilot(pl) end\n",
                 hullSkinXml, fx, fz, dirX, dirZ,
                 netId,
-                pilotXml);
+                pilotXml, pilotXml);
             lua += block;
 
             for (uint8_t k = 0; k < hull.bigGuns && k < kMaxFighterSlots; ++k) {
@@ -5157,6 +5199,8 @@ void MpHooks::ResetDockingStationState() {
     g_dockPromptSuppressedUntilExit.store(false, std::memory_order_release);
     g_pendingDockAction.store(0, std::memory_order_release);
     g_activeBaseWindow2 = nullptr;
+    g_localPilotToNetId.clear();
+    g_preTradeStationStock.clear();
 }
 
 namespace {
@@ -5289,6 +5333,487 @@ bool MpHooks::ApplyRemoteShipModules(uint32_t shipNetId, const std::vector<std::
     const bool ok = ApplyRemoteShipModulesSEH(ship, modules);
     if (ok) {
         MP_LOG_INFO("[LOADOUT] Synced %zu modules onto Ship #%u", modules.size(), shipNetId);
+    }
+    return ok;
+}
+
+namespace {
+
+std::string EscapeLuaStr(const std::string& s) {
+    std::string out;
+    out.reserve(s.size());
+    for (char ch : s) {
+        if (ch == '\\' || ch == '"') {
+            out.push_back('\\');
+        }
+        out.push_back(ch);
+    }
+    return out;
+}
+
+bool SetCarcassNameSEH(void* carcass, const char* name) {
+    if (!carcass || !name || !name[0]) return false;
+    __try {
+        void** vtbl = *reinterpret_cast<void***>(carcass);
+        if (!vtbl || !vtbl[8]) return false;
+        reinterpret_cast<FnCarcassSetName>(vtbl[8])(carcass, name);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+void AssignPilotSEH(void* ship, void* pilot) {
+    if (!ship) return;
+    __try {
+        reinterpret_cast<FnShipAssignPilot>(kAddrShipAssignPilot)(ship, pilot);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+}
+
+void ClearHangarSlotForShipSEH(void* baseShip, void* fighterShip) {
+    if (!baseShip || !fighterShip) return;
+    __try {
+        void* hangar = *reinterpret_cast<void* const*>(reinterpret_cast<const uint8_t*>(baseShip) + 0xF5C);
+        if (!hangar) return;
+        const int32_t slotIdx = HangarFindShipSlotSEH(hangar, fighterShip);
+        if (slotIdx < 0) return;
+        const int32_t cap = *reinterpret_cast<const int32_t*>(reinterpret_cast<const uint8_t*>(hangar) + 0x70);
+        void** slots = *reinterpret_cast<void***>(reinterpret_cast<uint8_t*>(hangar) + 0x7C);
+        if (!slots || slotIdx >= cap) return;
+        void* oldRef = slots[slotIdx];
+        if (oldRef) {
+            reinterpret_cast<FnRefCountRelease>(kAddrRefCountRelease)(reinterpret_cast<uint8_t*>(oldRef) + 0x1C);
+            slots[slotIdx] = nullptr;
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+}
+
+bool IsPilotSidePlayerSEH(void* pilot) {
+    if (!pilot) return false;
+    __try {
+        const void* sideStr = reinterpret_cast<FnPilotGetSideName>(kAddrPilotGetSideName)(pilot);
+        if (!sideStr) return false;
+        const char* cstr = reinterpret_cast<FnStrCstr>(kAddrStrCstr)(sideStr);
+        return cstr && _stricmp(cstr, "Player") == 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+bool CheckXmlObjIsTypeSEH(void* obj, uint32_t typeId) {
+    if (!obj) return false;
+    __try {
+        void* iface = reinterpret_cast<uint8_t*>(obj) + 0x04;
+        using FnIsType = int(__thiscall*)(void*, uint32_t);
+        void** vtbl = *reinterpret_cast<void***>(iface);
+        if (!vtbl || !vtbl[1]) return false;
+        return reinterpret_cast<FnIsType>(vtbl[1])(iface, typeId) != 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+void* FindLivePilotByIdSEH(const char* targetPilotId) {
+    if (!targetPilotId || !targetPilotId[0]) return nullptr;
+    uintptr_t node = GetCarcassListHeadSEH();
+    uint32_t guard = 0;
+    while (node && guard < 4096u) {
+        uintptr_t carcass = 0, nextNode = 0;
+        if (!TryStepCarcassNodeSEH(node, carcass, nextNode)) break;
+        __try {
+            if (carcass && !ReadIsDeadSEH(reinterpret_cast<void*>(carcass)) && IsShipCarcassSEH(carcass)) {
+                void* pilot = reinterpret_cast<FnShipGetPilot>(kAddrShipGetPilot)(reinterpret_cast<void*>(carcass));
+                if (pilot) {
+                    const char* pid = reinterpret_cast<FnStrCstr>(kAddrStrCstr)(reinterpret_cast<const uint8_t*>(pilot) + 0x9C);
+                    if (pid && _stricmp(pid, targetPilotId) == 0) {
+                        return pilot;
+                    }
+                }
+            }
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+        }
+        node = nextNode;
+        ++guard;
+    }
+    return nullptr;
+}
+
+struct RawStockSlot {
+    char    name[64];
+    int32_t unitCount;
+    bool    isShip;
+};
+
+int CollectStationStockRawSEH(void* station, RawStockSlot* outSlots, int maxSlots) {
+    if (!station || !outSlots || maxSlots <= 0) return 0;
+    int total = 0;
+    __try {
+        void* inv = *reinterpret_cast<void* const*>(reinterpret_cast<const uint8_t*>(station) + 0xEE0);
+        if (!inv) return 0;
+        auto* invBytes = reinterpret_cast<uint8_t*>(inv);
+        void* slotsList = invBytes + 0x3C;
+        const int32_t slotCount = std::clamp(*reinterpret_cast<const int32_t*>(invBytes + 0x44), 0, 512);
+        auto fnSeek = reinterpret_cast<FnListSeek>(kAddrListSeek);
+        auto fnCstr = reinterpret_cast<FnStrCstr>(kAddrStrCstr);
+
+        for (int32_t i = 0; i < slotCount && total < maxSlots; ++i) {
+            fnSeek(slotsList, i);
+            void* node = *reinterpret_cast<void**>(invBytes + 0x48);
+            void* slot = node ? *reinterpret_cast<void**>(node) : nullptr;
+            if (!slot) continue;
+
+            void* itemObj = *reinterpret_cast<void* const*>(reinterpret_cast<const uint8_t*>(slot) + 0x3C);
+            if (!itemObj) continue;
+            if (*reinterpret_cast<const int32_t*>(reinterpret_cast<const uint8_t*>(itemObj) + 0x20) != 0) {
+                continue;
+            }
+            const int32_t rawCount = *reinterpret_cast<const int32_t*>(reinterpret_cast<const uint8_t*>(slot) + 0x70);
+            if (rawCount <= 0) continue;
+
+            const bool isShip = IsShipCarcassSEH(reinterpret_cast<uintptr_t>(itemObj)) || CheckXmlObjIsTypeSEH(itemObj, 2u);
+            const char* name = fnCstr(reinterpret_cast<const uint8_t*>(itemObj) + 0x9C);
+            if (!name || !name[0]) continue;
+
+            int32_t unitCount = rawCount;
+            if (!isShip && CheckXmlObjIsTypeSEH(itemObj, 0x15u)) {
+                const int32_t ps = *reinterpret_cast<const int32_t*>(reinterpret_cast<const uint8_t*>(itemObj) + 0x7A0);
+                if (ps > 1 && ps <= 1000) {
+                    unitCount = (std::max)(1, rawCount / ps);
+                }
+            }
+            std::strncpy(outSlots[total].name, name, sizeof(outSlots[total].name) - 1);
+            outSlots[total].name[sizeof(outSlots[total].name) - 1] = '\0';
+            outSlots[total].unitCount = unitCount;
+            outSlots[total].isShip = isShip;
+            ++total;
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+    return total;
+}
+
+bool ApplyStationStockDeltaEntrySEH(void* station, const char* name, int32_t countDelta, bool isShip) {
+    if (!station || !name || !name[0] || countDelta == 0) return false;
+    __try {
+        void* inv = *reinterpret_cast<void* const*>(reinterpret_cast<const uint8_t*>(station) + 0xEE0);
+        if (!inv) return false;
+        if (countDelta > 0) {
+            auto fnAdd = reinterpret_cast<FnInventoryAdd>(isShip ? kAddrInventoryAddShip : kAddrInventoryAddModule);
+            return fnAdd(inv, name, countDelta) != 0;
+        }
+        auto* invBytes = reinterpret_cast<uint8_t*>(inv);
+        void* slotsList = invBytes + 0x3C;
+        const int32_t slotCount = std::clamp(*reinterpret_cast<const int32_t*>(invBytes + 0x44), 0, 512);
+        auto fnSeek = reinterpret_cast<FnListSeek>(kAddrListSeek);
+        auto fnCstr = reinterpret_cast<FnStrCstr>(kAddrStrCstr);
+
+        int32_t remainingUnits = -countDelta;
+        for (int32_t i = slotCount - 1; i >= 0 && remainingUnits > 0; --i) {
+            fnSeek(slotsList, i);
+            void* node = *reinterpret_cast<void**>(invBytes + 0x48);
+            void* slot = node ? *reinterpret_cast<void**>(node) : nullptr;
+            if (!slot) continue;
+            void* itemObj = *reinterpret_cast<void* const*>(reinterpret_cast<const uint8_t*>(slot) + 0x3C);
+            if (!itemObj) continue;
+            if (*reinterpret_cast<const int32_t*>(reinterpret_cast<const uint8_t*>(itemObj) + 0x20) != 0) {
+                continue;
+            }
+            const bool slotIsShip = IsShipCarcassSEH(reinterpret_cast<uintptr_t>(itemObj)) || CheckXmlObjIsTypeSEH(itemObj, 2u);
+            if (slotIsShip != isShip) continue;
+            const char* slotName = fnCstr(reinterpret_cast<const uint8_t*>(itemObj) + 0x9C);
+            if (!slotName || _stricmp(slotName, name) != 0) continue;
+
+            int32_t packSize = 1;
+            if (!slotIsShip && CheckXmlObjIsTypeSEH(itemObj, 0x15u)) {
+                const int32_t ps = *reinterpret_cast<const int32_t*>(reinterpret_cast<const uint8_t*>(itemObj) + 0x7A0);
+                if (ps > 1 && ps <= 1000) packSize = ps;
+            }
+            int32_t* curRawPtr = reinterpret_cast<int32_t*>(reinterpret_cast<uint8_t*>(slot) + 0x70);
+            const int32_t curRaw = *curRawPtr;
+            const int32_t removeRaw = remainingUnits * packSize;
+            if (curRaw <= removeRaw) {
+                const int32_t removedUnits = (packSize > 1) ? (std::max)(1, curRaw / packSize) : curRaw;
+                remainingUnits -= removedUnits;
+                reinterpret_cast<FnInventoryListEraseSlot>(kAddrInventoryListEraseSlot)(slotsList, slot);
+                *reinterpret_cast<int32_t*>(invBytes + 0x54) = -1;
+            } else {
+                *curRawPtr = curRaw - removeRaw;
+                remainingUnits = 0;
+            }
+        }
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+std::vector<StationStockItem> CollectStationStockInternal() {
+    std::vector<StationStockItem> out;
+    void* station = FindCarcassByExactNameSEH("MP_SHOP_STATION");
+    if (!station) return out;
+    RawStockSlot raw[256] = {};
+    const int n = CollectStationStockRawSEH(station, raw, 256);
+    out.reserve(static_cast<size_t>(n));
+    for (int i = 0; i < n; ++i) {
+        out.push_back({ raw[i].name, raw[i].unitCount, raw[i].isShip });
+    }
+    return out;
+}
+
+}
+
+void* TryReadShipPilotPtrSEH(void* ship) {
+    if (!ship) return nullptr;
+    __try {
+        return reinterpret_cast<FnShipGetPilot>(kAddrShipGetPilot)(ship);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return nullptr;
+    }
+}
+
+void MpHooks::ReconcileLocalHangarShips(bool isHost) {
+    const uint32_t baseNetId = isHost ? 1001u : 2001u;
+    void* myBase = FindCarcassByNetIdNoBodyCheckSEH(baseNetId);
+    std::vector<HangarShipRecord> records;
+    std::unordered_set<void*> seen;
+
+    auto addCandidate = [&](void* ship, bool isDocked) {
+        if (!ship || ship == myBase || ReadIsDeadSEH(ship) || !IsShipCarcassSEH(reinterpret_cast<uintptr_t>(ship))) {
+            return;
+        }
+        if (!seen.insert(ship).second) return;
+        std::string hull;
+        std::string pilotId;
+        if (!FleetTransfer::ReadShipHullAndPilot(ship, hull, pilotId)) return;
+        uint32_t existingNetId = 0u;
+        TryReadCarcassNetIdNoBodyCheckSEH(reinterpret_cast<uintptr_t>(ship), true, existingNetId);
+        records.push_back({ ship, existingNetId, std::move(hull), std::move(pilotId), isDocked });
+    };
+
+    if (myBase) {
+        void* hangar = ReadBigShipHangarSEH(myBase);
+        if (hangar) {
+            for (int32_t slot = 0; slot < 16; ++slot) {
+                addCandidate(HangarGetShipSEH(hangar, slot), true);
+            }
+        }
+    }
+
+    uintptr_t node = GetCarcassListHeadSEH();
+    uint32_t guard = 0;
+    while (node && guard < 4096u) {
+        uintptr_t carcass = 0, nextNode = 0;
+        if (!TryStepCarcassNodeSEH(node, carcass, nextNode)) break;
+        if (carcass && reinterpret_cast<void*>(carcass) != myBase &&
+            !ReadIsDeadSEH(reinterpret_cast<void*>(carcass)) && IsShipCarcassSEH(carcass)) {
+            void* pilot = TryReadShipPilotPtrSEH(reinterpret_cast<void*>(carcass));
+            if (IsPilotSidePlayerSEH(pilot)) {
+                addCandidate(reinterpret_cast<void*>(carcass), IsShipDockedSEH(reinterpret_cast<void*>(carcass)));
+            }
+        }
+        node = nextNode;
+        ++guard;
+    }
+
+    const auto actions = ReconcileHangarNetIds(baseNetId, records, g_localPilotToNetId);
+    for (const auto& act : actions) {
+        if (act.clearStaleTag) {
+            char emptyName[32] = {};
+            std::snprintf(emptyName, sizeof(emptyName), "MP_EMPTY_%u", act.assignedNetId);
+            SetCarcassNameSEH(act.ship, emptyName);
+        } else if (act.renameToNetId && act.assignedNetId != 0u) {
+            char newName[32] = {};
+            std::snprintf(newName, sizeof(newName), "MP_%u", act.assignedNetId);
+            if (SetCarcassNameSEH(act.ship, newName)) {
+                if (!act.hullTemplate.empty()) {
+                    FleetTransfer::RegisterRuntimeHullTemplate(newName, act.hullTemplate.c_str());
+                }
+                MP_LOG_INFO("[HANGAR] Adopted fighter hull '%s' (pilot='%s') -> %s",
+                            act.hullTemplate.c_str(), act.pilotId.c_str(), newName);
+            }
+        }
+    }
+}
+
+bool MpHooks::CollectShipLoadout(uint32_t shipNetId, std::string& outHull, std::string& outPilotId,
+                                 bool& outDocked, std::vector<std::string>& outModules) {
+    outHull.clear();
+    outPilotId.clear();
+    outDocked = false;
+    outModules.clear();
+    void* ship = FindCarcassByNetIdNoBodyCheckSEH(shipNetId);
+    if (!ship || ReadIsDeadSEH(ship) || !IsShipCarcassSEH(reinterpret_cast<uintptr_t>(ship))) {
+        return false;
+    }
+    if (!FleetTransfer::ReadShipHullAndPilot(ship, outHull, outPilotId)) {
+        return false;
+    }
+    outDocked = IsShipDockedSEH(ship);
+    return CollectShipModulesSEH(ship, outModules);
+}
+
+bool MpHooks::ApplyRemoteShipLoadout(uint32_t shipNetId, const std::string& hullTemplate,
+                                     const std::string& pilotId, bool isDocked, bool removed,
+                                     const std::vector<std::string>& modules) {
+    if (IsBaseMothershipNetId(shipNetId)) {
+        return ApplyRemoteShipModules(shipNetId, modules);
+    }
+
+    const uint32_t partnerBaseId = IsFleet1NetId(shipNetId) ? 1001u : 2001u;
+    void* partnerBase = FindCarcassByNetIdNoBodyCheckSEH(partnerBaseId);
+    void* existing = FindCarcassByNetIdNoBodyCheckSEH(shipNetId);
+
+    if (removed) {
+        if (existing && !ReadIsDeadSEH(existing)) {
+            AssignPilotSEH(existing, nullptr);
+            if (partnerBase) {
+                ClearHangarSlotForShipSEH(partnerBase, existing);
+            }
+            char removedName[32] = {};
+            std::snprintf(removedName, sizeof(removedName), "MP_REMOVED_%u", shipNetId);
+            SetCarcassNameSEH(existing, removedName);
+            g_applyingRemoteDeath = true;
+            KillShipNative(existing);
+            g_applyingRemoteDeath = false;
+            MP_LOG_INFO("[LOADOUT] Removed remote Ship #%u", shipNetId);
+        }
+        return true;
+    }
+
+    std::string curHull;
+    std::string curPilot;
+    if (existing && !ReadIsDeadSEH(existing)) {
+        FleetTransfer::ReadShipHullAndPilot(existing, curHull, curPilot);
+    }
+
+    const bool sameHull = existing && !ReadIsDeadSEH(existing) &&
+                          (hullTemplate.empty() || (!curHull.empty() && _stricmp(curHull.c_str(), hullTemplate.c_str()) == 0));
+    if (sameHull) {
+        if (!pilotId.empty() && _stricmp(curPilot.c_str(), pilotId.c_str()) != 0) {
+            void* pilotPtr = FindLivePilotByIdSEH(pilotId.c_str());
+            if (pilotPtr) {
+                AssignPilotSEH(existing, pilotPtr);
+            }
+        }
+        return ApplyRemoteShipModules(shipNetId, modules);
+    }
+
+    if (hullTemplate.empty()) {
+        return false;
+    }
+
+    void* savedPilotPtr = !pilotId.empty() ? FindLivePilotByIdSEH(pilotId.c_str()) : nullptr;
+    if (existing && !ReadIsDeadSEH(existing)) {
+        AssignPilotSEH(existing, nullptr);
+        if (partnerBase) {
+            ClearHangarSlotForShipSEH(partnerBase, existing);
+        }
+        char replacedName[32] = {};
+        std::snprintf(replacedName, sizeof(replacedName), "MP_REPLACED_%u", shipNetId);
+        SetCarcassNameSEH(existing, replacedName);
+        g_applyingRemoteDeath = true;
+        KillShipNative(existing);
+        g_applyingRemoteDeath = false;
+    }
+
+    const bool isFleet1 = IsFleet1NetId(shipNetId);
+    const std::string hullEsc = EscapeLuaStr(hullTemplate);
+    const std::string pilotEsc = EscapeLuaStr(pilotId);
+    char lua[2048] = {};
+    std::snprintf(
+        lua, sizeof(lua),
+        "do\n"
+        "  local grp = %s\n"
+        "  local ms = %s\n"
+        "  if grp and ms then\n"
+        "    local pos = ms:GetPosition()\n"
+        "    local s = CreateCarcass(\"%s\", pos + Vector3(0, 0, 28), Vector3(0, 0, 1))\n"
+        "    if s then\n"
+        "      s:SetName(\"MP_%u\")\n"
+        "      local flt = grp:CreateFlight(\"MP_SYNC_%u\")\n"
+        "      if flt then flt:AddShip(s) end\n"
+        "      local pl = mp_pilots and mp_pilots[\"%s\"] or nil\n"
+        "      if pl then s:AssignPilot(pl) end\n"
+        "%s"
+        "      if mp_ships and mp_ship_count then mp_ship_count = mp_ship_count + 1; mp_ships[mp_ship_count] = s end\n"
+        "    end\n"
+        "  end\n"
+        "end\n",
+        isFleet1 ? "mp_grp1" : "mp_grp2",
+        isFleet1 ? "mp_base1" : "mp_base2",
+        hullEsc.c_str(),
+        shipNetId,
+        shipNetId,
+        pilotEsc.c_str(),
+        isDocked ? "      s:ToHangar(ms)\n" : "");
+
+    g_applyingRemoteDeath = true;
+    g_applyingRemoteFlight = true;
+    g_applyingRemoteDock = true;
+    RunLuaString(lua);
+    g_applyingRemoteDock = false;
+    g_applyingRemoteFlight = false;
+    g_applyingRemoteDeath = false;
+
+    void* newShip = FindCarcassByNetIdNoBodyCheckSEH(shipNetId);
+    if (!newShip) {
+        MP_LOG_ERROR("[LOADOUT] Failed to spawn remote hull '%s' for Ship #%u", hullTemplate.c_str(), shipNetId);
+        return false;
+    }
+
+    char tagBuf[32] = {};
+    std::snprintf(tagBuf, sizeof(tagBuf), "MP_%u", shipNetId);
+    FleetTransfer::RegisterRuntimeHullTemplate(tagBuf, hullTemplate.c_str());
+
+    if (!pilotId.empty()) {
+        std::string assignedHull, assignedPilot;
+        FleetTransfer::ReadShipHullAndPilot(newShip, assignedHull, assignedPilot);
+        if (assignedPilot.empty()) {
+            if (savedPilotPtr) {
+                AssignPilotSEH(newShip, savedPilotPtr);
+            } else {
+                char pLua[512] = {};
+                std::snprintf(
+                    pLua, sizeof(pLua),
+                    "do local s = GetCarcassByName(\"MP_%u\"); local pl = CreatePilot(\"%s\"); if s and pl then if mp_pilots then mp_pilots[\"%s\"] = pl end; s:AssignPilot(pl) end end\n",
+                    shipNetId, pilotEsc.c_str(), pilotEsc.c_str());
+                RunLuaString(pLua);
+            }
+        }
+    }
+
+    ApplyRemoteShipModulesSEH(newShip, modules);
+    MP_LOG_INFO("[LOADOUT] Replaced/spawned Ship #%u hull='%s' pilot='%s' docked=%d mods=%zu",
+                shipNetId, hullTemplate.c_str(), pilotId.c_str(), isDocked ? 1 : 0, modules.size());
+    return true;
+}
+
+void MpHooks::SnapshotStationStock() {
+    g_preTradeStationStock = CollectStationStockInternal();
+}
+
+std::vector<StationStockDelta> MpHooks::ConsumeLocalShopStockDeltas() {
+    if (g_preTradeStationStock.empty()) {
+        return {};
+    }
+    const auto after = CollectStationStockInternal();
+    const auto deltas = ComputeStationStockDelta(g_preTradeStationStock, after);
+    g_preTradeStationStock.clear();
+    return deltas;
+}
+
+bool MpHooks::ApplyRemoteStationStockDelta(const std::vector<StationStockDelta>& deltas) {
+    if (deltas.empty()) return true;
+    void* station = FindCarcassByExactNameSEH("MP_SHOP_STATION");
+    if (!station) return false;
+    bool ok = true;
+    for (const auto& d : deltas) {
+        ok &= ApplyStationStockDeltaEntrySEH(station, d.name.c_str(), d.countDelta, d.isShip);
+    }
+    if (ok) {
+        MP_LOG_INFO("[SHOP] Applied %zu station stock delta(s) from partner", deltas.size());
     }
     return ok;
 }

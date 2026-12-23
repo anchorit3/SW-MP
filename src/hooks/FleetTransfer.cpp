@@ -1661,6 +1661,25 @@ bool ReadShipPilotProgress(void* ship, float& outXp,
     return true;
 }
 
+bool ReadShipHullAndPilot(void* ship, std::string& outHull, std::string& outPilotId) {
+    outHull.clear();
+    outPilotId.clear();
+    if (!ship || !IsShipCarcassSEH(ship)) {
+        return false;
+    }
+    char hullBuf[128] = {};
+    ReadShipHullTemplateSEH(ship, hullBuf, sizeof(hullBuf));
+    outHull = hullBuf;
+
+    void* pilot = ShipGetPilotSEH(ship);
+    if (pilot) {
+        char pilotBuf[128] = {};
+        ReadEngineStringSEH(reinterpret_cast<const uint8_t*>(pilot) + 0x9C, pilotBuf, sizeof(pilotBuf));
+        outPilotId = pilotBuf;
+    }
+    return true;
+}
+
 bool ApplyShipPilotXp(void* ship, float xp) {
     if (!ship || !std::isfinite(xp) || xp < 0.0f || !IsShipCarcassSEH(ship)) {
         return false;
