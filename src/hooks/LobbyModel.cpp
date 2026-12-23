@@ -40,7 +40,7 @@ void LoadProfileOnce() {
     MP_LOG_INFO("[LOBBY] Profile %s (custom fleet=%d)", found ? "loaded" : "not found, using defaults",
                 g_profile.hasCustomFleet ? 1 : 0);
     MpSession::RequestSetBudget(g_profile.budgetCredits, g_profile.mode);
-    if (g_profile.hasCustomFleet) MpSession::UpdateLocalFleetConfig(g_profile.fleet);
+    if (g_profile.hasCustomFleet) MpSession::UpdateLocalFleetConfig(g_profile.holdings.fleet);
 }
 
 void SaveProfile() {
@@ -64,15 +64,24 @@ void SetMatchRules(uint32_t budgetCredits, ArenaPreset mode) {
     SaveProfile();
 }
 
-void ApplyFleetEdit(const PlayerFleetConfig& fleet) {
+fleet::Holdings CurrentHoldings() {
+    return {MpSession::GetLocalFleetConfig(), g_profile.holdings.stock};
+}
+
+uint32_t SpentCredits() {
+    return fleet::TotalCost(CurrentHoldings());
+}
+
+void ApplyHoldings(const fleet::Holdings& holdings) {
     g_profile.hasCustomFleet = true;
-    g_profile.fleet = fleet;
-    MpSession::UpdateLocalFleetConfig(fleet);
+    g_profile.holdings = holdings;
+    MpSession::UpdateLocalFleetConfig(holdings.fleet);
     SaveProfile();
 }
 
 void ResetToStarterFleet() {
     g_profile.hasCustomFleet = false;
+    g_profile.holdings.stock.clear();
     const SessionSnapshot session = MpSession::GetSnapshot();
     UseStarterFleet(session.budgetCredits, PlaysAsClient(session));
     SaveProfile();
@@ -90,7 +99,7 @@ bool CanChangeRules(const SessionSnapshot& session) {
 }
 
 bool IsOverBudget(const SessionSnapshot& session) {
-    return session.localSpent > session.budgetCredits;
+    return SpentCredits() > session.budgetCredits;
 }
 
 bool HasVersionMismatch(const SessionSnapshot& session) {

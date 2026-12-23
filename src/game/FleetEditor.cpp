@@ -1,5 +1,9 @@
 #include "FleetEditor.h"
 
+#include <algorithm>
+#include <iterator>
+#include <utility>
+
 namespace swmp::fleet {
 
 namespace {
@@ -102,6 +106,35 @@ const ModuleSpec* ModuleCatalog(Field field, size_t& count) {
     case Field::Rocket:     return GetRocketCatalog(count);
     default:                return GetFighterSystemCatalog(count);
     }
+}
+
+constexpr Field kTradedFields[] = {Field::Hull, Field::SmallGun, Field::BigGun, Field::Turret,
+                                   Field::Rocket, Field::System, Field::BaseSystem};
+
+size_t CatalogSize(Field field) {
+    size_t count = 0;
+    if (field == Field::Hull) {
+        GetHullCatalog(count);
+    } else {
+        ModuleCatalog(field, count);
+    }
+    return count;
+}
+
+size_t DisplayOrder(Field field) {
+    return static_cast<size_t>(std::find(std::begin(kTradedFields), std::end(kTradedFields), field) - std::begin(kTradedFields));
+}
+
+Stock::iterator FindInStock(Stock& stock, Field field, size_t index) {
+    return std::find_if(stock.begin(), stock.end(),
+                        [&](const StockItem& item) { return item.field == field && item.index == index; });
+}
+
+void TakeHullOrBuyIt(Holdings& holdings, size_t unit) {
+    PilotSlotLoadout& pilot = Pilot(holdings.fleet, unit);
+    StripPilotModules(pilot);
+    TakeFromStock(holdings.stock, Field::Hull, pilot.hullIdx);
+    pilot.active = 1;
 }
 
 void AppendSlots(std::vector<Row>& rows, Field field, size_t count) {
@@ -220,26 +253,13 @@ std::vector<Row> ModuleRows(const PlayerFleetConfig& fleet, size_t unit) {
     return modules;
 }
 
-std::vector<ShopItem> ShopItems(const PlayerFleetConfig& fleet, size_t unit, Category category) {
+std::vector<ShopItem> ShopItems(Category category) {
     std::vector<ShopItem> items;
-    const auto wanted = [category](Field field) { return category == Category::All || category == CategoryOf(field); };
-    const auto append = [&](Field field, const auto* catalog, size_t first, size_t count) {
-        for (size_t i = first; i < count; ++i) items.push_back({field, Priced(catalog[i], i)});
-    };
-
-    if (unit != kBaseUnit && wanted(Field::Hull)) {
-        size_t count = 0;
-        const HullSpec* hulls = GetHullCatalog(count);
-        append(Field::Hull, hulls, 0, count);
-    }
-
-    Field previous = Field::Hull;
-    for (const Row row : ModuleRows(fleet, unit)) {
-        if (row.field == previous || !wanted(row.field)) continue;
-        previous = row.field;
-        size_t count = 0;
-        const ModuleSpec* modules = ModuleCatalog(row.field, count);
-        append(row.field, modules, 1, count);
+    for (const Field field : kTradedFields) {
+        if (category != Category::All && category != CategoryOf(field)) continue;
+        for (size_t index = 0; index < CatalogSize(field); ++index) {
+            if (IsTradable(field, index)) items.push_back({field, DescribeItem(field, index)});
+        }
     }
     return items;
 }
@@ -260,53 +280,125 @@ void Assign(PlayerFleetConfig& fleet, size_t unit, Row row, size_t index) {
     SanitizeFleetConfig(fleet);
 }
 
-size_t InstallSlot(const PlayerFleetConfig& fleet, size_t unit, Field field, size_t preferredSlot) {
-    if (!IsModuleField(field)) return 0;
-    size_t firstMatching = kNoSlot;
-    size_t firstFree = kNoSlot;
-    for (const Row row : ModuleRows(fleet, unit)) {
-        if (row.field != field) continue;
-        if (row.slot == preferredSlot) return preferredSlot;
-        if (firstMatching == kNoSlot) firstMatching = row.slot;
-        if (firstFree == kNoSlot && ReadRow(fleet, unit, row).index == 0) firstFree = row.slot;
+bool IsTradable(Field field, size_t index) {
+    if (field != Field::Hull && !IsModuleField(field)) return false;
+    return index < CatalogSize(field) && (field == Field::Hull || index != 0);
+}
+
+RowValue DescribeItem(Field field, size_t index) {
+    if (!IsTradable(field, index)) return {};
+    size_t count = 0;
+    if (field == Field::Hull) return Priced(GetHullCatalog(count)[index], index);
+    return Priced(ModuleCatalog(field, count)[index], index);
+}
+
+uint32_t StockCost(const Stock& stock) {
+    uint32_t total = 0;
+    for (const StockItem& item : stock) total += DescribeItem(item.field, item.index).cost * item.count;
+    return total;
+}
+
+uint32_t TotalCost(const Holdings& holdings) {
+    return ComputeFleetCost(holdings.fleet) + StockCost(holdings.stock);
+}
+
+uint32_t CountInStock(const Stock& stock, Field field, size_t index) {
+    for (const StockItem& item : stock) {
+        if (item.field == field && item.index == index) return item.count;
     }
-    return firstFree != kNoSlot ? firstFree : firstMatching;
+    return 0;
 }
 
-void Purchase(PlayerFleetConfig& fleet, size_t unit, const ShopItem& item, size_t preferredSlot) {
-    const size_t slot = InstallSlot(fleet, unit, item.field, preferredSlot);
-    if (slot != kNoSlot) Assign(fleet, unit, {item.field, slot}, item.value.index);
+bool AddToStock(Stock& stock, Field field, size_t index, uint32_t count) {
+    if (!IsTradable(field, index) || count == 0) return false;
+    const auto existing = FindInStock(stock, field, index);
+    if (existing != stock.end()) {
+        if (count > kMaxStackCount - existing->count) return false;
+        existing->count += count;
+        return true;
+    }
+    if (count > kMaxStackCount) return false;
+    const auto position = std::find_if(stock.begin(), stock.end(), [&](const StockItem& item) {
+        return std::make_pair(DisplayOrder(item.field), item.index) > std::make_pair(DisplayOrder(field), index);
+    });
+    stock.insert(position, {field, index, count});
+    return true;
 }
 
-uint32_t CostAfterPurchase(const PlayerFleetConfig& fleet, size_t unit, const ShopItem& item, size_t preferredSlot) {
-    PlayerFleetConfig after = fleet;
-    Purchase(after, unit, item, preferredSlot);
-    return ComputeFleetCost(after);
+bool TakeFromStock(Stock& stock, Field field, size_t index) {
+    const auto item = FindInStock(stock, field, index);
+    if (item == stock.end()) return false;
+    if (--item->count == 0) stock.erase(item);
+    return true;
 }
 
-void ToggleUnit(PlayerFleetConfig& fleet, size_t unit) {
+bool MountFromStock(Holdings& holdings, size_t unit, Row row, size_t index) {
+    const auto rows = ModuleRows(holdings.fleet, unit);
+    const bool exists = std::any_of(rows.begin(), rows.end(),
+                                    [&](const Row& other) { return other.field == row.field && other.slot == row.slot; });
+    if (!exists || !TakeFromStock(holdings.stock, row.field, index)) return false;
+    Unmount(holdings, unit, row);
+    Assign(holdings.fleet, unit, row, index);
+    return true;
+}
+
+void Unmount(Holdings& holdings, size_t unit, Row row) {
+    if (!IsModuleField(row.field) || !IsUnitActive(holdings.fleet, unit)) return;
+    AddToStock(holdings.stock, row.field, ReadRow(holdings.fleet, unit, row).index);
+    Assign(holdings.fleet, unit, row, 0);
+}
+
+bool PlaceHullFromStock(Holdings& holdings, size_t unit, size_t hullIndex) {
+    if (unit == kBaseUnit || unit >= kUnitCount || !TakeFromStock(holdings.stock, Field::Hull, hullIndex)) return false;
+    const PlayerFleetConfig before = holdings.fleet;
+    if (IsUnitActive(before, unit)) {
+        AddToStock(holdings.stock, Field::Hull, Pilot(before, unit).hullIdx);
+    } else {
+        StripPilotModules(Pilot(holdings.fleet, unit));
+    }
+    Assign(holdings.fleet, unit, {Field::Hull, 0}, hullIndex);
+    for (const Row row : ModuleRows(before, unit)) {
+        if (ReadRow(holdings.fleet, unit, row).index == 0) AddToStock(holdings.stock, row.field, ReadRow(before, unit, row).index);
+    }
+    return true;
+}
+
+void HirePilot(Holdings& holdings, size_t unit, size_t pilotIndex) {
+    if (unit == kBaseUnit) {
+        Assign(holdings.fleet, unit, {Field::Commander, 0}, pilotIndex);
+        return;
+    }
+    if (!IsUnitActive(holdings.fleet, unit)) TakeHullOrBuyIt(holdings, unit);
+    Assign(holdings.fleet, unit, {Field::Pilot, 0}, pilotIndex);
+}
+
+void ToggleUnit(Holdings& holdings, size_t unit) {
     if (unit == kBaseUnit || unit >= kUnitCount) return;
-    Pilot(fleet, unit).active ^= 1;
-    SanitizeFleetConfig(fleet);
+    if (IsUnitActive(holdings.fleet, unit)) {
+        StripUnit(holdings, unit);
+        AddToStock(holdings.stock, Field::Hull, Pilot(holdings.fleet, unit).hullIdx);
+        Pilot(holdings.fleet, unit).active = 0;
+    } else {
+        TakeHullOrBuyIt(holdings, unit);
+    }
+    SanitizeFleetConfig(holdings.fleet);
 }
 
-void AutoEquipUnit(PlayerFleetConfig& fleet, size_t unit, uint32_t budgetCredits) {
-    if (!IsUnitActive(fleet, unit)) return;
-    if (unit == kBaseUnit) {
-        AutoEquipBaseLoadout(fleet.base, ComputeAutoEquipBudgetForBase(fleet, budgetCredits));
-    } else {
-        AutoEquipPilotSlot(Pilot(fleet, unit), ComputeAutoEquipBudgetForPilot(fleet, unit - 1, budgetCredits));
-    }
-    SanitizeFleetConfig(fleet);
+void StripUnit(Holdings& holdings, size_t unit) {
+    for (const Row row : ModuleRows(holdings.fleet, unit)) Unmount(holdings, unit, row);
 }
 
-void StripUnit(PlayerFleetConfig& fleet, size_t unit) {
+void AutoEquipUnit(Holdings& holdings, size_t unit, uint32_t budgetCredits) {
+    PlayerFleetConfig& fleet = holdings.fleet;
     if (!IsUnitActive(fleet, unit)) return;
+    const uint32_t stored = StockCost(holdings.stock);
+    const uint32_t available = budgetCredits > stored ? budgetCredits - stored : 0;
     if (unit == kBaseUnit) {
-        StripBaseModules(fleet.base);
+        AutoEquipBaseLoadout(fleet.base, ComputeAutoEquipBudgetForBase(fleet, available));
     } else {
-        StripPilotModules(Pilot(fleet, unit));
+        AutoEquipPilotSlot(Pilot(fleet, unit), ComputeAutoEquipBudgetForPilot(fleet, unit - 1, available));
     }
+    SanitizeFleetConfig(fleet);
 }
 
 }

@@ -3,6 +3,7 @@
 #include <Windows.h>
 
 #include <algorithm>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <sstream>
@@ -54,8 +55,32 @@ bool FromCsv(const std::string& csv, Loadout& loadout) {
     return true;
 }
 
+std::string StockToText(const fleet::Stock& stock) {
+    std::string text;
+    for (const fleet::StockItem& item : stock) {
+        if (!text.empty()) text += ',';
+        text += std::to_string(static_cast<unsigned>(item.field)) + ":" + std::to_string(item.index) + ":" + std::to_string(item.count);
+    }
+    return text;
+}
+
+fleet::Stock StockFromText(const std::string& text) {
+    fleet::Stock stock;
+    std::stringstream stream(text);
+    std::string entry;
+    while (std::getline(stream, entry, ',')) {
+        unsigned field = 0;
+        unsigned index = 0;
+        unsigned count = 0;
+        if (std::sscanf(entry.c_str(), "%u:%u:%u", &field, &index, &count) != 3) continue;
+        if (field > static_cast<unsigned>(fleet::Field::System)) continue;
+        fleet::AddToStock(stock, static_cast<fleet::Field>(field), index, count);
+    }
+    return stock;
+}
+
 std::string ReadText(const char* section, const std::string& key, const std::string& iniPath) {
-    char buffer[512] = {};
+    char buffer[4096] = {};
     GetPrivateProfileStringA(section, key.c_str(), "", buffer, sizeof(buffer), iniPath.c_str());
     return buffer;
 }
@@ -94,7 +119,8 @@ bool LoadLobbyProfile(const std::string& iniPath, LobbyProfile& profile) {
     if (budget >= kMinBudgetCredits && budget <= kMaxBudgetCredits) profile.budgetCredits = budget;
     profile.mode = ReadNumber("CustomMode", iniPath) == 1 ? ArenaPreset::DuelCustomHangar
                                                           : ArenaPreset::CoopCustomHangar;
-    profile.hasCustomFleet = ReadNumber("FleetSaved", iniPath) == 1 && ReadFleet(iniPath, profile.fleet);
+    profile.hasCustomFleet = ReadNumber("FleetSaved", iniPath) == 1 && ReadFleet(iniPath, profile.holdings.fleet);
+    if (profile.hasCustomFleet) profile.holdings.stock = StockFromText(ReadText(kFleetSection, "Stock", iniPath));
     return true;
 }
 
@@ -107,10 +133,11 @@ bool SaveLobbyProfile(const std::string& iniPath, const LobbyProfile& profile) {
     ok &= WriteText(kProfileSection, "FleetSaved", profile.hasCustomFleet ? "1" : "0", iniPath);
     if (!profile.hasCustomFleet) return ok;
 
-    ok &= WriteText(kFleetSection, "Base", ToCsv(profile.fleet.base), iniPath);
+    ok &= WriteText(kFleetSection, "Base", ToCsv(profile.holdings.fleet.base), iniPath);
     for (size_t slot = 0; slot < kMaxPilotSlots; ++slot) {
-        ok &= WriteText(kFleetSection, PilotKey(slot), ToCsv(profile.fleet.pilots[slot]), iniPath);
+        ok &= WriteText(kFleetSection, PilotKey(slot), ToCsv(profile.holdings.fleet.pilots[slot]), iniPath);
     }
+    ok &= WriteText(kFleetSection, "Stock", StockToText(profile.holdings.stock), iniPath);
     return ok;
 }
 

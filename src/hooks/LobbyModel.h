@@ -15,7 +15,9 @@ const LobbyProfile& Profile();
 void SetConnectionFields(const std::string& name, const std::string& ip, uint16_t port);
 void SetMatchRules(uint32_t budgetCredits, ArenaPreset mode);
 
-void ApplyFleetEdit(const PlayerFleetConfig& fleet);
+fleet::Holdings CurrentHoldings();
+uint32_t SpentCredits();
+void ApplyHoldings(const fleet::Holdings& holdings);
 void ResetToStarterFleet();
 void KeepStarterFleetInSync(const SessionSnapshot& session);
 

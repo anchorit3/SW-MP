@@ -143,12 +143,16 @@ void ItemTile::Bind(void* tile, gui::ClickHandler handler) {
     selection_.Bind(selection);
     picture_.Bind(gui::FindWidget(tile, "pTileImage"));
     price_.Bind(gui::FindWidget(tile, "pTilePrice"));
+    count_.Bind(gui::FindWidget(tile, "pTileCount"));
+    count_.Set("");
+    frameVisibility_.Bind(frame_);
     gui::SetClickHandler(gui::FindWidget(tile, "pTileButton"), handler);
 }
 
 void ItemTile::ShowFrame(fleet::Field field, bool selected) {
     visibility_.Set(true);
     selection_.Set(selected);
+    frameVisibility_.Set(true);
     if (frameField_ == static_cast<int>(field)) return;
     frameField_ = static_cast<int>(field);
     gui::SetFrame(frame_, FrameTexture(field));
@@ -165,6 +169,19 @@ void ItemTile::ShowEmpty(fleet::Field field, bool selected) {
     ShowFrame(field, selected);
     picture_.Clear();
     price_.Set("");
+}
+
+void ItemTile::ShowBlank() {
+    visibility_.Set(true);
+    selection_.Set(false);
+    frameVisibility_.Set(false);
+    picture_.Clear();
+    price_.Set("");
+    count_.Set("");
+}
+
+void ItemTile::SetCount(uint32_t count) {
+    count_.Set(count > 1 ? std::to_string(count) : "");
 }
 
 void ItemTile::Hide() {

@@ -40,6 +40,8 @@ public:
     void Bind(void* tile, gui::ClickHandler handler);
     void ShowItem(fleet::Field field, const fleet::RowValue& value, bool selected, uint32_t priceColor, bool showPrice = true);
     void ShowEmpty(fleet::Field field, bool selected);
+    void ShowBlank();
+    void SetCount(uint32_t count);
     void Hide();
     void MoveTo(int left, int top);
 
@@ -53,6 +55,8 @@ private:
     gui::Visibility selection_;
     gui::Picture    picture_;
     gui::TextSlot   price_;
+    gui::TextSlot   count_;
+    gui::Visibility frameVisibility_;
 };
 
 class PilotTile {

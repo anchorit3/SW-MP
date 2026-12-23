@@ -232,9 +232,10 @@ void ShowTeams(const SessionSnapshot& session, const PlayerFleetConfig& own) {
 }
 
 void ShowMoney(const SessionSnapshot& session) {
-    const int64_t left = static_cast<int64_t>(session.budgetCredits) - session.localSpent;
+    const uint32_t spent = SpentCredits();
+    const int64_t left = static_cast<int64_t>(session.budgetCredits) - spent;
     g_view.moneyValues.Set(std::string(Tr(session.customMode == ArenaPreset::DuelCustomHangar ? Text::ModeDuel : Text::ModeCoop)) + "|" +
-                           Credits(session.budgetCredits) + "|" + Credits(session.localSpent) + "|" +
+                           Credits(session.budgetCredits) + "|" + Credits(spent) + "|" +
                            (left < 0 ? "-" + Credits(static_cast<uint32_t>(-left)) : Credits(static_cast<uint32_t>(left))));
 }
 

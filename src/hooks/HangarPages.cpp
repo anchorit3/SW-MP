@@ -14,7 +14,7 @@ namespace swmp::lobby {
 namespace {
 
 constexpr size_t kShopTiles = 15;
-constexpr size_t kGearTiles = 8;
+constexpr size_t kStockTiles = 8;
 constexpr size_t kRosterTiles = 18;
 constexpr size_t kFilters = 5;
 constexpr size_t kSheetSlots = 9;
@@ -50,7 +50,6 @@ struct BaseView {
     std::array<gui::Picture, kMaxPilotSlots> miniPilots;
     std::array<HangarTile, kMaxPilotSlots>   hangars;
     gui::TextSlot   account;
-    gui::TextSlot   stripTitle;
     PageTab         shopTab;
     PageTab         shipTab;
     ShipSheetView   sheet;
@@ -58,12 +57,12 @@ struct BaseView {
     gui::Visibility shopFrame;
     gui::Visibility shopPanel;
     std::array<ItemTile, kShopTiles> shop;
-    std::array<ItemTile, kGearTiles> gear;
+    std::array<ItemTile, kStockTiles> stock;
     std::array<PageTab, kFilters>    filters;
     gui::Button     shopLeft;
     gui::Button     shopRight;
-    gui::Button     gearLeft;
-    gui::Button     gearRight;
+    gui::Button     stockLeft;
+    gui::Button     stockRight;
     ItemTile        infoTile;
     gui::TextSlot   infoTitle;
     gui::TextSlot   infoText;
@@ -78,70 +77,69 @@ TeamView        g_team;
 BaseView        g_base;
 size_t          g_unit = 1;
 bool            g_teamShowsShip = false;
-bool            g_baseShowsShip = false;
+bool            g_baseShowsShip = true;
 fleet::Category g_category = fleet::Category::All;
 size_t          g_shopPage = 0;
-size_t          g_gearPage = 0;
-size_t          g_shopItem = 0;
-fleet::Row      g_target{fleet::Field::Hull, fleet::kNoSlot};
+size_t          g_stockPage = 0;
+
+enum class Picked { Nothing, Offer, Stored, Mounted };
+
+struct Selection {
+    Picked       kind = Picked::Nothing;
+    fleet::Field field = fleet::Field::Hull;
+    size_t       index = 0;
+    size_t       slot = fleet::kNoSlot;
+
+    bool IsItem(Picked wanted, fleet::Field itemField, size_t itemIndex) const {
+        return kind == wanted && field == itemField && index == itemIndex;
+    }
+};
+
+Selection g_selection;
 
 template <typename Edit>
-void EditFleet(Edit edit) {
-    PlayerFleetConfig config = MpSession::GetLocalFleetConfig();
-    edit(config);
-    ApplyFleetEdit(config);
+void EditHoldings(Edit edit) {
+    fleet::Holdings holdings = CurrentHoldings();
+    edit(holdings);
+    ApplyHoldings(holdings);
 }
 
-bool HasTarget() {
-    return g_target.slot != fleet::kNoSlot;
+void ClearSelection() {
+    g_selection = Selection{};
 }
 
-void ClearTarget() {
-    g_target = {fleet::Field::Hull, fleet::kNoSlot};
+fleet::Row MountedTarget() {
+    return {g_selection.field, g_selection.kind == Picked::Mounted ? g_selection.slot : fleet::kNoSlot};
 }
 
 void SelectUnit(size_t unit) {
-    if (unit != g_unit) {
-        g_shopPage = 0;
-        g_gearPage = 0;
-        g_shopItem = 0;
-    }
     g_unit = unit;
-    ClearTarget();
+    if (g_selection.kind == Picked::Mounted) ClearSelection();
 }
 
 void SelectCategory(fleet::Category category) {
     g_category = category;
     g_shopPage = 0;
-    g_gearPage = 0;
-    g_shopItem = 0;
+    g_stockPage = 0;
 }
 
-std::vector<fleet::ShopItem> VisibleShop(const PlayerFleetConfig& config) {
-    return fleet::ShopItems(config, g_unit, g_category);
+fleet::Stock VisibleStock() {
+    fleet::Stock stock = CurrentHoldings().stock;
+    stock.erase(std::remove_if(stock.begin(), stock.end(), [](const fleet::StockItem& item) {
+                    return g_category != fleet::Category::All && g_category != fleet::CategoryOf(item.field);
+                }), stock.end());
+    return stock;
 }
 
-std::vector<fleet::Row> VisibleGear(const PlayerFleetConfig& config) {
-    std::vector<fleet::Row> rows = fleet::ModuleRows(config, g_unit);
-    rows.erase(std::remove_if(rows.begin(), rows.end(), [](const fleet::Row& row) {
-                   return g_category != fleet::Category::All && g_category != fleet::CategoryOf(row.field);
-               }), rows.end());
-    return rows;
-}
-
-void AimAt(const PlayerFleetConfig& config, fleet::Row row) {
-    if (row.slot == fleet::kNoSlot) return;
-    g_target = row;
-    if (g_category != fleet::Category::All && g_category != fleet::CategoryOf(row.field)) SelectCategory(fleet::CategoryOf(row.field));
-    const auto items = VisibleShop(config);
-    const auto first = std::find_if(items.begin(), items.end(), [&](const fleet::ShopItem& item) { return item.field == row.field; });
-    if (first == items.end()) return;
-    g_shopItem = kNothing;
-    g_shopPage = static_cast<size_t>(first - items.begin()) / kShopTiles;
-}
-
-size_t PreferredSlot(fleet::Field field) {
-    return HasTarget() && g_target.field == field ? g_target.slot : fleet::kNoSlot;
+void SelectSlot(const PlayerFleetConfig& config, fleet::Row row) {
+    const size_t mounted = fleet::ReadRow(config, g_unit, row).index;
+    if (mounted == 0) {
+        ClearSelection();
+        SelectCategory(fleet::CategoryOf(row.field));
+        return;
+    }
+    const bool again = g_selection.kind == Picked::Mounted && g_selection.field == row.field && g_selection.slot == row.slot;
+    g_selection = again ? Selection{} : Selection{Picked::Mounted, row.field, mounted, row.slot};
 }
 
 template <size_t Unit>
@@ -149,58 +147,89 @@ void __cdecl OnUnit(void*) {
     SelectUnit(Unit);
 }
 
+template <size_t Unit>
+void __cdecl OnHangar(void*) {
+    const Selection carried = g_selection;
+    SelectUnit(Unit);
+    g_baseShowsShip = true;
+    if (carried.kind == Picked::Offer) ClearSelection();
+    if (Unit == fleet::kBaseUnit || carried.kind != Picked::Stored || carried.field != fleet::Field::Hull) return;
+    EditHoldings([&](fleet::Holdings& holdings) { fleet::PlaceHullFromStock(holdings, Unit, carried.index); });
+    ClearSelection();
+}
+
 template <size_t Index>
 void __cdecl OnRoster(void*) {
-    EditFleet([](PlayerFleetConfig& config) {
-        const auto field = g_unit == fleet::kBaseUnit ? fleet::Field::Commander : fleet::Field::Pilot;
-        fleet::Assign(config, g_unit, {field, 0}, Index);
-    });
+    EditHoldings([](fleet::Holdings& holdings) { fleet::HirePilot(holdings, g_unit, Index); });
 }
 
 template <size_t Place>
-void __cdecl OnSheetSlot(void*) {
+void __cdecl OnBaseSlot(void*) {
     const PlayerFleetConfig config = MpSession::GetLocalFleetConfig();
     const fleet::Row row = ShipSheetView::RowAt(config, g_unit, Place);
-    if (row.slot != fleet::kNoSlot) SelectCategory(fleet::CategoryOf(row.field));
-    AimAt(config, row);
-    g_baseShowsShip = false;
+    if (row.slot == fleet::kNoSlot) return;
+    if (g_selection.kind != Picked::Stored || g_selection.field != row.field) {
+        SelectSlot(config, row);
+        return;
+    }
+    EditHoldings([&](fleet::Holdings& holdings) { fleet::MountFromStock(holdings, g_unit, row, g_selection.index); });
+    ClearSelection();
+}
+
+template <size_t Place>
+void __cdecl OnTeamSlot(void*) {
+    const PlayerFleetConfig config = MpSession::GetLocalFleetConfig();
+    const fleet::Row row = ShipSheetView::RowAt(config, g_unit, Place);
+    if (row.slot == fleet::kNoSlot) return;
+    ClearSelection();
+    SelectSlot(config, row);
+    SelectCategory(fleet::CategoryOf(row.field));
+    g_baseShowsShip = true;
     OpenPage(Page::Base);
 }
 
 template <size_t Index>
 void __cdecl OnShopItem(void*) {
-    g_shopItem = g_shopPage * kShopTiles + Index;
-    const auto items = VisibleShop(MpSession::GetLocalFleetConfig());
-    if (g_shopItem < items.size() && items[g_shopItem].field != g_target.field) ClearTarget();
+    const auto items = fleet::ShopItems(g_category);
+    const size_t index = g_shopPage * kShopTiles + Index;
+    if (index < items.size()) g_selection = {Picked::Offer, items[index].field, items[index].value.index};
 }
 
 template <size_t Index>
-void __cdecl OnGear(void*) {
-    const PlayerFleetConfig config = MpSession::GetLocalFleetConfig();
-    const auto rows = VisibleGear(config);
-    const size_t index = g_gearPage * kGearTiles + Index;
-    if (index < rows.size()) AimAt(config, rows[index]);
-    g_baseShowsShip = false;
+void __cdecl OnStock(void*) {
+    if (g_selection.kind == Picked::Mounted) {
+        EditHoldings([](fleet::Holdings& holdings) { fleet::Unmount(holdings, g_unit, MountedTarget()); });
+        ClearSelection();
+        return;
+    }
+    const fleet::Stock stock = VisibleStock();
+    const size_t index = g_stockPage * kStockTiles + Index;
+    if (index >= stock.size()) {
+        ClearSelection();
+        return;
+    }
+    const fleet::StockItem& item = stock[index];
+    const bool again = g_selection.IsItem(Picked::Stored, item.field, item.index);
+    g_selection = again ? Selection{} : Selection{Picked::Stored, item.field, item.index};
 }
 
 template <size_t Index>
 void __cdecl OnFilter(void*) {
     SelectCategory(static_cast<fleet::Category>(Index));
-    ClearTarget();
-    g_baseShowsShip = false;
+    if (g_selection.kind != Picked::Mounted) ClearSelection();
 }
 
 template <int Step>
 void __cdecl OnSkin(void*) {
-    EditFleet([](PlayerFleetConfig& config) {
-        if (g_unit != fleet::kBaseUnit) fleet::StepRow(config, g_unit, {fleet::Field::Skin, 0}, Step);
+    EditHoldings([](fleet::Holdings& holdings) {
+        if (g_unit != fleet::kBaseUnit) fleet::StepRow(holdings.fleet, g_unit, {fleet::Field::Skin, 0}, Step);
     });
 }
 
 template <int Step>
 void __cdecl OnBaseSkin(void*) {
     SelectUnit(fleet::kBaseUnit);
-    EditFleet([](PlayerFleetConfig& config) { fleet::StepRow(config, fleet::kBaseUnit, {fleet::Field::BaseHull, 0}, Step); });
+    EditHoldings([](fleet::Holdings& holdings) { fleet::StepRow(holdings.fleet, fleet::kBaseUnit, {fleet::Field::BaseHull, 0}, Step); });
 }
 
 template <int Step>
@@ -209,8 +238,8 @@ void __cdecl OnShopPage(void*) {
 }
 
 template <int Step>
-void __cdecl OnGearPage(void*) {
-    g_gearPage += Step;
+void __cdecl OnStockPage(void*) {
+    g_stockPage += Step;
 }
 
 template <bool ShowShip>
@@ -221,48 +250,58 @@ void __cdecl OnTeamTab(void*) {
 template <bool ShowShip>
 void __cdecl OnBaseTab(void*) {
     g_baseShowsShip = ShowShip;
+    ClearSelection();
 }
 
 void __cdecl OnLook(void*) {
-    EditFleet([](PlayerFleetConfig& config) { fleet::StepRow(config, g_unit, {fleet::Field::PilotVariant, 0}, 1); });
+    EditHoldings([](fleet::Holdings& holdings) { fleet::StepRow(holdings.fleet, g_unit, {fleet::Field::PilotVariant, 0}, 1); });
 }
 
 void __cdecl OnToggleUnit(void*) {
-    EditFleet([](PlayerFleetConfig& config) { fleet::ToggleUnit(config, g_unit); });
-    ClearTarget();
+    EditHoldings([](fleet::Holdings& holdings) { fleet::ToggleUnit(holdings, g_unit); });
+    ClearSelection();
 }
 
 void __cdecl OnAutoEquip(void*) {
     const uint32_t budget = MpSession::GetSnapshot().budgetCredits;
-    EditFleet([budget](PlayerFleetConfig& config) { fleet::AutoEquipUnit(config, g_unit, budget); });
+    EditHoldings([budget](fleet::Holdings& holdings) { fleet::AutoEquipUnit(holdings, g_unit, budget); });
+    ClearSelection();
 }
 
 void __cdecl OnStrip(void*) {
-    EditFleet([](PlayerFleetConfig& config) { fleet::StripUnit(config, g_unit); });
+    EditHoldings([](fleet::Holdings& holdings) { fleet::StripUnit(holdings, g_unit); });
+    ClearSelection();
 }
 
 void __cdecl OnStarter(void*) {
     ResetToStarterFleet();
-    ClearTarget();
+    ClearSelection();
+}
+
+bool CanAfford(const fleet::RowValue& item, uint32_t budget) {
+    return SpentCredits() + item.cost <= budget;
 }
 
 void __cdecl OnBuy(void*) {
-    const PlayerFleetConfig config = MpSession::GetLocalFleetConfig();
-    const auto items = VisibleShop(config);
-    if (g_shopItem >= items.size()) return;
-    const fleet::ShopItem item = items[g_shopItem];
-    EditFleet([&item](PlayerFleetConfig& edited) { fleet::Purchase(edited, g_unit, item, PreferredSlot(item.field)); });
-    ClearTarget();
+    if (g_selection.kind != Picked::Offer) return;
+    if (!CanAfford(fleet::DescribeItem(g_selection.field, g_selection.index), MpSession::GetSnapshot().budgetCredits)) return;
+    EditHoldings([](fleet::Holdings& holdings) { fleet::AddToStock(holdings.stock, g_selection.field, g_selection.index); });
 }
 
 void __cdecl OnSell(void*) {
-    if (!HasTarget()) return;
-    EditFleet([](PlayerFleetConfig& config) { fleet::Assign(config, g_unit, g_target, 0); });
+    if (g_selection.kind != Picked::Stored) return;
+    EditHoldings([](fleet::Holdings& holdings) { fleet::TakeFromStock(holdings.stock, g_selection.field, g_selection.index); });
+    if (fleet::CountInStock(CurrentHoldings().stock, g_selection.field, g_selection.index) == 0) ClearSelection();
 }
 
 template <size_t... I>
-std::array<gui::ClickHandler, sizeof...(I)> SheetHandlers(std::index_sequence<I...>) {
-    return {&OnSheetSlot<I>...};
+std::array<gui::ClickHandler, sizeof...(I)> TeamSlotHandlers(std::index_sequence<I...>) {
+    return {&OnTeamSlot<I>...};
+}
+
+template <size_t... I>
+std::array<gui::ClickHandler, sizeof...(I)> BaseSlotHandlers(std::index_sequence<I...>) {
+    return {&OnBaseSlot<I>...};
 }
 
 template <size_t... I>
@@ -285,7 +324,7 @@ void BindHangar(void* page) {
     g_base.hangars[Index].ship.Bind(gui::FindWidget(tile, "pHangarShip"));
     g_base.hangars[Index].pilot.Bind(gui::FindWidget(tile, "pHangarPilot"));
     gui::SetText(gui::FindWidget(tile, "pHangarNumber"), std::to_string(Index + 1));
-    gui::SetClickHandler(gui::FindWidget(tile, "pHangarButton"), &OnUnit<Index + 1>);
+    gui::SetClickHandler(gui::FindWidget(tile, "pHangarButton"), &OnHangar<Index + 1>);
     void* mini = gui::FindWidget(page, ("pMini" + suffix).c_str());
     g_base.miniPilots[Index].Bind(gui::FindWidget(mini, "pMiniImage"));
 }
@@ -301,8 +340,8 @@ void BindShop(void* page, std::index_sequence<I...>) {
 }
 
 template <size_t... I>
-void BindGear(void* page, std::index_sequence<I...>) {
-    (g_base.gear[I].Bind(gui::FindWidget(page, ("pGear" + std::to_string(I)).c_str()), &OnGear<I>), ...);
+void BindStock(void* page, std::index_sequence<I...>) {
+    (g_base.stock[I].Bind(gui::FindWidget(page, ("pGear" + std::to_string(I)).c_str()), &OnStock<I>), ...);
 }
 
 template <size_t... I>
@@ -346,72 +385,60 @@ void ShowItemDetails(const fleet::ShopItem& item) {
                          count(Text::Rockets, hull.rockets) + count(Text::Systems, hull.systems));
 }
 
-void ShowInfo(const PlayerFleetConfig& config, const std::vector<fleet::ShopItem>& items, uint32_t budget) {
-    const bool offered = g_shopItem < items.size();
-    const fleet::RowValue mounted = HasTarget() ? fleet::ReadRow(config, g_unit, g_target) : fleet::RowValue{};
-    const bool owned = !offered && HasTarget() && mounted.index != 0;
+void ShowInfo(uint32_t budget) {
+    const bool offered = g_selection.kind == Picked::Offer;
+    const bool stored = g_selection.kind == Picked::Stored;
     g_base.buy.SetVisible(offered);
-    g_base.sell.SetVisible(owned);
-    if (offered) {
-        const fleet::ShopItem& item = items[g_shopItem];
-        const uint32_t after = fleet::CostAfterPurchase(config, g_unit, item, PreferredSlot(item.field));
-        g_base.infoTile.ShowItem(item.field, item.value, false, kColorStd);
-        g_base.buy.SetEnabled(after <= budget);
-        ShowItemDetails(item);
-    } else if (owned) {
-        g_base.infoTile.ShowItem(g_target.field, mounted, false, kColorStd);
-        ShowItemDetails({g_target.field, mounted});
-    } else {
+    g_base.sell.SetVisible(stored);
+    if (!offered && !stored) {
         g_base.infoTile.Hide();
-        g_base.infoTitle.Set(HasTarget() ? FieldName(g_target.field) : "");
-        g_base.infoText.Set(Tr(HasTarget() ? Text::PickModule : Text::ShopHint));
+        g_base.infoTitle.Set("");
+        g_base.infoText.Set(Tr(Text::ShopHint));
         g_base.infoNames.Set("");
         g_base.infoValues.Set("");
         g_base.infoSlots.Set("");
+        return;
     }
+    const fleet::ShopItem item{g_selection.field, fleet::DescribeItem(g_selection.field, g_selection.index)};
+    g_base.infoTile.ShowItem(item.field, item.value, false, kColorStd);
+    g_base.buy.SetEnabled(CanAfford(item.value, budget));
+    ShowItemDetails(item);
 }
 
-void ShowShop(const PlayerFleetConfig& config, const std::vector<fleet::ShopItem>& items, uint32_t budget) {
-    const size_t pages = (std::max<size_t>)(1, (items.size() + kShopTiles - 1) / kShopTiles);
-    g_shopPage = (std::min)(g_shopPage, pages - 1);
-    g_base.shopLeft.SetEnabled(g_shopPage > 0);
-    g_base.shopRight.SetEnabled(g_shopPage + 1 < pages);
+size_t ClampPage(size_t& page, size_t items, size_t tiles, gui::Button& left, gui::Button& right) {
+    const size_t pages = (std::max<size_t>)(1, (items + tiles - 1) / tiles);
+    page = (std::min)(page, pages - 1);
+    left.SetEnabled(page > 0);
+    right.SetEnabled(page + 1 < pages);
+    return page * tiles;
+}
+
+void ShowShop(uint32_t budget) {
+    const auto items = fleet::ShopItems(g_category);
+    const size_t first = ClampPage(g_shopPage, items.size(), kShopTiles, g_base.shopLeft, g_base.shopRight);
     for (size_t i = 0; i < kShopTiles; ++i) {
-        const size_t index = g_shopPage * kShopTiles + i;
-        if (index >= items.size()) {
-            g_base.shop[i].Hide();
+        if (first + i >= items.size()) {
+            g_base.shop[i].ShowBlank();
             continue;
         }
-        const fleet::ShopItem& item = items[index];
-        const bool affordable = fleet::CostAfterPurchase(config, g_unit, item, PreferredSlot(item.field)) <= budget;
-        g_base.shop[i].ShowItem(item.field, item.value, index == g_shopItem, affordable ? kColorStd : kColorRed);
+        const fleet::ShopItem& item = items[first + i];
+        g_base.shop[i].ShowItem(item.field, item.value, g_selection.IsItem(Picked::Offer, item.field, item.value.index),
+                                CanAfford(item.value, budget) ? kColorStd : kColorRed);
     }
 }
 
-std::string UnitName(const PlayerFleetConfig& config) {
-    return g_unit == fleet::kBaseUnit ? Tr(Text::Mothership) : HullName(HullOf(config, g_unit));
-}
-
-void ShowGear(const PlayerFleetConfig& config) {
-    const auto rows = VisibleGear(config);
-    const size_t pages = (std::max<size_t>)(1, (rows.size() + kGearTiles - 1) / kGearTiles);
-    g_gearPage = (std::min)(g_gearPage, pages - 1);
-    g_base.gearLeft.SetEnabled(g_gearPage > 0);
-    g_base.gearRight.SetEnabled(g_gearPage + 1 < pages);
-    for (size_t i = 0; i < kGearTiles; ++i) {
-        const size_t index = g_gearPage * kGearTiles + i;
-        if (index >= rows.size()) {
-            g_base.gear[i].Hide();
+void ShowStock() {
+    const fleet::Stock stock = VisibleStock();
+    const size_t first = ClampPage(g_stockPage, stock.size(), kStockTiles, g_base.stockLeft, g_base.stockRight);
+    for (size_t i = 0; i < kStockTiles; ++i) {
+        if (first + i >= stock.size()) {
+            g_base.stock[i].ShowBlank();
             continue;
         }
-        const fleet::Row row = rows[index];
-        const fleet::RowValue value = fleet::ReadRow(config, g_unit, row);
-        const bool selected = row.field == g_target.field && row.slot == g_target.slot;
-        if (value.index == 0) {
-            g_base.gear[i].ShowEmpty(row.field, selected);
-        } else {
-            g_base.gear[i].ShowItem(row.field, value, selected, kColorStd);
-        }
+        const fleet::StockItem& item = stock[first + i];
+        g_base.stock[i].ShowItem(item.field, fleet::DescribeItem(item.field, item.index),
+                                 g_selection.IsItem(Picked::Stored, item.field, item.index), kColorStd, !g_baseShowsShip);
+        g_base.stock[i].SetCount(item.count);
     }
 }
 
@@ -428,7 +455,7 @@ void BindTeamPage(void* window) {
     g_team.rosterTitle.Bind(gui::FindWidget(page, "pRosterTitle"));
     g_team.pilotsTab.Bind(page, "pTabPilots", &OnTeamTab<false>);
     g_team.shipTab.Bind(page, "pTabTeamShip", &OnTeamTab<true>);
-    g_team.sheet.Bind(page, "pTeamSheet", SheetHandlers(std::make_index_sequence<kSheetSlots>()));
+    g_team.sheet.Bind(page, "pTeamSheet", TeamSlotHandlers(std::make_index_sequence<kSheetSlots>()));
     g_team.rosterPanel.Bind(gui::FindWidget(page, "pRoster"));
     g_team.look.Bind(gui::FindWidget(page, "pLook"), &OnLook);
     g_team.toggle.Bind(gui::FindWidget(page, "pToggleUnit"), &OnToggleUnit);
@@ -456,7 +483,7 @@ void UpdateTeamPage(const PlayerFleetConfig& config) {
     g_team.rosterPanel.Set(!g_teamShowsShip);
     g_team.sheet.SetVisible(g_teamShowsShip);
     if (g_teamShowsShip) {
-        g_team.sheet.Show(config, g_unit, g_target);
+        g_team.sheet.Show(config, g_unit, {fleet::Field::Hull, fleet::kNoSlot});
         g_team.skinLeft.Set(active && !isBase);
         g_team.skinRight.Set(active && !isBase);
         return;
@@ -485,28 +512,27 @@ void BindBasePage(void* window) {
     gui::SetPanelColor(selection, kColorSelected);
     g_base.mothershipSelection.Bind(selection);
     g_base.mothership.Bind(gui::FindWidget(page, "pMothershipImage"));
-    gui::SetClickHandler(gui::FindWidget(page, "pMothershipButton"), &OnUnit<fleet::kBaseUnit>);
+    gui::SetClickHandler(gui::FindWidget(page, "pMothershipButton"), &OnHangar<fleet::kBaseUnit>);
     gui::SetClickHandler(gui::FindWidget(page, "pBaseSkinLeft"), &OnBaseSkin<-1>);
     gui::SetClickHandler(gui::FindWidget(page, "pBaseSkinRight"), &OnBaseSkin<1>);
     BindHangars(page, std::make_index_sequence<kMaxPilotSlots>());
     g_base.account.Bind(gui::FindWidget(page, "pAccount"));
-    g_base.stripTitle.Bind(gui::FindWidget(page, "pStripTitle"));
     gui::SetClickHandler(gui::FindWidget(page, "pAutoEquip"), &OnAutoEquip);
     gui::SetClickHandler(gui::FindWidget(page, "pStrip"), &OnStrip);
     gui::SetClickHandler(gui::FindWidget(page, "pStarter"), &OnStarter);
     g_base.shopTab.Bind(page, "pTabShop", &OnBaseTab<false>);
     g_base.shipTab.Bind(page, "pTabShip", &OnBaseTab<true>);
-    g_base.sheet.Bind(page, "pBaseSheet", SheetHandlers(std::make_index_sequence<kSheetSlots>()));
+    g_base.sheet.Bind(page, "pBaseSheet", BaseSlotHandlers(std::make_index_sequence<kSheetSlots>()));
     g_base.sheetFrame.Bind(gui::FindWidget(page, "pSheetFrame"));
     g_base.shopFrame.Bind(gui::FindWidget(page, "pShopFrame"));
     g_base.shopPanel.Bind(gui::FindWidget(page, "pShop"));
     BindShop(page, std::make_index_sequence<kShopTiles>());
-    BindGear(page, std::make_index_sequence<kGearTiles>());
+    BindStock(page, std::make_index_sequence<kStockTiles>());
     BindFilters(page, std::make_index_sequence<kFilters>());
     g_base.shopLeft.Bind(gui::FindWidget(page, "pShopPageLeft"), &OnShopPage<-1>);
     g_base.shopRight.Bind(gui::FindWidget(page, "pShopPageRight"), &OnShopPage<1>);
-    g_base.gearLeft.Bind(gui::FindWidget(page, "pGearPageLeft"), &OnGearPage<-1>);
-    g_base.gearRight.Bind(gui::FindWidget(page, "pGearPageRight"), &OnGearPage<1>);
+    g_base.stockLeft.Bind(gui::FindWidget(page, "pGearPageLeft"), &OnStockPage<-1>);
+    g_base.stockRight.Bind(gui::FindWidget(page, "pGearPageRight"), &OnStockPage<1>);
     void* infoTile = gui::FindWidget(page, "pInfoTile");
     g_base.infoTile.Bind(infoTile, nullptr);
     gui::SetVisible(gui::FindWidget(infoTile, "pTileButton"), false);
@@ -537,14 +563,13 @@ void UpdateBasePage(const PlayerFleetConfig& config, const SessionSnapshot& sess
         ShowPilotPicture(g_base.miniPilots[i], config, i + 1);
         g_base.hangars[i].selection.Set(g_unit == i + 1);
     }
-    const uint32_t spent = ComputeFleetCost(config);
+    const uint32_t spent = SpentCredits();
     const bool over = spent > session.budgetCredits;
     g_base.account.Set((over ? "-" : "") + std::to_string(over ? spent - session.budgetCredits : session.budgetCredits - spent),
                        over ? kColorRed : kColorStd);
 
     for (size_t i = 0; i < kFilters; ++i) g_base.filters[i].SetActive(static_cast<size_t>(g_category) == i);
-    g_base.stripTitle.Set(fleet::IsUnitActive(config, g_unit) ? UnitName(config) : "");
-    ShowGear(config);
+    ShowStock();
     g_base.shopTab.SetActive(!g_baseShowsShip);
     g_base.shipTab.SetActive(g_baseShowsShip);
     g_base.sheetFrame.Set(g_baseShowsShip);
@@ -552,12 +577,11 @@ void UpdateBasePage(const PlayerFleetConfig& config, const SessionSnapshot& sess
     g_base.shopPanel.Set(!g_baseShowsShip);
     g_base.sheet.SetVisible(g_baseShowsShip);
     if (g_baseShowsShip) {
-        g_base.sheet.Show(config, g_unit, g_target);
+        g_base.sheet.Show(config, g_unit, MountedTarget());
         return;
     }
-    const auto items = VisibleShop(config);
-    ShowShop(config, items, session.budgetCredits);
-    ShowInfo(config, items, session.budgetCredits);
+    ShowShop(session.budgetCredits);
+    ShowInfo(session.budgetCredits);
 }
 
 }

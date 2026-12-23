@@ -897,7 +897,7 @@ width=800
 height=120
 texture=inventory_panel
 stretch=1
-child=21
+child=20
 object1=pGearPageLeft
 object2=pGearPageRight
 object3=pFilter0
@@ -910,15 +910,14 @@ object9=pFilter3
 object10=pFilter3On
 object11=pFilter4
 object12=pFilter4On
-object13=pStripTitle
-object14=pGear0
-object15=pGear1
-object16=pGear2
-object17=pGear3
-object18=pGear4
-object19=pGear5
-object20=pGear6
-object21=pGear7
+object13=pGear0
+object14=pGear1
+object15=pGear2
+object16=pGear3
+object17=pGear4
+object18=pGear5
+object19=pGear6
+object20=pGear7
 
 [pGear7]
 class=GUIPanel
@@ -926,13 +925,14 @@ left=667
 top=32
 width=82
 height=82
-child=6
+child=7
 object1=pTileFon
 object2=pTileSel
 object3=pTileImage
 object4=pTileFrame
 object5=pTilePrice
-object6=pTileButton
+object6=pTileCount
+object7=pTileButton
 
 [pGear6]
 class=GUIPanel
@@ -940,13 +940,14 @@ left=579
 top=32
 width=82
 height=82
-child=6
+child=7
 object1=pTileFon
 object2=pTileSel
 object3=pTileImage
 object4=pTileFrame
 object5=pTilePrice
-object6=pTileButton
+object6=pTileCount
+object7=pTileButton
 
 [pGear5]
 class=GUIPanel
@@ -954,13 +955,14 @@ left=491
 top=32
 width=82
 height=82
-child=6
+child=7
 object1=pTileFon
 object2=pTileSel
 object3=pTileImage
 object4=pTileFrame
 object5=pTilePrice
-object6=pTileButton
+object6=pTileCount
+object7=pTileButton
 
 [pGear4]
 class=GUIPanel
@@ -968,13 +970,14 @@ left=403
 top=32
 width=82
 height=82
-child=6
+child=7
 object1=pTileFon
 object2=pTileSel
 object3=pTileImage
 object4=pTileFrame
 object5=pTilePrice
-object6=pTileButton
+object6=pTileCount
+object7=pTileButton
 
 [pGear3]
 class=GUIPanel
@@ -982,13 +985,14 @@ left=315
 top=32
 width=82
 height=82
-child=6
+child=7
 object1=pTileFon
 object2=pTileSel
 object3=pTileImage
 object4=pTileFrame
 object5=pTilePrice
-object6=pTileButton
+object6=pTileCount
+object7=pTileButton
 
 [pGear2]
 class=GUIPanel
@@ -996,13 +1000,14 @@ left=227
 top=32
 width=82
 height=82
-child=6
+child=7
 object1=pTileFon
 object2=pTileSel
 object3=pTileImage
 object4=pTileFrame
 object5=pTilePrice
-object6=pTileButton
+object6=pTileCount
+object7=pTileButton
 
 [pGear1]
 class=GUIPanel
@@ -1010,13 +1015,14 @@ left=139
 top=32
 width=82
 height=82
-child=6
+child=7
 object1=pTileFon
 object2=pTileSel
 object3=pTileImage
 object4=pTileFrame
 object5=pTilePrice
-object6=pTileButton
+object6=pTileCount
+object7=pTileButton
 
 [pGear0]
 class=GUIPanel
@@ -1024,25 +1030,14 @@ left=51
 top=32
 width=82
 height=82
-child=6
+child=7
 object1=pTileFon
 object2=pTileSel
 object3=pTileImage
 object4=pTileFrame
 object5=pTilePrice
-object6=pTileButton
-
-[pStripTitle]
-class=GUIText
-caption=...
-fontsize=10
-left=630
-top=4
-width=120
-height=20
-aligment=ALH_RIGHT ALV_TOP
-fontname=int01
-fontcolor=IntStd
+object6=pTileCount
+object7=pTileButton
 
 [pFilter4On]
 class=GUIButton
@@ -1577,13 +1572,14 @@ left=0
 top=0
 width=82
 height=82
-child=6
+child=7
 object1=pTileFon
 object2=pTileSel
 object3=pTileImage
 object4=pTileFrame
 object5=pTilePrice
-object6=pTileButton
+object6=pTileCount
+object7=pTileButton
 
 [pShopPageRight]
 class=GUIButton
@@ -1623,13 +1619,14 @@ left=397
 top=206
 width=82
 height=82
-child=6
+child=7
 object1=pTileFon
 object2=pTileSel
 object3=pTileImage
 object4=pTileFrame
 object5=pTilePrice
-object6=pTileButton
+object6=pTileCount
+object7=pTileButton
 
 [pShopItem13]
 class=GUIPanel
@@ -1637,13 +1634,14 @@ left=309
 top=206
 width=82
 height=82
-child=6
+child=7
 object1=pTileFon
 object2=pTileSel
 object3=pTileImage
 object4=pTileFrame
 object5=pTilePrice
-object6=pTileButton
+object6=pTileCount
+object7=pTileButton
 
 [pShopItem12]
 class=GUIPanel
@@ -1651,13 +1649,14 @@ left=221
 top=206
 width=82
 height=82
-child=6
+child=7
 object1=pTileFon
 object2=pTileSel
 object3=pTileImage
 object4=pTileFrame
 object5=pTilePrice
-object6=pTileButton
+object6=pTileCount
+object7=pTileButton
 
 [pShopItem11]
 class=GUIPanel
@@ -1665,13 +1664,14 @@ left=133
 top=206
 width=82
 height=82
-child=6
+child=7
 object1=pTileFon
 object2=pTileSel
 object3=pTileImage
 object4=pTileFrame
 object5=pTilePrice
-object6=pTileButton
+object6=pTileCount
+object7=pTileButton
 
 [pShopItem10]
 class=GUIPanel
@@ -1679,13 +1679,14 @@ left=45
 top=206
 width=82
 height=82
-child=6
+child=7
 object1=pTileFon
 object2=pTileSel
 object3=pTileImage
 object4=pTileFrame
 object5=pTilePrice
-object6=pTileButton
+object6=pTileCount
+object7=pTileButton
 
 [pShopItem9]
 class=GUIPanel
@@ -1693,13 +1694,14 @@ left=397
 top=118
 width=82
 height=82
-child=6
+child=7
 object1=pTileFon
 object2=pTileSel
 object3=pTileImage
 object4=pTileFrame
 object5=pTilePrice
-object6=pTileButton
+object6=pTileCount
+object7=pTileButton
 
 [pShopItem8]
 class=GUIPanel
@@ -1707,13 +1709,14 @@ left=309
 top=118
 width=82
 height=82
-child=6
+child=7
 object1=pTileFon
 object2=pTileSel
 object3=pTileImage
 object4=pTileFrame
 object5=pTilePrice
-object6=pTileButton
+object6=pTileCount
+object7=pTileButton
 
 [pShopItem7]
 class=GUIPanel
@@ -1721,13 +1724,14 @@ left=221
 top=118
 width=82
 height=82
-child=6
+child=7
 object1=pTileFon
 object2=pTileSel
 object3=pTileImage
 object4=pTileFrame
 object5=pTilePrice
-object6=pTileButton
+object6=pTileCount
+object7=pTileButton
 
 [pShopItem6]
 class=GUIPanel
@@ -1735,13 +1739,14 @@ left=133
 top=118
 width=82
 height=82
-child=6
+child=7
 object1=pTileFon
 object2=pTileSel
 object3=pTileImage
 object4=pTileFrame
 object5=pTilePrice
-object6=pTileButton
+object6=pTileCount
+object7=pTileButton
 
 [pShopItem5]
 class=GUIPanel
@@ -1749,13 +1754,14 @@ left=45
 top=118
 width=82
 height=82
-child=6
+child=7
 object1=pTileFon
 object2=pTileSel
 object3=pTileImage
 object4=pTileFrame
 object5=pTilePrice
-object6=pTileButton
+object6=pTileCount
+object7=pTileButton
 
 [pShopItem4]
 class=GUIPanel
@@ -1763,13 +1769,14 @@ left=397
 top=30
 width=82
 height=82
-child=6
+child=7
 object1=pTileFon
 object2=pTileSel
 object3=pTileImage
 object4=pTileFrame
 object5=pTilePrice
-object6=pTileButton
+object6=pTileCount
+object7=pTileButton
 
 [pShopItem3]
 class=GUIPanel
@@ -1777,13 +1784,14 @@ left=309
 top=30
 width=82
 height=82
-child=6
+child=7
 object1=pTileFon
 object2=pTileSel
 object3=pTileImage
 object4=pTileFrame
 object5=pTilePrice
-object6=pTileButton
+object6=pTileCount
+object7=pTileButton
 
 [pShopItem2]
 class=GUIPanel
@@ -1791,13 +1799,14 @@ left=221
 top=30
 width=82
 height=82
-child=6
+child=7
 object1=pTileFon
 object2=pTileSel
 object3=pTileImage
 object4=pTileFrame
 object5=pTilePrice
-object6=pTileButton
+object6=pTileCount
+object7=pTileButton
 
 [pShopItem1]
 class=GUIPanel
@@ -1805,13 +1814,14 @@ left=133
 top=30
 width=82
 height=82
-child=6
+child=7
 object1=pTileFon
 object2=pTileSel
 object3=pTileImage
 object4=pTileFrame
 object5=pTilePrice
-object6=pTileButton
+object6=pTileCount
+object7=pTileButton
 
 [pShopItem0]
 class=GUIPanel
@@ -1819,13 +1829,14 @@ left=45
 top=30
 width=82
 height=82
-child=6
+child=7
 object1=pTileFon
 object2=pTileSel
 object3=pTileImage
 object4=pTileFrame
 object5=pTilePrice
-object6=pTileButton
+object6=pTileCount
+object7=pTileButton
 
 [pTileButton]
 class=GUIButton
@@ -1839,6 +1850,18 @@ hilight_texture=white_ramka
 hilight_color=IntStd
 down_texture=white_ramka
 down_color=White
+
+[pTileCount]
+class=GUIText
+caption=...
+fontsize=10
+left=0
+top=62
+width=76
+height=18
+aligment=ALH_RIGHT ALV_TOP
+fontname=int01b
+fontcolor=IntStd
 
 [pTilePrice]
 class=GUIText
@@ -2148,13 +2171,14 @@ left=0
 top=0
 width=82
 height=82
-child=6
+child=7
 object1=pTileFon
 object2=pTileSel
 object3=pTileImage
 object4=pTileFrame
 object5=pTilePrice
-object6=pTileButton
+object6=pTileCount
+object7=pTileButton
 
 [pBaseSheetSlot7]
 class=GUIPanel
@@ -2162,13 +2186,14 @@ left=0
 top=0
 width=82
 height=82
-child=6
+child=7
 object1=pTileFon
 object2=pTileSel
 object3=pTileImage
 object4=pTileFrame
 object5=pTilePrice
-object6=pTileButton
+object6=pTileCount
+object7=pTileButton
 
 [pBaseSheetSlot6]
 class=GUIPanel
@@ -2176,13 +2201,14 @@ left=0
 top=0
 width=82
 height=82
-child=6
+child=7
 object1=pTileFon
 object2=pTileSel
 object3=pTileImage
 object4=pTileFrame
 object5=pTilePrice
-object6=pTileButton
+object6=pTileCount
+object7=pTileButton
 
 [pBaseSheetSlot5]
 class=GUIPanel
@@ -2190,13 +2216,14 @@ left=0
 top=0
 width=82
 height=82
-child=6
+child=7
 object1=pTileFon
 object2=pTileSel
 object3=pTileImage
 object4=pTileFrame
 object5=pTilePrice
-object6=pTileButton
+object6=pTileCount
+object7=pTileButton
 
 [pBaseSheetSlot4]
 class=GUIPanel
@@ -2204,13 +2231,14 @@ left=0
 top=0
 width=82
 height=82
-child=6
+child=7
 object1=pTileFon
 object2=pTileSel
 object3=pTileImage
 object4=pTileFrame
 object5=pTilePrice
-object6=pTileButton
+object6=pTileCount
+object7=pTileButton
 
 [pBaseSheetSlot3]
 class=GUIPanel
@@ -2218,13 +2246,14 @@ left=0
 top=0
 width=82
 height=82
-child=6
+child=7
 object1=pTileFon
 object2=pTileSel
 object3=pTileImage
 object4=pTileFrame
 object5=pTilePrice
-object6=pTileButton
+object6=pTileCount
+object7=pTileButton
 
 [pBaseSheetSlot2]
 class=GUIPanel
@@ -2232,13 +2261,14 @@ left=0
 top=0
 width=82
 height=82
-child=6
+child=7
 object1=pTileFon
 object2=pTileSel
 object3=pTileImage
 object4=pTileFrame
 object5=pTilePrice
-object6=pTileButton
+object6=pTileCount
+object7=pTileButton
 
 [pBaseSheetSlot1]
 class=GUIPanel
@@ -2246,13 +2276,14 @@ left=0
 top=0
 width=82
 height=82
-child=6
+child=7
 object1=pTileFon
 object2=pTileSel
 object3=pTileImage
 object4=pTileFrame
 object5=pTilePrice
-object6=pTileButton
+object6=pTileCount
+object7=pTileButton
 
 [pBaseSheetSlot0]
 class=GUIPanel
@@ -2260,13 +2291,14 @@ left=0
 top=0
 width=82
 height=82
-child=6
+child=7
 object1=pTileFon
 object2=pTileSel
 object3=pTileImage
 object4=pTileFrame
 object5=pTilePrice
-object6=pTileButton
+object6=pTileCount
+object7=pTileButton
 
 [pBaseSheetValues2]
 class=GUIText
@@ -3635,13 +3667,14 @@ left=0
 top=0
 width=82
 height=82
-child=6
+child=7
 object1=pTileFon
 object2=pTileSel
 object3=pTileImage
 object4=pTileFrame
 object5=pTilePrice
-object6=pTileButton
+object6=pTileCount
+object7=pTileButton
 
 [pTeamSheetSlot7]
 class=GUIPanel
@@ -3649,13 +3682,14 @@ left=0
 top=0
 width=82
 height=82
-child=6
+child=7
 object1=pTileFon
 object2=pTileSel
 object3=pTileImage
 object4=pTileFrame
 object5=pTilePrice
-object6=pTileButton
+object6=pTileCount
+object7=pTileButton
 
 [pTeamSheetSlot6]
 class=GUIPanel
@@ -3663,13 +3697,14 @@ left=0
 top=0
 width=82
 height=82
-child=6
+child=7
 object1=pTileFon
 object2=pTileSel
 object3=pTileImage
 object4=pTileFrame
 object5=pTilePrice
-object6=pTileButton
+object6=pTileCount
+object7=pTileButton
 
 [pTeamSheetSlot5]
 class=GUIPanel
@@ -3677,13 +3712,14 @@ left=0
 top=0
 width=82
 height=82
-child=6
+child=7
 object1=pTileFon
 object2=pTileSel
 object3=pTileImage
 object4=pTileFrame
 object5=pTilePrice
-object6=pTileButton
+object6=pTileCount
+object7=pTileButton
 
 [pTeamSheetSlot4]
 class=GUIPanel
@@ -3691,13 +3727,14 @@ left=0
 top=0
 width=82
 height=82
-child=6
+child=7
 object1=pTileFon
 object2=pTileSel
 object3=pTileImage
 object4=pTileFrame
 object5=pTilePrice
-object6=pTileButton
+object6=pTileCount
+object7=pTileButton
 
 [pTeamSheetSlot3]
 class=GUIPanel
@@ -3705,13 +3742,14 @@ left=0
 top=0
 width=82
 height=82
-child=6
+child=7
 object1=pTileFon
 object2=pTileSel
 object3=pTileImage
 object4=pTileFrame
 object5=pTilePrice
-object6=pTileButton
+object6=pTileCount
+object7=pTileButton
 
 [pTeamSheetSlot2]
 class=GUIPanel
@@ -3719,13 +3757,14 @@ left=0
 top=0
 width=82
 height=82
-child=6
+child=7
 object1=pTileFon
 object2=pTileSel
 object3=pTileImage
 object4=pTileFrame
 object5=pTilePrice
-object6=pTileButton
+object6=pTileCount
+object7=pTileButton
 
 [pTeamSheetSlot1]
 class=GUIPanel
@@ -3733,13 +3772,14 @@ left=0
 top=0
 width=82
 height=82
-child=6
+child=7
 object1=pTileFon
 object2=pTileSel
 object3=pTileImage
 object4=pTileFrame
 object5=pTilePrice
-object6=pTileButton
+object6=pTileCount
+object7=pTileButton
 
 [pTeamSheetSlot0]
 class=GUIPanel
@@ -3747,13 +3787,14 @@ left=0
 top=0
 width=82
 height=82
-child=6
+child=7
 object1=pTileFon
 object2=pTileSel
 object3=pTileImage
 object4=pTileFrame
 object5=pTilePrice
-object6=pTileButton
+object6=pTileCount
+object7=pTileButton
 
 [pTeamSheetPicture]
 class=GUIPanel

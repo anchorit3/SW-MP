@@ -33,8 +33,10 @@ void ProfileSurvivesRoundTrip() {
     saved.budgetCredits = 600000;
     saved.mode = ArenaPreset::DuelCustomHangar;
     saved.hasCustomFleet = true;
-    saved.fleet = MakeStarterFleet(600000, true);
-    fleet::StepRow(saved.fleet, 2, {fleet::Field::Skin, 0}, 1);
+    saved.holdings.fleet = MakeStarterFleet(600000, true);
+    assert(fleet::AddToStock(saved.holdings.stock, fleet::Field::BigGun, 3, 12));
+    assert(fleet::AddToStock(saved.holdings.stock, fleet::Field::Hull, 0));
+    fleet::StepRow(saved.holdings.fleet, 2, {fleet::Field::Skin, 0}, 1);
     assert(SaveLobbyProfile(path, saved));
 
     LobbyProfile loaded;
@@ -45,7 +47,10 @@ void ProfileSurvivesRoundTrip() {
     assert(loaded.budgetCredits == saved.budgetCredits);
     assert(loaded.mode == saved.mode);
     assert(loaded.hasCustomFleet);
-    assert(std::memcmp(&loaded.fleet, &saved.fleet, sizeof(saved.fleet)) == 0);
+    assert(std::memcmp(&loaded.holdings.fleet, &saved.holdings.fleet, sizeof(PlayerFleetConfig)) == 0);
+    assert(loaded.holdings.stock.size() == 2);
+    assert(loaded.holdings.stock[0].field == fleet::Field::Hull);
+    assert(fleet::CountInStock(loaded.holdings.stock, fleet::Field::BigGun, 3) == 12);
 
     saved.hasCustomFleet = false;
     assert(SaveLobbyProfile(path, saved));
@@ -112,19 +117,25 @@ void SteppingWrapsAndComesBack() {
 }
 
 void UnitActionsRespectBudget() {
-    PlayerFleetConfig fleet = MakeStarterFleet(kDefaultBudgetCredits);
-    fleet::ToggleUnit(fleet, 3);
-    assert(!fleet::IsUnitActive(fleet, 3));
-    assert(fleet::RowsForUnit(fleet, 3).empty());
-    assert(fleet::UnitCost(fleet, 3) == 0);
-    fleet::ToggleUnit(fleet, fleet::kBaseUnit);
-    assert(fleet::IsUnitActive(fleet, fleet::kBaseUnit));
+    fleet::Holdings holdings{MakeStarterFleet(kDefaultBudgetCredits), {}};
+    const uint32_t before = fleet::TotalCost(holdings);
+    const uint32_t pilotCost = GetFighterPilotSpecSafe(holdings.fleet.pilots[2].pilotIdx).cost;
+    fleet::ToggleUnit(holdings, 3);
+    assert(!fleet::IsUnitActive(holdings.fleet, 3));
+    assert(fleet::RowsForUnit(holdings.fleet, 3).empty());
+    assert(fleet::UnitCost(holdings.fleet, 3) == 0);
+    assert(fleet::TotalCost(holdings) == before - pilotCost);
+    fleet::ToggleUnit(holdings, 3);
+    assert(fleet::IsUnitActive(holdings.fleet, 3));
+    assert(fleet::TotalCost(holdings) == before);
+    fleet::ToggleUnit(holdings, fleet::kBaseUnit);
+    assert(fleet::IsUnitActive(holdings.fleet, fleet::kBaseUnit));
 
-    fleet::StripUnit(fleet, 1);
-    assert(ComputePilotModulesCost(fleet.pilots[0]) == 0);
-    fleet::AutoEquipUnit(fleet, 1, kDefaultBudgetCredits);
-    assert(ComputePilotModulesCost(fleet.pilots[0]) > 0);
-    assert(ComputeFleetCost(fleet) <= kDefaultBudgetCredits);
+    fleet::StripUnit(holdings, 1);
+    assert(ComputePilotModulesCost(holdings.fleet.pilots[0]) == 0);
+    assert(fleet::TotalCost(holdings) == before);
+    fleet::AutoEquipUnit(holdings, 1, kDefaultBudgetCredits);
+    assert(fleet::TotalCost(holdings) <= kDefaultBudgetCredits);
 }
 
 size_t CountSlots(const art::ShipSheet& sheet, fleet::Field field) {
@@ -154,49 +165,73 @@ void EveryHullHasASheetWithAllItsSlots() {
     assert(art::BaseImage("Mothership_tri") == "MP_Mship_Tri");
 }
 
-void EveryShopItemHasAnImageAndCanBeBought() {
-    const PlayerFleetConfig original = MakeStarterFleet(kMaxBudgetCredits);
-    for (size_t unit = 0; unit < fleet::kUnitCount; ++unit) {
-        for (const fleet::ShopItem& item : fleet::ShopItems(original, unit, fleet::Category::All)) {
-            if (fleet::IsModuleField(item.field)) assert(!art::ModuleImage(item.value.xmlName).empty());
-            PlayerFleetConfig fleet = original;
-            fleet::Purchase(fleet, unit, item, fleet::kNoSlot);
-            assert(ComputeFleetCost(fleet) == fleet::CostAfterPurchase(original, unit, item, fleet::kNoSlot));
-            bool owned = false;
-            for (const fleet::Row row : fleet::RowsForUnit(fleet, unit)) {
-                owned |= row.field == item.field && fleet::ReadRow(fleet, unit, row).index == item.value.index;
-            }
-            assert(owned);
-        }
+void EveryShopItemHasAnImageAndStacksInTheStock() {
+    fleet::Stock stock;
+    uint32_t cost = 0;
+    const auto items = fleet::ShopItems(fleet::Category::All);
+    for (const fleet::ShopItem& item : items) {
+        assert(!(fleet::IsModuleField(item.field) ? art::ModuleImage(item.value.xmlName) : art::HullImage(item.value.xmlName)).empty());
+        for (int copy = 0; copy < 20; ++copy) assert(fleet::AddToStock(stock, item.field, item.value.index));
+        cost += 20 * item.value.cost;
+        assert(fleet::CountInStock(stock, item.field, item.value.index) == 20);
     }
+    assert(stock.size() == items.size());
+    assert(fleet::StockCost(stock) == cost);
+    for (size_t i = 0; i < items.size(); ++i) assert(stock[i].field == items[i].field && stock[i].index == items[i].value.index);
+    assert(!fleet::AddToStock(stock, fleet::Field::BigGun, 0));
+    assert(!fleet::AddToStock(stock, fleet::Field::Pilot, 1));
+    assert(!fleet::AddToStock(stock, fleet::Field::Hull, 0, fleet::kMaxStackCount));
 }
 
-void PurchasePrefersTheChosenSlotThenAFreeOne() {
-    PlayerFleetConfig fleet = MakeStarterFleet(kDefaultBudgetCredits);
-    fleet::StripUnit(fleet, fleet::kBaseUnit);
-    const auto turrets = fleet::ShopItems(fleet, fleet::kBaseUnit, fleet::Category::Guns);
-    assert(!turrets.empty());
-    fleet::Purchase(fleet, fleet::kBaseUnit, turrets[0], 2);
-    assert(fleet.base.turrets[2] == turrets[0].value.index);
-    fleet::Purchase(fleet, fleet::kBaseUnit, turrets[1], fleet::kNoSlot);
-    assert(fleet.base.turrets[0] == turrets[1].value.index);
-    fleet::Assign(fleet, fleet::kBaseUnit, {fleet::Field::Turret, 0}, 0);
-    assert(fleet.base.turrets[0] == 0);
+void SwappedModulesReturnToTheStock() {
+    fleet::Holdings holdings{MakeStarterFleet(kDefaultBudgetCredits), {}};
+    fleet::StripUnit(holdings, fleet::kBaseUnit);
+    holdings.stock.clear();
+    const fleet::Row slot{fleet::Field::Turret, 2};
+    assert(!fleet::MountFromStock(holdings, fleet::kBaseUnit, slot, 1));
+    fleet::AddToStock(holdings.stock, fleet::Field::Turret, 1);
+    fleet::AddToStock(holdings.stock, fleet::Field::Turret, 2);
+    const uint32_t cost = fleet::TotalCost(holdings);
+    assert(fleet::MountFromStock(holdings, fleet::kBaseUnit, slot, 1));
+    assert(fleet::MountFromStock(holdings, fleet::kBaseUnit, slot, 2));
+    assert(holdings.fleet.base.turrets[2] == 2);
+    assert(fleet::CountInStock(holdings.stock, fleet::Field::Turret, 1) == 1);
+    assert(fleet::CountInStock(holdings.stock, fleet::Field::Turret, 2) == 0);
+    fleet::Unmount(holdings, fleet::kBaseUnit, slot);
+    assert(holdings.fleet.base.turrets[2] == 0);
+    assert(fleet::CountInStock(holdings.stock, fleet::Field::Turret, 2) == 1);
+    assert(fleet::TotalCost(holdings) == cost);
+    assert(!fleet::MountFromStock(holdings, 1, slot, 2));
+}
 
-    fleet::ToggleUnit(fleet, 4);
-    const auto hulls = fleet::ShopItems(fleet, 4, fleet::Category::All);
-    assert(!hulls.empty() && hulls[0].field == fleet::Field::Hull);
-    fleet::Purchase(fleet, 4, hulls[3], fleet::kNoSlot);
-    assert(fleet::IsUnitActive(fleet, 4));
-    assert(fleet.pilots[3].hullIdx == 3);
+void SwappedShipsLoseNothing() {
+    size_t hulls = 0;
+    GetHullCatalog(hulls);
+    for (size_t hull = 0; hull < hulls; ++hull) {
+        fleet::Holdings holdings{MakeStarterFleet(kMaxBudgetCredits), {}};
+        const uint8_t oldHull = holdings.fleet.pilots[0].hullIdx;
+        fleet::AddToStock(holdings.stock, fleet::Field::Hull, hull);
+        const uint32_t cost = fleet::TotalCost(holdings);
+        assert(fleet::PlaceHullFromStock(holdings, 1, hull));
+        assert(holdings.fleet.pilots[0].hullIdx == hull);
+        assert(fleet::CountInStock(holdings.stock, fleet::Field::Hull, oldHull) == 1);
+        assert(fleet::TotalCost(holdings) == cost);
+
+        fleet::ToggleUnit(holdings, 4);
+        fleet::AddToStock(holdings.stock, fleet::Field::Hull, hull);
+        assert(fleet::PlaceHullFromStock(holdings, 4, hull));
+        assert(fleet::IsUnitActive(holdings.fleet, 4));
+        assert(ComputePilotModulesCost(holdings.fleet.pilots[3]) == 0);
+    }
 }
 
 }
 
 int main() {
     EveryHullHasASheetWithAllItsSlots();
-    EveryShopItemHasAnImageAndCanBeBought();
-    PurchasePrefersTheChosenSlotThenAFreeOne();
+    EveryShopItemHasAnImageAndStacksInTheStock();
+    SwappedModulesReturnToTheStock();
+    SwappedShipsLoseNothing();
     ProfileSurvivesRoundTrip();
     InvalidValuesKeepDefaults();
     EveryUnitFitsTheEditor();

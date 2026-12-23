@@ -1,7 +1,7 @@
 #pragma once
 
 #include "../net/Protocol.h"
-#include "HangarCatalog.h"
+#include "FleetEditor.h"
 
 #include <cstdint>
 #include <string>
@@ -15,7 +15,7 @@ struct LobbyProfile {
     uint32_t          budgetCredits = kDefaultBudgetCredits;
     ArenaPreset       mode = ArenaPreset::CoopCustomHangar;
     bool              hasCustomFleet = false;
-    PlayerFleetConfig fleet{};
+    fleet::Holdings   holdings;
 };
 
 bool LoadLobbyProfile(const std::string& iniPath, LobbyProfile& profile);
