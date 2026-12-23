@@ -23,7 +23,7 @@ Star Wolves (2004) 2-player multiplayer mod: `sw_mp.dll` (x86, injected into the
 
 - Host-authoritative with mirrored sides. Host runs Fleet 1 (netId 1000-1999), client Fleet 2 (2000-2999), pirate waves 3000-3999. See `src/net/Protocol.h`.
 - `src/hooks/MpHooks.cpp`: gameplay detours at hard-coded addresses (guarded by `VerifyStarWolves1PE`) and the menu-launch spawn gate (`MenuLaunchSpawnGate`).
-- `src/hooks/LobbyScreen.cpp` (id `0x1C`) and `FleetScreen.cpp` (id `0x1D`): native screens. `GuiKit` is the only place that touches engine GUI memory, `LobbyModel` owns the profile, `src/game/FleetEditor` holds the testable fleet logic.
+- `src/hooks/LobbyScreen.cpp` (id `0x1C`): hooks and the native screen. `LobbyPages` holds the frame, Lobby and Messages pages, `HangarPages` the Team and Mothership pages, `LobbyTiles` the shared tiles, tabs and ship sheet. `mod_data/GUI/SwMpLobby.scr` is generated: edit `scripts/tools/make_lobby_scr.pl` and redirect its output there. `GuiKit` is the only place that touches engine GUI memory, `LobbyModel` owns the profile, `src/game/FleetEditor` holds the testable fleet logic.
 - Leaving a match sends `MatchLeft`; both games then return to the lobby and stay connected.
 - `scripts/tools/sw_probe.c`: injected test driver that fakes mouse and keyboard, for unattended runs.
 - `src/net/`: `MpSession` (state, `RequestHost/Connect/SetReady/LaunchCustomMatch`), ENet transport.

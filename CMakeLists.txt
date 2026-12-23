@@ -78,6 +78,7 @@ add_library(sw_mp SHARED
     src/game/FleetProfile.cpp
     src/game/HangarCatalog.cpp
     src/game/IntermissionTrade.cpp
+    src/game/ItemArt.cpp
     src/game/LobbyProfile.cpp
     src/game/MercenaryPool.cpp
     src/net/EnetTransport.cpp
@@ -85,12 +86,14 @@ add_library(sw_mp SHARED
     src/hooks/ActivePauseController.cpp
     src/hooks/CampaignHooks.cpp
     src/hooks/EscapePodHooks.cpp
-    src/hooks/FleetScreen.cpp
+    src/hooks/HangarPages.cpp
     src/hooks/FleetTransfer.cpp
     src/hooks/GuiKit.cpp
     src/hooks/LobbyModel.cpp
+    src/hooks/LobbyPages.cpp
     src/hooks/LobbyScreen.cpp
     src/hooks/LobbyText.cpp
+    src/hooks/LobbyTiles.cpp
     src/hooks/MpHooks.cpp
     src/ui/LobbyWindow.cpp
     src/ui/HangarWindow.cpp
@@ -206,6 +209,7 @@ if(NOT MINGW)
         tests/test_lobby_model.cpp
         src/game/FleetEditor.cpp
         src/game/HangarCatalog.cpp
+        src/game/ItemArt.cpp
         src/game/LobbyProfile.cpp
     )
     target_include_directories(test_lobby_model PRIVATE

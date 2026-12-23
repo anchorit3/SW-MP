@@ -33,6 +33,13 @@ constexpr uintptr_t kGetLocManager    = 0x00418670;
 constexpr uintptr_t kLocKeyCtor       = 0x00451750;
 constexpr uintptr_t kLocKeyDtor       = 0x00451770;
 constexpr uintptr_t kLocMapFind       = 0x0046AD40;
+constexpr uintptr_t kCopyColor        = 0x004075D0;
+constexpr uintptr_t kTextSegment      = 0x0047C850;
+constexpr uintptr_t kRefreshText      = 0x00475880;
+constexpr uintptr_t kLoadTexture      = 0x0046F130;
+constexpr uintptr_t kReadTextureFile  = 0x0046F860;
+constexpr uintptr_t kGetPilotManager  = 0x0048F560;
+constexpr uintptr_t kPilotTexture     = 0x004E9DC0;
 
 constexpr size_t kScreenWindow       = 0x1C;
 constexpr size_t kInterfaceScreens   = 0x8C;
@@ -52,9 +59,18 @@ constexpr size_t kLocMap             = 0x34;
 constexpr size_t kLocMapEnd          = 0x3C;
 constexpr size_t kLocValueChars      = 0x0C + kStringChars;
 constexpr size_t kMouseMessagePoint  = 0x3C / 4;
+constexpr size_t kTextureManager     = 0x2C;
+constexpr size_t kTextFont           = 0x1A8;
+constexpr size_t kTextFontColor      = 0x24;
+constexpr size_t kTextSegments       = 0x190;
+constexpr size_t kSegmentColor       = 0x40;
+constexpr size_t kLeft               = 0x128;
+constexpr size_t kTop                = 0x12C;
 
 constexpr int kSlotAttachOwner = 0x20 / 4;
 constexpr int kSlotSetVisible  = 0x2C / 4;
+constexpr int kSlotSetTextureByName = 0x44 / 4;
+constexpr int kSlotSetTexture  = 0x40 / 4;
 constexpr int kSlotEnable      = 0x50 / 4;
 constexpr int kSlotIsInside    = 0x7C / 4;
 
@@ -122,6 +138,15 @@ bool LookUpLocalizedChars(const char* upperKey, char* out, size_t capacity) {
 
 }
 
+bool LoadTextures(const char* path) {
+    __try {
+        void* textures = Field<void*>(Native<GetObjectFn>(kGetGuiManager)(), kTextureManager);
+        return Native<int(__thiscall*)(void*, const char*)>(kReadTextureFile)(textures, path) != 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
 void* LoadWindow(void* screen, const char* scrPath, const char* windowName) {
     __try {
         alignas(16) uint8_t name[kEngineStringSize] = {};
@@ -151,9 +176,14 @@ void* FindWidget(void* window, const char* name) {
 }
 
 void SetText(void* textWidget, const std::string& utf8) {
-    if (!textWidget) return;
-    std::string text = Utf8ToCp1250(utf8);
+    std::string text = utf8;
     std::replace(text.begin(), text.end(), '|', '/');
+    SetLines(textWidget, text);
+}
+
+void SetLines(void* textWidget, const std::string& utf8) {
+    if (!textWidget) return;
+    const std::string text = Utf8ToCp1250(utf8);
     AssignText(textWidget, text.empty() ? " " : text.c_str());
 }
 
@@ -195,6 +225,43 @@ void SetPanelColor(void* panel, uint32_t argb) {
         Native<void*(__thiscall*)(void*, uint32_t)>(kColorCtor)(color, argb);
         void* holder = Field<void*>(panel, kPanelColorHolder);
         if (holder) Native<void(__thiscall*)(void*, const void*)>(kColorHolderSet)(holder, color);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+}
+
+void SetTextColor(void* textWidget, uint32_t argb) {
+    if (!textWidget) return;
+    __try {
+        alignas(16) uint8_t color[32] = {};
+        Native<void*(__thiscall*)(void*, uint32_t)>(kColorCtor)(color, argb);
+        const auto copyColor = Native<void*(__thiscall*)(void*, const void*)>(kCopyColor);
+        copyColor(Field<uint8_t*>(textWidget, kTextFont) + kTextFontColor, color);
+        if (!Field<int32_t>(textWidget, kTextSegments)) return;
+        void* segment = Native<void*(__thiscall*)(void*, int)>(kTextSegment)(textWidget, 0);
+        if (!segment) return;
+        copyColor(&Field<uint8_t>(segment, kSegmentColor), color);
+        Native<void(__thiscall*)(void*)>(kRefreshText)(textWidget);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+}
+
+void SetFrame(void* panel, const char* textureName) {
+    if (!panel) return;
+    __try {
+        alignas(16) uint8_t name[kEngineStringSize] = {};
+        Native<StringCtorFn>(kStringCtor)(name, textureName);
+        Method<void(__thiscall*)(void*, const void*, int)>(panel, kSlotSetTextureByName)(panel, name, 0);
+        Native<StringDtorFn>(kStringDtor)(name);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        MP_LOG_ERROR("[LOBBY] Could not set frame %s", textureName);
+    }
+}
+
+void SetPosition(void* widget, int left, int top) {
+    if (!widget) return;
+    __try {
+        Field<int32_t>(widget, kLeft) = left;
+        Field<int32_t>(widget, kTop) = top;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
     }
 }
@@ -279,44 +346,133 @@ std::string Localize(const std::string& key) {
     std::string upper = key;
     std::transform(upper.begin(), upper.end(), upper.begin(),
                    [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
-    char buffer[128] = {};
+    char buffer[2048] = {};
     return LookUpLocalizedChars(upper.c_str(), buffer, sizeof(buffer)) ? Cp1250ToUtf8(buffer) : std::string();
+}
+
+namespace {
+
+bool ShowTextureFile(void* panel, const char* image, const char* coordinates, int index) {
+    __try {
+        void* textures = Field<void*>(Native<GetObjectFn>(kGetGuiManager)(), kTextureManager);
+        int32_t size[2] = {};
+        void* unused = nullptr;
+        void* texture = Native<void*(__thiscall*)(void*, const char*, const char*, int32_t*, int, int, void**)>(kLoadTexture)(
+            textures, image, coordinates, size, 0, index, &unused);
+        Method<void(__thiscall*)(void*, void*)>(panel, kSlotSetTexture)(panel, texture);
+        return texture != nullptr;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+bool ShowPilotTexture(void* panel, const char* pilotXml) {
+    __try {
+        int32_t largeIcon = 2;
+        void* pilots = Native<GetObjectFn>(kGetPilotManager)();
+        void* texture = pilots ? Native<void*(__thiscall*)(void*, const char*, int32_t*)>(kPilotTexture)(pilots, pilotXml, &largeIcon)
+                               : nullptr;
+        Method<void(__thiscall*)(void*, void*)>(panel, kSlotSetTexture)(panel, texture);
+        return texture != nullptr;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+bool ShowArt(void* panel, Art art, const std::string& name, int index) {
+    constexpr const char* kSquare = "INTERFACE\\image_128.tuv";
+    switch (art) {
+    case Art::Pilot:
+        return ShowPilotTexture(panel, name.c_str());
+    case Art::Module:
+        return ShowTextureFile(panel, ("INTERFACE\\MODULE\\128\\" + name + ".dds").c_str(), kSquare, 0);
+    case Art::Ship:
+        return ShowTextureFile(panel, ("INTERFACE\\CARCASS\\128\\" + name + ".dds").c_str(), kSquare, 0);
+    case Art::Mission:
+        return ShowTextureFile(panel, ("INTERFACE\\MISSIONS\\128\\" + name + ".dds").c_str(), kSquare, 0);
+    case Art::Schematic:
+        return ShowTextureFile(panel, ("INTERFACE\\CARCASS\\SLOTS\\" + name + ".dds").c_str(),
+                               "INTERFACE\\CARCASS\\SLOTS\\ships.tuv", index);
+    }
+    return false;
+}
+
+}
+
+void Picture::Bind(void* panel) {
+    panel_ = panel;
+    known_ = false;
+}
+
+void Picture::Show(Art art, const std::string& name, int index) {
+    if (name.empty()) {
+        Clear();
+        return;
+    }
+    const std::string key = std::to_string(static_cast<int>(art)) + ":" + name + ":" + std::to_string(index);
+    if (known_ && shown_ == key) return;
+    known_ = true;
+    shown_ = key;
+    if (!panel_) return;
+    const bool loaded = ShowArt(panel_, art, name, index);
+    if (!loaded) MP_LOG_ERROR("[LOBBY] No picture for %s", key.c_str());
+    gui::SetVisible(panel_, loaded);
+}
+
+void Picture::Clear() {
+    if (known_ && shown_.empty()) return;
+    known_ = true;
+    shown_.clear();
+    gui::SetVisible(panel_, false);
+}
+
+void Visibility::Bind(void* widget) {
+    widget_ = widget;
+    visible_ = -1;
+}
+
+void Visibility::Set(bool visible) {
+    if (visible_ == static_cast<int>(visible)) return;
+    gui::SetVisible(widget_, visible);
+    visible_ = visible;
 }
 
 void TextSlot::Bind(void* textWidget) {
     widget_ = textWidget;
     known_ = false;
+    color_ = 0;
 }
 
-void TextSlot::Set(const std::string& utf8) {
-    if (known_ && shown_ == utf8) return;
-    SetText(widget_, utf8);
+void TextSlot::Set(const std::string& utf8, uint32_t argb) {
+    const bool recolor = argb != 0 && argb != color_;
+    if (recolor) SetTextColor(widget_, argb);
+    if (recolor) color_ = argb;
+    if (known_ && shown_ == utf8 && !recolor) return;
+    SetLines(widget_, utf8);
     shown_ = utf8;
     known_ = true;
 }
 
-void MenuItem::Bind(void* menu, int index, ClickHandler handler) {
-    item_ = ItemAt(menu, index);
-    caption_.Bind(ItemLabel(item_));
+void Button::Bind(void* button, ClickHandler handler) {
+    button_ = button;
+    caption_.Bind(ItemLabel(button));
+    visibility_.Bind(button);
     enabled_ = -1;
-    visible_ = -1;
-    SetClickHandler(item_, handler);
+    SetClickHandler(button, handler);
 }
 
-void MenuItem::SetCaption(const std::string& utf8) {
+void Button::SetCaption(const std::string& utf8) {
     caption_.Set(utf8);
 }
 
-void MenuItem::SetEnabled(bool enabled) {
+void Button::SetEnabled(bool enabled) {
     if (enabled_ == static_cast<int>(enabled)) return;
-    gui::SetEnabled(item_, enabled);
+    gui::SetEnabled(button_, enabled);
     enabled_ = enabled;
 }
 
-void MenuItem::SetVisible(bool visible) {
-    if (visible_ == static_cast<int>(visible)) return;
-    gui::SetVisible(item_, visible);
-    visible_ = visible;
+void Button::SetVisible(bool visible) {
+    visibility_.Set(visible);
 }
 
 }

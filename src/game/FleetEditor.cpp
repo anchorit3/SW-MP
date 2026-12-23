@@ -93,6 +93,17 @@ RowValue Priced(const Spec& spec, size_t index) {
     return {spec.xmlName, spec.displayName, spec.cost, index};
 }
 
+const ModuleSpec* ModuleCatalog(Field field, size_t& count) {
+    switch (field) {
+    case Field::Turret:     return GetTurretCatalog(count);
+    case Field::BaseSystem: return GetBaseSystemCatalog(count);
+    case Field::BigGun:     return GetBigGunCatalog(count);
+    case Field::SmallGun:   return GetSmallGunCatalog(count);
+    case Field::Rocket:     return GetRocketCatalog(count);
+    default:                return GetFighterSystemCatalog(count);
+    }
+}
+
 void AppendSlots(std::vector<Row>& rows, Field field, size_t count) {
     for (size_t slot = 0; slot < count; ++slot) rows.push_back({field, slot});
 }
@@ -177,6 +188,100 @@ void StepRow(PlayerFleetConfig& fleet, size_t unit, Row row, int step) {
     const int count = static_cast<int>(choice.count);
     *choice.value = static_cast<uint8_t>(((*choice.value + step) % count + count) % count);
     SanitizeFleetConfig(fleet);
+}
+
+bool IsModuleField(Field field) {
+    return field >= Field::Turret;
+}
+
+Category CategoryOf(Field field) {
+    switch (field) {
+    case Field::Hull:
+        return Category::Hulls;
+    case Field::Turret:
+    case Field::BigGun:
+    case Field::SmallGun:
+        return Category::Guns;
+    case Field::Rocket:
+        return Category::Rockets;
+    case Field::System:
+    case Field::BaseSystem:
+        return Category::Systems;
+    default:
+        return Category::All;
+    }
+}
+
+std::vector<Row> ModuleRows(const PlayerFleetConfig& fleet, size_t unit) {
+    std::vector<Row> modules;
+    for (const Row row : RowsForUnit(fleet, unit)) {
+        if (IsModuleField(row.field)) modules.push_back(row);
+    }
+    return modules;
+}
+
+std::vector<ShopItem> ShopItems(const PlayerFleetConfig& fleet, size_t unit, Category category) {
+    std::vector<ShopItem> items;
+    const auto wanted = [category](Field field) { return category == Category::All || category == CategoryOf(field); };
+    const auto append = [&](Field field, const auto* catalog, size_t first, size_t count) {
+        for (size_t i = first; i < count; ++i) items.push_back({field, Priced(catalog[i], i)});
+    };
+
+    if (unit != kBaseUnit && wanted(Field::Hull)) {
+        size_t count = 0;
+        const HullSpec* hulls = GetHullCatalog(count);
+        append(Field::Hull, hulls, 0, count);
+    }
+
+    Field previous = Field::Hull;
+    for (const Row row : ModuleRows(fleet, unit)) {
+        if (row.field == previous || !wanted(row.field)) continue;
+        previous = row.field;
+        size_t count = 0;
+        const ModuleSpec* modules = ModuleCatalog(row.field, count);
+        append(row.field, modules, 1, count);
+    }
+    return items;
+}
+
+std::vector<RowValue> PilotRoster(size_t unit) {
+    size_t count = 0;
+    const PilotSpec* pilots = unit == kBaseUnit ? GetBasePilotCatalog(count) : GetFighterPilotCatalog(count);
+    std::vector<RowValue> roster;
+    for (size_t i = 0; i < count; ++i) roster.push_back(Priced(pilots[i], i));
+    return roster;
+}
+
+void Assign(PlayerFleetConfig& fleet, size_t unit, Row row, size_t index) {
+    const Choice choice = ChoiceFor(fleet, unit, row);
+    if (!choice.value || index >= choice.count) return;
+    if (unit != kBaseUnit) Pilot(fleet, unit).active = 1;
+    *choice.value = static_cast<uint8_t>(index);
+    SanitizeFleetConfig(fleet);
+}
+
+size_t InstallSlot(const PlayerFleetConfig& fleet, size_t unit, Field field, size_t preferredSlot) {
+    if (!IsModuleField(field)) return 0;
+    size_t firstMatching = kNoSlot;
+    size_t firstFree = kNoSlot;
+    for (const Row row : ModuleRows(fleet, unit)) {
+        if (row.field != field) continue;
+        if (row.slot == preferredSlot) return preferredSlot;
+        if (firstMatching == kNoSlot) firstMatching = row.slot;
+        if (firstFree == kNoSlot && ReadRow(fleet, unit, row).index == 0) firstFree = row.slot;
+    }
+    return firstFree != kNoSlot ? firstFree : firstMatching;
+}
+
+void Purchase(PlayerFleetConfig& fleet, size_t unit, const ShopItem& item, size_t preferredSlot) {
+    const size_t slot = InstallSlot(fleet, unit, item.field, preferredSlot);
+    if (slot != kNoSlot) Assign(fleet, unit, {item.field, slot}, item.value.index);
+}
+
+uint32_t CostAfterPurchase(const PlayerFleetConfig& fleet, size_t unit, const ShopItem& item, size_t preferredSlot) {
+    PlayerFleetConfig after = fleet;
+    Purchase(after, unit, item, preferredSlot);
+    return ComputeFleetCost(after);
 }
 
 void ToggleUnit(PlayerFleetConfig& fleet, size_t unit) {

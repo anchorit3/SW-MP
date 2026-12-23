@@ -311,7 +311,7 @@ void ResetCombatStateLocked() {
 }
 
 void RememberChatLocked(const std::string& sender, const std::string& text) {
-    constexpr size_t kVisibleChatLines = 2;
+    constexpr size_t kVisibleChatLines = 19;
     g_chat.push_back(sender + ": " + text);
     if (g_chat.size() > kVisibleChatLines) g_chat.pop_front();
 }

@@ -64,4 +64,11 @@ Classes used across `GUI/*.scr`: `GUIPanel`, `GUIButton`, `GUIText`, `GUIWindow`
 2. Hook the screen factory (`0x4787B0`) for a spare id, build a Credits-sized object and give it a copy of the base screen vtable whose slot 34 loads the `.scr` (see `RE_MAP.md` "UI screens").
 3. After the load, bind widgets by name, set text with EngString, attach click handlers to `GUIMenu` items (`item+0x7C`), and for several `GUIEdit`s emulate focus (see `RE_MAP.md` "GUI widgets").
 4. Open it from a menu item handler with `UIScreenStack::PushScreen(gameInterface+0x8C, id, 0)`.
+
+What a screen in the look of the between-mission screens needs (see `GuiKit.cpp`):
+- The main menu registers only `system.def` and the `DATA\TEXTURE\GUI\*.ini` textures. Everything else is drawn white until `ReadTextureFile` (`0x46F860`, `ecx = *(guiManager+0x2C)`) has read `common.def`, `panels.def`, `LevelUp2.def` and `Dynamic\{Inventory,Hangars,Pilots}.def`, before the window is loaded.
+- Widget vtable: `0x40` set texture by pointer, `0x44` set texture by registered name (`EngString&, 0`), `0x38`/`0x3C` set width/height; left/top are plain ints at `+0x128`/`+0x12C`.
+- Image files: `0x46F130` (texture manager, dds, tuv, `int[2]` zeros, 0, index, out). Pilot portraits by pilot XML name: `0x4E9DC0` with the manager from `0x48F560`.
+- Later siblings are drawn on top and take the click, even if hover reaches the widget below. Tabs must come after the panels they overlap.
+- `|` is a line break in `GUIText`. A section can be a child of several parents; find such copies with `FindWidget(parent, name)`.
 Test with `scripts/run_linux.sh` (the starter injects the DLL and boots to the main menu; starting the game from Steam does not load the mod).

@@ -15,70 +15,72 @@ struct Entry {
 };
 
 constexpr Entry kEntries[] = {
-    {Text::Title, "Multiplayer lobby", "Lobby multiplayer"},
+    {Text::Title, "Lobby", "Lobby"},
+    {Text::LobbyTitle, "Multiplayer", "Gra wieloosobowa"},
     {Text::PlayerName, "Player name", "Nazwa gracza"},
     {Text::HostIp, "Host IP address", "Adres IP hosta"},
     {Text::Port, "Port", "Port"},
-    {Text::HintEdit, "Click a field to type, Tab moves between fields, Esc goes back",
-     "Kliknij pole, aby pisać. Tab zmienia pole, Esc wraca do menu"},
+    {Text::HintEdit, "Enter your name and host or join a game", "Wpisz swoją nazwę, potem załóż grę albo dołącz"},
     {Text::Host, "Host game", "Załóż grę"},
-    {Text::Join, "Join game", "Dołącz do gry"},
-    {Text::Disconnect, "Disconnect", "Rozłącz"},
+    {Text::Join, "Join game", "Dołącz"},
     {Text::Cancel, "Cancel", "Anuluj"},
-    {Text::Mode, "Mode", "Tryb"},
-    {Text::ModeCoop, "co-op, pirate waves", "co-op, fale piratów"},
-    {Text::ModeDuel, "1v1 arena", "arena 1 na 1"},
+    {Text::ModeCoop, "Co-op, pirate waves", "Co-op, fale piratów"},
+    {Text::ModeDuel, "1v1 arena", "Arena 1 na 1"},
     {Text::Budget, "Budget", "Budżet"},
-    {Text::EditFleet, "Edit fleet", "Edytuj flotę"},
-    {Text::Ready, "I am ready", "Zgłoś gotowość"},
-    {Text::NotReady, "Cancel ready", "Cofnij gotowość"},
-    {Text::Start, "Start match", "Rozpocznij grę"},
-    {Text::Back, "Back", "Powrót"},
-    {Text::StatusIdle, "Not connected", "Brak połączenia"},
+    {Text::Ready, "Ready", "Gotowe"},
+    {Text::Start, "Start", "Start"},
+    {Text::Back, "Back", "Wstecz"},
     {Text::StatusHosting, "Hosting, waiting for a player", "Gra założona, czekam na gracza"},
     {Text::StatusConnecting, "Connecting to the host...", "Łączenie z hostem..."},
-    {Text::StatusConnected, "Connected", "Połączono"},
     {Text::StatusFailed, "Could not connect or connection lost", "Nie udało się połączyć lub zerwano połączenie"},
     {Text::YourAddress, "Your address", "Twój adres"},
+    {Text::Connection, "Connection", "Połączenie"},
     {Text::You, "You", "Ty"},
     {Text::Partner, "Partner", "Partner"},
     {Text::PartnerWaiting, "nobody here yet", "jeszcze nikogo nie ma"},
-    {Text::Pilots, "pilots", "piloci"},
-    {Text::StateReady, "READY", "GOTOWOŚĆ ZGŁOSZONA"},
-    {Text::StateNotReady, "not ready", "brak gotowości"},
-    {Text::StateOverBudget, "over budget", "przekroczony budżet"},
+    {Text::Pilots, "Pilots", "Piloci"},
+    {Text::StateReady, "Ready", "Zgłoszona gotowość"},
+    {Text::StateNotReady, "Not ready", "Brak gotowości"},
+    {Text::StateOverBudget, "Over budget", "Przekroczony budżet"},
+    {Text::Money, "Finances", "Finanse"},
+    {Text::MoneyRows, "Mode|Budget|Fleet cost|Left", "Tryb|Budżet|Koszt floty|Pozostało"},
+    {Text::NextFleetMeanwhile, "You can set up your fleet in the meantime", "W międzyczasie możesz przygotować flotę"},
     {Text::NextReady, "Set up your fleet, then report ready", "Przygotuj flotę i zgłoś gotowość"},
     {Text::PartnerLeft, "The match ended, your partner left it", "Mecz przerwany, partner go opuścił"},
-    {Text::NextFixBudget, "Your fleet is too expensive, edit it", "Twoja flota jest za droga, popraw ją"},
+    {Text::NextFixBudget, "Your fleet is too expensive, change it", "Twoja flota jest za droga, popraw ją"},
     {Text::NextWaitPartner, "Waiting for your partner to be ready", "Czekam na gotowość partnera"},
     {Text::NextWaitHost, "Both ready, the host can start", "Obie strony gotowe, host może zacząć"},
     {Text::NextStart, "Both ready, start the match", "Obie strony gotowe, rozpocznij grę"},
     {Text::VersionMismatch, "Partner uses a different mod version", "Partner ma inną wersję moda"},
-    {Text::ChatHint, "Chat: type a message and press Enter", "Czat: wpisz wiadomość i naciśnij Enter"},
-    {Text::FleetTitle, "Fleet", "Flota"},
-    {Text::FleetSpent, "Spent", "Wydano"},
-    {Text::FleetOver, "Over budget", "Przekroczono budżet"},
+    {Text::News, "Messages", "Wiadomości"},
+    {Text::ChatHint, "Type a message and press Enter", "Wpisz wiadomość i naciśnij Enter"},
+    {Text::ChatOffline, "Messages work once a partner joins", "Wiadomości działają po dołączeniu partnera"},
+    {Text::MissionCoop, "Two motherships together against waves of pirates.", "Dwa statki-bazy razem przeciwko falom piratów."},
+    {Text::MissionDuel, "Fleet against fleet. Destroy the other mothership.", "Flota przeciwko flocie. Zniszcz statek-bazę rywala."},
+    {Text::MissionChosen, "Chosen", "Wybrana"},
+    {Text::BudgetStory, "Credits each player can spend on a fleet. The host decides.", "Kredyty, które każdy gracz może wydać na flotę. Decyduje host."},
     {Text::Mothership, "Mothership", "Statek-baza"},
-    {Text::EmptySlot, "empty", "pusty"},
-    {Text::UnitCost, "Cost", "Koszt"},
-    {Text::EmptyHint, "Empty slot, add a pilot to use it", "Pusty slot, dodaj pilota"},
+    {Text::EmptyHint, "Empty slot. Pick a pilot or buy a ship.", "Pusty slot. Wybierz pilota albo kup statek."},
     {Text::AddPilot, "Add pilot", "Dodaj pilota"},
     {Text::RemovePilot, "Remove pilot", "Usuń pilota"},
-    {Text::AutoEquip, "Auto-equip", "Dobierz sprzęt"},
-    {Text::Strip, "Strip modules", "Zdejmij moduły"},
-    {Text::StarterFleet, "Starter fleet", "Flota startowa"},
-    {Text::BackToLobby, "Back to lobby", "Wróć do lobby"},
+    {Text::PickPilot, "Pilot for slot", "Pilot na miejsce"},
+    {Text::PickCommander, "Mothership commander", "Dowódca statku-bazy"},
     {Text::Commander, "Commander", "Dowódca"},
     {Text::Pilot, "Pilot", "Pilot"},
     {Text::Variant, "Look", "Wygląd"},
-    {Text::Hull, "Hull", "Kadłub"},
-    {Text::Skin, "Paint", "Malowanie"},
+    {Text::Hull, "Ship", "Statek"},
     {Text::Turret, "Turret", "Wieżyczka"},
     {Text::System, "System", "System"},
-    {Text::BigGun, "Heavy gun", "Ciężkie działo"},
-    {Text::SmallGun, "Light gun", "Lekkie działo"},
-    {Text::Rocket, "Missiles", "Rakiety"},
-    {Text::EmptyModule, "empty", "pusto"},
+    {Text::BigGun, "Heavy gun", "Duże działo"},
+    {Text::SmallGun, "Light gun", "Małe działko"},
+    {Text::Rocket, "Missile", "Pocisk"},
+    {Text::BigGuns, "Heavy guns", "Duże działa"},
+    {Text::SmallGuns, "Light guns", "Małe działka"},
+    {Text::Rockets, "Missiles", "Rakiety"},
+    {Text::Systems, "Systems", "Systemy"},
+    {Text::HullStats, "Shields|Armour|Speed|Agility", "Osłony|Pancerz|Prędkość|Zwrotność"},
+    {Text::ShopHint, "Pick an item in the shipyard or a slot below.", "Wybierz towar w stoczni albo gniazdo na dole."},
+    {Text::PickModule, "This slot is empty. Pick a module in the shipyard.", "To gniazdo jest puste. Wybierz moduł w stoczni."},
 };
 
 static_assert(std::size(kEntries) == static_cast<size_t>(Text::Count));
@@ -91,8 +93,28 @@ constexpr bool EntriesFollowTheEnum() {
 }
 static_assert(EntriesFollowTheEnum());
 
-constexpr const char* kPolishFactions[][2] = {
-    {"Player", "Gracz"}, {"Pirates", "Piraci"}, {"Navy", "Marynarka"}, {"Wolf", "Wilk"},
+constexpr const char* kPolishRoles[][2] = {
+    {"Standard Mothership Crew", "Zwykła załoga statku-bazy"},
+    {"Systems & Repair Specialist", "Specjalista od systemów i napraw"},
+    {"Veteran Capital Commander", "Weteran, dowódca dużych okrętów"},
+    {"Elite Tactical Commander", "Elitarny dowódca taktyczny"},
+    {"Master Systems & EW Leader", "Mistrz systemów i walki elektronicznej"},
+    {"Rookie Pilot", "Początkujący pilot"},
+    {"Systems & Gunnery", "Systemy i działa"},
+    {"Balanced All-Rounder", "Wszechstronny"},
+    {"Systems & Repair", "Systemy i naprawy"},
+    {"Sniper / Gunnery", "Snajper, działa"},
+    {"Missiles & Salvo", "Rakiety i salwy"},
+    {"Shield Polarization", "Polaryzacja osłon"},
+    {"Multi-Role Officer", "Oficer uniwersalny"},
+    {"Aggressive Dogfighter", "Agresywny, walka z bliska"},
+    {"Tactics & Gunnery", "Taktyka i działa"},
+    {"Veteran Wing Leader", "Weteran, dowódca skrzydła"},
+    {"High-Skill Interceptor", "Doświadczony, myśliwce przechwytujące"},
+    {"Elite Tactics Ace", "As, mistrz taktyki"},
+    {"EW / Systems Master", "Mistrz walki elektronicznej"},
+    {"Top-Tier Interceptor", "Najlepszy w myśliwcach przechwytujących"},
+    {"Elite Triada Operative", "Elitarny agent Triady"},
 };
 
 bool g_polish = false;
@@ -118,13 +140,12 @@ std::string Credits(uint32_t amount) {
     return text + (g_polish ? " Kr" : " Cr");
 }
 
-std::string FactionName(const std::string& factionDisplayName) {
-    if (g_polish) {
-        for (const auto& [english, polish] : kPolishFactions) {
-            if (factionDisplayName == english) return polish;
-        }
+std::string PilotRole(const std::string& role) {
+    if (!g_polish) return role;
+    for (const auto& [english, polish] : kPolishRoles) {
+        if (role == english) return polish;
     }
-    return factionDisplayName;
+    return role;
 }
 
 }

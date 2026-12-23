@@ -1,8 +1,10 @@
 #include "game/FleetEditor.h"
+#include "game/ItemArt.h"
 #include "game/LobbyProfile.h"
 
 #include <Windows.h>
 
+#include <algorithm>
 #include <cassert>
 #include <cstdio>
 #include <cstring>
@@ -125,9 +127,76 @@ void UnitActionsRespectBudget() {
     assert(ComputeFleetCost(fleet) <= kDefaultBudgetCredits);
 }
 
+size_t CountSlots(const art::ShipSheet& sheet, fleet::Field field) {
+    return std::count_if(sheet.slots, sheet.slots + sheet.slotCount,
+                         [field](const art::SlotPlace& slot) { return slot.field == field; });
+}
+
+void EveryHullHasASheetWithAllItsSlots() {
+    size_t count = 0;
+    const HullSpec* hulls = GetHullCatalog(count);
+    for (size_t i = 0; i < count; ++i) {
+        const art::ShipSheet* sheet = art::FindShipSheet(hulls[i].xmlName);
+        assert(sheet);
+        assert(CountSlots(*sheet, fleet::Field::BigGun) == hulls[i].bigGuns);
+        assert(CountSlots(*sheet, fleet::Field::SmallGun) == hulls[i].smallGuns);
+        assert(CountSlots(*sheet, fleet::Field::Rocket) == hulls[i].rockets);
+        assert(CountSlots(*sheet, fleet::Field::System) == hulls[i].systems);
+        size_t skins = 0;
+        const HullSkinSpec* skin = GetHullSkins(static_cast<uint8_t>(i), skins);
+        for (size_t s = 0; s < skins; ++s) assert(!art::HullImage(skin[s].xmlName).empty());
+    }
+    const art::ShipSheet* base = art::FindShipSheet("Mothership");
+    assert(base);
+    assert(CountSlots(*base, fleet::Field::Turret) == kMaxBaseTurrets);
+    assert(CountSlots(*base, fleet::Field::BaseSystem) == kMaxBaseSystems);
+    assert(art::BaseImage("Mothership") == "mothership_icon");
+    assert(art::BaseImage("Mothership_tri") == "MP_Mship_Tri");
+}
+
+void EveryShopItemHasAnImageAndCanBeBought() {
+    const PlayerFleetConfig original = MakeStarterFleet(kMaxBudgetCredits);
+    for (size_t unit = 0; unit < fleet::kUnitCount; ++unit) {
+        for (const fleet::ShopItem& item : fleet::ShopItems(original, unit, fleet::Category::All)) {
+            if (fleet::IsModuleField(item.field)) assert(!art::ModuleImage(item.value.xmlName).empty());
+            PlayerFleetConfig fleet = original;
+            fleet::Purchase(fleet, unit, item, fleet::kNoSlot);
+            assert(ComputeFleetCost(fleet) == fleet::CostAfterPurchase(original, unit, item, fleet::kNoSlot));
+            bool owned = false;
+            for (const fleet::Row row : fleet::RowsForUnit(fleet, unit)) {
+                owned |= row.field == item.field && fleet::ReadRow(fleet, unit, row).index == item.value.index;
+            }
+            assert(owned);
+        }
+    }
+}
+
+void PurchasePrefersTheChosenSlotThenAFreeOne() {
+    PlayerFleetConfig fleet = MakeStarterFleet(kDefaultBudgetCredits);
+    fleet::StripUnit(fleet, fleet::kBaseUnit);
+    const auto turrets = fleet::ShopItems(fleet, fleet::kBaseUnit, fleet::Category::Guns);
+    assert(!turrets.empty());
+    fleet::Purchase(fleet, fleet::kBaseUnit, turrets[0], 2);
+    assert(fleet.base.turrets[2] == turrets[0].value.index);
+    fleet::Purchase(fleet, fleet::kBaseUnit, turrets[1], fleet::kNoSlot);
+    assert(fleet.base.turrets[0] == turrets[1].value.index);
+    fleet::Assign(fleet, fleet::kBaseUnit, {fleet::Field::Turret, 0}, 0);
+    assert(fleet.base.turrets[0] == 0);
+
+    fleet::ToggleUnit(fleet, 4);
+    const auto hulls = fleet::ShopItems(fleet, 4, fleet::Category::All);
+    assert(!hulls.empty() && hulls[0].field == fleet::Field::Hull);
+    fleet::Purchase(fleet, 4, hulls[3], fleet::kNoSlot);
+    assert(fleet::IsUnitActive(fleet, 4));
+    assert(fleet.pilots[3].hullIdx == 3);
+}
+
 }
 
 int main() {
+    EveryHullHasASheetWithAllItsSlots();
+    EveryShopItemHasAnImageAndCanBeBought();
+    PurchasePrefersTheChosenSlotThenAFreeOne();
     ProfileSurvivesRoundTrip();
     InvalidValuesKeepDefaults();
     EveryUnitFitsTheEditor();
