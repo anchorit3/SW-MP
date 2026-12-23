@@ -6,6 +6,12 @@
 
 namespace swmp {
 
+enum class ContractKind : uint8_t {
+    Standard = 0,
+    RecoveryEasy = 1,
+    DebtRepayment = 2,
+};
+
 struct ContractEnemySpec {
     const char* hull;
     const char* pilotId;
@@ -22,13 +28,17 @@ struct ContractDefinition {
     std::string briefing;
     std::string prerequisiteContractId;
     int32_t rewardCreditsTotal = 0;
+    ContractKind kind = ContractKind::Standard;
+    bool repeatable = false;
     std::vector<ContractEnemySpec> enemies;
 };
 
-/// Returns the static catalog of playable co-op contracts.
 const std::vector<ContractDefinition>& GetContractCatalog();
 
-/// Finds a contract definition by contractId (case-insensitive), or returns nullptr.
 const ContractDefinition* FindContractById(const std::string& id);
+
+bool IsContractAvailable(const ContractDefinition& contract,
+                         bool hasActiveDebt,
+                         const std::vector<std::string>& completedContracts);
 
 } // namespace swmp

@@ -1,4 +1,5 @@
 #include "CoopCampaignSave.h"
+#include "HangarCatalog.h"
 
 #include <windows.h>
 #include <algorithm>
@@ -218,7 +219,74 @@ void MergeExportedFleet(FleetProfile& dst, const FleetProfile& src, int32_t rewa
     dst.revision = std::max(dst.revision, src.revision) + 1;
 }
 
+void MergeSurvivingPilotsOnly(FleetProfile& dst, const FleetProfile& src) {
+    for (const auto& sp : src.pilots) {
+        if (sp.pilotId.empty()) continue;
+        for (auto& dp : dst.pilots) {
+            if (!EqualsIgnoreCase(dp.pilotId, sp.pilotId)) continue;
+            if (dp.dead) break;
+            dp.docked = sp.docked;
+            dp.isMothershipPilot = sp.isMothershipPilot || dp.isMothershipPilot;
+            if (sp.experience > dp.experience) {
+                dp.experience = sp.experience;
+            }
+            for (const auto& pk : sp.passivePerks) {
+                bool has = false;
+                for (const auto& existing : dp.passivePerks) {
+                    if (EqualsIgnoreCase(existing, pk)) { has = true; break; }
+                }
+                if (!has) dp.passivePerks.push_back(pk);
+            }
+            for (const auto& ak : sp.activePerks) {
+                bool has = false;
+                for (const auto& existing : dp.activePerks) {
+                    if (EqualsIgnoreCase(existing, ak)) { has = true; break; }
+                }
+                if (!has) dp.activePerks.push_back(ak);
+            }
+            break;
+        }
+    }
+}
+
+bool TryFindModuleCatalogCost(const ModuleSpec* table, size_t count, const std::string& xmlName, int64_t& outCost) {
+    for (size_t i = 0; i < count; ++i) {
+        if (table[i].xmlName && EqualsIgnoreCase(table[i].xmlName, xmlName)) {
+            outCost = static_cast<int64_t>(table[i].cost);
+            return true;
+        }
+    }
+    return false;
+}
+
+int64_t LookupModuleCostForRebuild(const std::string& xmlName) {
+    if (xmlName.empty()) return 0;
+    auto scan = [&](const ModuleSpec* (*getter)(size_t&), int64_t& outCost) -> bool {
+        size_t count = 0;
+        const ModuleSpec* table = getter(count);
+        return TryFindModuleCatalogCost(table, count, xmlName, outCost);
+    };
+    int64_t cost = 0;
+    if (scan(&GetTurretCatalog, cost)) return cost;
+    if (scan(&GetBaseSystemCatalog, cost)) return cost;
+    if (scan(&GetBigGunCatalog, cost)) return cost;
+    if (scan(&GetSmallGunCatalog, cost)) return cost;
+    if (scan(&GetRocketCatalog, cost)) return cost;
+    if (scan(&GetFighterSystemCatalog, cost)) return cost;
+    return 10000;
+}
+
 } // namespace
+
+int32_t ComputeMothershipRebuildCost(const FleetProfile& fleet) {
+    constexpr int64_t kBaseMothershipCost = 100000;
+    int64_t modulesCost = 0;
+    for (const auto& mod : fleet.mothershipModules) {
+        modulesCost += LookupModuleCostForRebuild(mod);
+    }
+    const int64_t total = (kBaseMothershipCost * 22) / 100 + (modulesCost * 15) / 100;
+    return static_cast<int32_t>(std::max<int64_t>(0, total));
+}
 
 CoopCampaignSave CreateStarterCampaignSave(const std::string& campaignId,
                                            const std::string& p1Name,
@@ -435,7 +503,8 @@ void ApplyContractVictory(CoopCampaignSave& save,
                           const std::string& contractId,
                           int32_t rewardCreditsTotal,
                           const FleetProfile* exportedP1,
-                          const FleetProfile* exportedP2) {
+                          const FleetProfile* exportedP2,
+                          bool isDebtRepayment) {
     const int32_t half1 = rewardCreditsTotal / 2;
     const int32_t half2 = rewardCreditsTotal - half1;
 
@@ -450,11 +519,77 @@ void ApplyContractVictory(CoopCampaignSave& save,
         save.player2Fleet.credits += half2;
     }
 
+    if (isDebtRepayment) {
+        save.player1Debt = 0;
+        save.player2Debt = 0;
+    }
+
     if (!contractId.empty() && !HasCompletedContract(save, contractId)) {
         save.completedContracts.push_back(contractId);
     }
     save.activeContractId.clear();
     ++save.revision;
+}
+
+ContractDefeatSummary ApplyContractDefeat(CoopCampaignSave& save,
+                                          const ContractDefeatInput& input,
+                                          const FleetProfile* exportedP1,
+                                          const FleetProfile* exportedP2) {
+    ContractDefeatSummary summary{};
+
+    if (exportedP1) {
+        MergeSurvivingPilotsOnly(save.player1Fleet, *exportedP1);
+    }
+    if (exportedP2) {
+        MergeSurvivingPilotsOnly(save.player2Fleet, *exportedP2);
+    }
+
+    auto applyBaseLoss = [](FleetProfile& fleet,
+                            int32_t& debt,
+                            int32_t& outCost,
+                            int32_t& outPaid,
+                            int32_t& outAddedDebt) {
+        fleet.mothershipCargo.clear();
+        const int32_t cost = ComputeMothershipRebuildCost(fleet);
+        const int32_t avail = std::max(0, fleet.credits);
+        const int32_t paid = std::min(avail, cost);
+        const int32_t shortfall = cost - paid;
+        fleet.credits = avail - paid;
+        debt += shortfall;
+        outCost = cost;
+        outPaid = paid;
+        outAddedDebt = shortfall;
+    };
+
+    if (input.player1BaseDestroyed) {
+        applyBaseLoss(save.player1Fleet, save.player1Debt,
+                      summary.player1RebuildCost, summary.player1PaidCredits, summary.player1AddedDebt);
+    }
+    if (input.player2BaseDestroyed) {
+        applyBaseLoss(save.player2Fleet, save.player2Debt,
+                      summary.player2RebuildCost, summary.player2PaidCredits, summary.player2AddedDebt);
+    }
+
+    for (const auto& pod : input.driftingPods) {
+        if (pod.pilotId.empty()) continue;
+        FleetProfile& fleet = (pod.ownerTeam == 2u) ? save.player2Fleet : save.player1Fleet;
+        for (auto& p : fleet.pilots) {
+            if (EqualsIgnoreCase(p.pilotId, pod.pilotId)) {
+                if (!p.dead) {
+                    p.dead = true;
+                    ++summary.lostPilotsCount;
+                }
+                break;
+            }
+        }
+    }
+
+    ++save.player1Fleet.revision;
+    ++save.player2Fleet.revision;
+    save.activeContractId.clear();
+    save.lastSyncedRevision = (std::max)(save.lastSyncedRevision, save.revision);
+    ++save.revision;
+    return summary;
 }
 
 bool RecordCampaignPilotPermadeath(const std::wstring& path,

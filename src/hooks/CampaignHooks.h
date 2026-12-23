@@ -23,6 +23,8 @@ std::wstring GetDefaultCampaignSavePath();
 /// Loads (or creates) a pair campaign save and launches the specified contract level.
 bool StartContract(const std::string& contractId, const std::wstring& savePath, bool isHostSide = true);
 
+bool RequestRetreat();
+
 /// Network callbacks invoked by MpSession on the game main thread.
 void OnRemoteCampaignSaveHeader(const MsgCampaignSaveHeader& hdr);
 void OnRemoteCampaignSaveReceived(uint32_t revision, const std::string& serializedSave);
