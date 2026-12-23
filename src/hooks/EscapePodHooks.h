@@ -2,8 +2,16 @@
 
 #include <cstdint>
 #include <string>
+#include <vector>
 
 namespace swmp::EscapePodHooks {
+
+struct DriftingPodInfo {
+    uint8_t ownerTeam = 1;
+    std::string pilotId;
+};
+
+std::vector<DriftingPodInfo> GetActiveDriftingPods();
 
 /// Installs MinHook detours for IRescuePod::SetPilot, Inventory::AddRescuePod,
 /// and RescuePodModule::OnDestruction.

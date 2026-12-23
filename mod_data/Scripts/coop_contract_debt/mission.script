@@ -1,0 +1,53 @@
+-- StarWolvesMP Co-op Contract Debt: Splata Dlugu u Gwiezdnych Wilkow
+MP_CONTRACT_TAG = "coop_contract_debt";
+MP_CONTRACT_SPAWNED = 0;
+InitMap(2400, 2400, 10, 100);
+InitEnvironment("Red.env");
+
+LoadCloud("cl_round_l.cld", Vector3(-420, 35, 390), Vector3(0.3, -0.3, -0.9));
+LoadCloud("as_round_l.cld", Vector3(120, 12, 540), Vector3(0.2, 0.1, -0.9));
+
+CreatePortal("Portal", " ", Vector3(0, 0, -620), Vector3(0, 0, 1));
+
+cd_outpost = CreateCarcass("Pirate_station2", Vector3(0, 0, 560), Vector3(0, 0, -1));
+cd_ast1    = CreateCarcass("Asteroid_01", Vector3(-240, 18, 460), Vector3(0.5, 0.2, -0.8));
+cd_ast2    = CreateCarcass("Asteroid_06", Vector3(250, -15, 480), Vector3(-0.4, 0.6, 0.5));
+cd_buoy1   = CreateCarcass("buoy_1", Vector3(0, 0, 300), Vector3(0, 1, 0));
+
+CreateNavPoint("Eskadra Wilkow", Vector3(0, 0, 560), "nav_default.dds", RGB(255, 80, 70), cd_outpost);
+CreateNavPoint("Strefa Zbiorki", Vector3(0, 0, 0), "nav_default.dds", RGB(90, 240, 150));
+
+Player_Team = CreateTeam(PLAYER_TEAM);
+Player_Group = Player_Team:CreateGroup(PLAYER_GROUP);
+Ally_Team = CreateTeam("MP_Ally_Team");
+Ally_Group = Ally_Team:CreateGroup("MP_Ally_Group");
+Enemy_Team = CreateTeam("MP_Enemy_Team");
+Enemy_Group = Enemy_Team:CreateGroup("MP_Enemy_Group");
+SetInitTeamRelation(Player_Team, Ally_Team, RELATION_FRIEND);
+SetInitTeamRelation(Ally_Team, Player_Team, RELATION_FRIEND);
+SetGroupRelation(Player_Group, Ally_Group, RELATION_FRIEND);
+SetGroupRelation(Ally_Group, Player_Group, RELATION_FRIEND);
+SetInitTeamRelation(Player_Team, Enemy_Team, RELATION_WAR);
+SetInitTeamRelation(Enemy_Team, Player_Team, RELATION_WAR);
+SetInitTeamRelation(Ally_Team, Enemy_Team, RELATION_WAR);
+SetInitTeamRelation(Enemy_Team, Ally_Team, RELATION_WAR);
+SetGroupRelation(Player_Group, Enemy_Group, RELATION_WAR);
+SetGroupRelation(Enemy_Group, Player_Group, RELATION_WAR);
+SetGroupRelation(Ally_Group, Enemy_Group, RELATION_WAR);
+SetGroupRelation(Enemy_Group, Ally_Group, RELATION_WAR);
+
+AddMusicToPlayList("Ambient_18");
+StartPlayList();
+AddMusicToBattlePlayList("Battle_1");
+
+function Case_Eject(pilot)
+  local side = pilot:GetSide()
+  if side == "Player" or side == "MP_Ally_Team" then
+    if pilot:HavePerk("AI") == TRUE then return 3 else return 1 end
+  end
+  if pilot:HavePerk("AI") or pilot:HavePerk("Alien") then return 2 end
+  if RANDF(100) < 30 then return 1 else return 2 end
+end
+
+function OnStartGame()
+end

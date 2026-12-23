@@ -64,14 +64,42 @@ bool LoadCoopCampaignFromFile(const std::wstring& path, CoopCampaignSave& outSav
 /// Returns true if contractId is already listed in completedContracts.
 bool HasCompletedContract(const CoopCampaignSave& save, const std::string& contractId);
 
-/// Applies contract victory: splits reward 50/50, merges live exported P1/P2 fleet progress
-/// (preserving valid XML hulls over MP_* overrides and never resurrecting dead=1 pilots),
-/// marks contract completed, clears activeContractId, and bumps revision.
+struct DriftingPodRecord {
+    uint8_t ownerTeam = 1;
+    std::string pilotId;
+};
+
+struct ContractDefeatInput {
+    std::string contractId;
+    bool player1BaseDestroyed = false;
+    bool player2BaseDestroyed = false;
+    bool isRetreat = false;
+    std::vector<DriftingPodRecord> driftingPods;
+};
+
+struct ContractDefeatSummary {
+    int32_t player1RebuildCost = 0;
+    int32_t player2RebuildCost = 0;
+    int32_t player1PaidCredits = 0;
+    int32_t player2PaidCredits = 0;
+    int32_t player1AddedDebt = 0;
+    int32_t player2AddedDebt = 0;
+    int32_t lostPilotsCount = 0;
+};
+
+int32_t ComputeMothershipRebuildCost(const FleetProfile& fleet);
+
 void ApplyContractVictory(CoopCampaignSave& save,
                           const std::string& contractId,
                           int32_t rewardCreditsTotal,
                           const FleetProfile* exportedP1,
-                          const FleetProfile* exportedP2);
+                          const FleetProfile* exportedP2,
+                          bool isDebtRepayment = false);
+
+ContractDefeatSummary ApplyContractDefeat(CoopCampaignSave& save,
+                                          const ContractDefeatInput& input,
+                                          const FleetProfile* exportedP1,
+                                          const FleetProfile* exportedP2);
 
 /// Records immediate pilot permadeath in the pair save on disk (leaving hulls and modules
 /// intact from the port save per docs/COOP_DESIGN.md), bumps revision, and saves atomically.
