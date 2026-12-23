@@ -2,6 +2,8 @@
 
 #include "GuiKit.h"
 
+#include "../game/HangarCatalog.h"
+
 #include <iterator>
 
 namespace swmp::lobby {
@@ -81,6 +83,9 @@ constexpr Entry kEntries[] = {
     {Text::HullStats, "Shields|Armour|Speed|Agility", "Osłony|Pancerz|Prędkość|Zwrotność"},
     {Text::ShopHint, "Pick an item to buy, or one from the hold below to sell.", "Wybierz towar, który chcesz kupić, albo rzecz z magazynu na dole, żeby ją sprzedać."},
     {Text::NoSlot, "No slot for this", "Brak gniazda"},
+    {Text::SquadPaint, "Team colours", "Barwy zespołu"},
+    {Text::MixedPaint, "Mixed", "Mieszane"},
+    {Text::ChatSoon, "Chat opens here once a partner joins", "Czat otworzy się tutaj, gdy dołączy partner"},
 };
 
 static_assert(std::size(kEntries) == static_cast<size_t>(Text::Count));
@@ -117,6 +122,19 @@ constexpr const char* kPolishRoles[][2] = {
     {"Elite Triada Operative", "Elitarny agent Triady"},
 };
 
+constexpr const char* kPaintNames[][2] = {
+    {"Star Wolves", "Gwiezdne Wilki"},
+    {"Heretic", "Heretyk"},
+    {"Triada", "Triada"},
+    {"Pirates", "Piraci"},
+    {"Patrol", "Patrol"},
+    {"Navy", "Flota"},
+    {"INOCO", "INOCO"},
+    {"USS", "USS"},
+    {"Llanowar", "Llanowar"},
+};
+static_assert(std::size(kPaintNames) == kMaxBaseVariants);
+
 bool g_polish = false;
 
 }
@@ -138,6 +156,10 @@ std::string Credits(uint32_t amount) {
     std::string text = std::to_string(amount);
     for (int position = static_cast<int>(text.size()) - 3; position > 0; position -= 3) text.insert(position, " ");
     return text + (g_polish ? " Kr" : " Cr");
+}
+
+std::string PaintName(size_t baseVariant) {
+    return baseVariant < std::size(kPaintNames) ? kPaintNames[baseVariant][g_polish ? 1 : 0] : Tr(Text::MixedPaint);
 }
 
 std::string PilotRole(const std::string& role) {

@@ -12,7 +12,7 @@ enum class Text {
     NextReady, PartnerLeft, NextFixBudget, NextWaitPartner, NextWaitHost, NextStart, VersionMismatch, News,
     ChatHint, ChatOffline, MissionCoop, MissionDuel, MissionChosen, BudgetStory, Mothership, EmptyHint,
     AddPilot, RemovePilot, PickPilot, PickCommander, Commander, Pilot, Variant, Hull, Turret, System, BigGun,
-    SmallGun, Rocket, BigGuns, SmallGuns, Rockets, Systems, HullStats, ShopHint, NoSlot,
+    SmallGun, Rocket, BigGuns, SmallGuns, Rockets, Systems, HullStats, ShopHint, NoSlot, SquadPaint, MixedPaint, ChatSoon,
     Count,
 };
 
@@ -20,6 +20,7 @@ void DetectLanguage();
 bool IsPolish();
 const char* Tr(Text id);
 std::string Credits(uint32_t amount);
+std::string PaintName(size_t baseVariant);
 std::string PilotRole(const std::string& role);
 
 }

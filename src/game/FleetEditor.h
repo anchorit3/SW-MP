@@ -90,6 +90,8 @@ bool SwapSlots(PlayerFleetConfig& fleet, size_t unit, Row row, size_t otherUnit,
 size_t SuitableSlot(const PlayerFleetConfig& fleet, size_t unit, Field field);
 bool PlaceHullFromStock(Holdings& holdings, size_t unit, size_t hullIndex);
 void HirePilot(Holdings& holdings, size_t unit, size_t pilotIndex);
+void StepSquadPaint(PlayerFleetConfig& fleet, int step);
+size_t SquadPaint(const PlayerFleetConfig& fleet);
 void ToggleUnit(Holdings& holdings, size_t unit);
 void StripUnit(Holdings& holdings, size_t unit);
 void AutoEquipUnit(Holdings& holdings, size_t unit, uint32_t budgetCredits);

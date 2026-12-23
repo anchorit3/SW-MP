@@ -4,7 +4,8 @@
 #include "LobbyText.h"
 #include "LobbyTiles.h"
 
-#include <WinSock2.h>
+#include "../net/LocalAddress.h"
+
 #include <Windows.h>
 
 #include <algorithm>
@@ -23,9 +24,10 @@ constexpr int      kNoField           = -1;
 constexpr size_t   kPages             = static_cast<size_t>(Page::Count);
 constexpr size_t   kChatLines         = 19;
 constexpr size_t   kMissions          = 2;
-constexpr size_t   kLongestChatPreview = 44;
+constexpr size_t   kRecentChatLines   = 3;
+constexpr size_t   kLongestRecentLine = 38;
 
-enum EditField { kNameField, kIpField, kPortField, kChatField, kFieldCount };
+enum EditField { kNameField, kIpField, kPortField, kChatField, kLobbyChatField, kFieldCount };
 
 constexpr ArenaPreset kMissionModes[kMissions] = {ArenaPreset::CoopCustomHangar, ArenaPreset::DuelCustomHangar};
 
@@ -58,6 +60,7 @@ struct LobbyView {
     gui::Button     previous;
     gui::Button     next;
     std::array<gui::TextSlot, kChatLines> chat;
+    std::array<gui::TextSlot, kRecentChatLines> recentChat;
     std::array<MissionCard, kMissions>    missions;
     gui::TextSlot   budget;
     gui::Button     budgetDown;
@@ -96,6 +99,8 @@ bool IsActiveField(int field) {
 void ShowFields(const SessionSnapshot& session) {
     if (g_page == Page::News && session.isConnected) {
         SetActiveFields(kChatField, 1);
+    } else if (g_page == Page::Lobby && session.isConnected) {
+        SetActiveFields(kLobbyChatField, 1);
     } else if (g_page == Page::Lobby && !session.isActive) {
         SetActiveFields(kNameField, kChatField);
     } else {
@@ -178,18 +183,9 @@ void __cdecl OnNext(void*) {
 }
 
 std::string LocalAddress() {
-    char host[256] = {};
-    if (gethostname(host, sizeof(host)) != 0) return {};
-    const hostent* entry = gethostbyname(host);
-    if (!entry || entry->h_addrtype != AF_INET) return {};
-    std::string addresses;
-    for (char** address = entry->h_addr_list; *address; ++address) {
-        const std::string text = inet_ntoa(*reinterpret_cast<const in_addr*>(*address));
-        if (text.rfind("127.", 0) == 0) continue;
-        if (!addresses.empty()) addresses += ", ";
-        addresses += text;
-    }
-    return addresses;
+    std::string text;
+    for (const std::string& address : ShareableAddresses()) text += (text.empty() ? "" : ", ") + address;
+    return text;
 }
 
 std::string Labelled(Text label, const std::string& value) {
@@ -247,14 +243,13 @@ std::string WaitingText(const SessionSnapshot& session) {
     }
     if (address.empty()) address = LocalAddress();
     return std::string(Tr(Text::StatusHosting)) + "||" + Labelled(Text::YourAddress, address.empty() ? "?" : address) + "|port " +
-           std::to_string(session.port);
+           std::to_string(session.port) + "||" + Tr(Text::ChatSoon);
 }
 
 std::string NextStep(const SessionSnapshot& session) {
     if (HasVersionMismatch(session)) return Tr(Text::VersionMismatch);
     if (IsOverBudget(session)) return Tr(Text::NextFixBudget);
     if (!session.isConnected) return Tr(g_connectionLost ? Text::StatusFailed : session.isActive ? Text::NextFleetMeanwhile : Text::HintEdit);
-    if (!session.chat.empty() && session.chat.back() != g_lastSeenChat) return Excerpt(PlainText(session.chat.back()), kLongestChatPreview);
     if (!session.localReady) return Tr(session.partnerLeftMatch ? Text::PartnerLeft : Text::NextReady);
     if (!session.remoteReady) return Tr(Text::NextWaitPartner);
     return Tr(session.isHost ? Text::NextStart : Text::NextWaitHost);
@@ -282,12 +277,23 @@ void ShowNavigation(const SessionSnapshot& session) {
     g_view.next.SetEnabled(IsCompatible(session) && (session.localReady || !IsOverBudget(session)));
 }
 
+void ShowRecentChat(const SessionSnapshot& session) {
+    const size_t shown = (std::min)(kRecentChatLines, session.chat.size());
+    const size_t first = session.chat.size() - shown;
+    for (size_t i = 0; i < kRecentChatLines; ++i) {
+        g_view.recentChat[i].Set(i < shown ? Excerpt(PlainText(session.chat[first + i]), kLongestRecentLine)
+                                 : i == 0 ? Tr(Text::ChatHint) : "");
+    }
+    if (!session.chat.empty()) g_lastSeenChat = session.chat.back();
+}
+
 void ShowLobbyPage(const SessionSnapshot& session, const PlayerFleetConfig& own) {
     g_view.connectPanel.Set(!session.isActive);
     g_view.waitingPanel.Set(session.isActive && !session.isConnected);
     g_view.partnerPanel.Set(session.isConnected);
     ShowTeams(session, own);
     ShowMoney(session);
+    if (session.isConnected) ShowRecentChat(session);
     g_view.waiting.Set(WaitingText(session));
     g_view.nextStep.Set(NextStep(session));
 }
@@ -340,23 +346,26 @@ bool WasKeyPressed() {
 }
 
 void SendChat() {
-    const std::string text = gui::GetText(g_view.edits[kChatField]);
+    const int field = g_view.focus;
+    const std::string text = gui::GetText(g_view.edits[field]);
     if (text.find_first_not_of(' ') == std::string::npos) return;
     MpSession::RequestSendChat(text);
-    gui::SetText(g_view.edits[kChatField], "");
-    FocusField(kChatField);
+    gui::SetText(g_view.edits[field], "");
+    FocusField(field);
 }
 
 void HandleKeys() {
     if (WasKeyPressed<VK_TAB>() && g_view.fieldCount > 1) {
         FocusField(g_view.firstField + (g_view.focus - g_view.firstField + 1) % g_view.fieldCount);
     }
-    if (WasKeyPressed<VK_RETURN>() && g_view.focus == kChatField) SendChat();
+    if (WasKeyPressed<VK_RETURN>() && (g_view.focus == kChatField || g_view.focus == kLobbyChatField)) SendChat();
 }
 
 void BindFields(void* window) {
-    static constexpr const char* kEditNames[kFieldCount] = {"pEditName", "pEditIp", "pEditPort", "pEditChat"};
-    static constexpr const char* kPanelNames[kFieldCount] = {"pPanelName", "pPanelIp", "pPanelPort", "pPanelChat"};
+    static constexpr const char* kEditNames[kFieldCount] = {"pEditName", "pEditIp", "pEditPort", "pEditChat",
+                                                              "pEditLobbyChat"};
+    static constexpr const char* kPanelNames[kFieldCount] = {"pPanelName", "pPanelIp", "pPanelPort", "pPanelChat",
+                                                               "pPanelLobbyChat"};
     for (int i = 0; i < kFieldCount; ++i) {
         g_view.edits[i] = gui::FindWidget(window, kEditNames[i]);
         g_view.panels[i] = gui::FindWidget(window, kPanelNames[i]);
@@ -411,6 +420,10 @@ void BindLobbyPage(void* window) {
     join.Bind(gui::FindWidget(window, "pJoin"), &OnJoin);
     join.SetCaption(Tr(Text::Join));
 
+    for (size_t i = 0; i < kRecentChatLines; ++i) {
+        g_view.recentChat[i].Bind(gui::FindWidget(window, ("pRecentChat" + std::to_string(i)).c_str()));
+    }
+    gui::SetText(gui::FindWidget(window, "pRecentChatHeaderText"), Tr(Text::News));
     gui::SetText(gui::FindWidget(window, "pLobbyTitle"), Tr(Text::LobbyTitle));
     gui::SetText(gui::FindWidget(window, "pLblName"), Tr(Text::PlayerName));
     gui::SetText(gui::FindWidget(window, "pLblIp"), Tr(Text::HostIp));

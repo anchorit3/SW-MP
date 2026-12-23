@@ -38,6 +38,7 @@ struct TeamView {
     std::array<PilotTile, kRosterTiles>      roster;
     gui::TextSlot   commander;
     gui::TextSlot   about;
+    gui::TextSlot   paint;
     gui::TextSlot   rosterTitle;
     PageTab         pilotsTab;
     PageTab         shipTab;
@@ -277,6 +278,11 @@ void __cdecl OnSkin(void*) {
     EditHoldings([](fleet::Holdings& holdings) {
         if (g_unit != fleet::kBaseUnit) fleet::StepRow(holdings.fleet, g_unit, {fleet::Field::Skin, 0}, Step);
     });
+}
+
+template <int Step>
+void __cdecl OnSquadPaint(void*) {
+    EditHoldings([](fleet::Holdings& holdings) { fleet::StepSquadPaint(holdings.fleet, Step); });
 }
 
 template <int Step>
@@ -602,6 +608,10 @@ void BindTeamPage(void* window) {
     BindRoster(page, std::make_index_sequence<kRosterTiles>());
     g_team.commander.Bind(gui::FindWidget(page, "pCommanderText"));
     g_team.about.Bind(gui::FindWidget(page, "pAboutText"));
+    g_team.paint.Bind(gui::FindWidget(page, "pPaintName"));
+    gui::SetClickHandler(gui::FindWidget(page, "pPaintLeft"), &OnSquadPaint<-1>);
+    gui::SetClickHandler(gui::FindWidget(page, "pPaintRight"), &OnSquadPaint<1>);
+    gui::SetText(gui::FindWidget(page, "pPaintTitle"), Tr(Text::SquadPaint));
     g_team.rosterTitle.Bind(gui::FindWidget(page, "pRosterTitle"));
     g_team.pilotsTab.Bind(page, "pTabPilots", &OnTeamTab<false>);
     g_team.shipTab.Bind(page, "pTabTeamShip", &OnTeamTab<true>);
@@ -628,6 +638,7 @@ void UpdateTeamPage(const PlayerFleetConfig& config) {
     for (size_t unit = 0; unit < fleet::kUnitCount; ++unit) g_team.units[unit].ShowUnit(config, unit, unit == g_unit);
     g_team.commander.Set(std::string(Tr(Text::Commander)) + "|" + PilotRole(GetBasePilotSpecSafe(config.base.pilotIdx).role));
     g_team.about.Set(AboutPilot(config));
+    g_team.paint.Set(PaintName(fleet::SquadPaint(config)));
     g_team.pilotsTab.SetActive(!g_teamShowsShip);
     g_team.shipTab.SetActive(g_teamShowsShip);
     g_team.rosterPanel.Set(!g_teamShowsShip);

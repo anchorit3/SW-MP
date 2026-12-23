@@ -83,6 +83,7 @@ add_library(sw_mp SHARED
     src/game/MercenaryPool.cpp
     src/game/PortShop.cpp
     src/net/EnetTransport.cpp
+    src/net/LocalAddress.cpp
     src/net/MpSession.cpp
     src/hooks/ActivePauseController.cpp
     src/hooks/CampaignHooks.cpp
@@ -216,10 +217,12 @@ if(NOT MINGW)
         src/game/HangarCatalog.cpp
         src/game/ItemArt.cpp
         src/game/LobbyProfile.cpp
+        src/net/LocalAddress.cpp
     )
     target_include_directories(test_lobby_model PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/src"
     )
+    target_link_libraries(test_lobby_model PRIVATE ws2_32)
     target_compile_definitions(test_lobby_model PRIVATE
         NOMINMAX
         WIN32_LEAN_AND_MEAN

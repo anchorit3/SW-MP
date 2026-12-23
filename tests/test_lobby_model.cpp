@@ -1,6 +1,7 @@
 #include "game/FleetEditor.h"
 #include "game/ItemArt.h"
 #include "game/LobbyProfile.h"
+#include "net/LocalAddress.h"
 
 #include <Windows.h>
 
@@ -250,6 +251,28 @@ void SwappedShipsLoseNothing() {
     }
 }
 
+void SquadPaintCoversTheWholeTeam() {
+    PlayerFleetConfig fleet = MakeStarterFleet(kDefaultBudgetCredits);
+    for (size_t step = 0; step < kMaxBaseVariants; ++step) {
+        fleet::StepSquadPaint(fleet, 1);
+        assert(fleet::SquadPaint(fleet) == fleet.base.hullVariant);
+    }
+    fleet::StepSquadPaint(fleet, 2);
+    const uint8_t painted = fleet.pilots[0].skinIdx;
+    fleet::StepRow(fleet, 1, {fleet::Field::Skin, 0}, 1);
+    assert(fleet.pilots[0].skinIdx != painted);
+    assert(fleet::SquadPaint(fleet) == fleet::kNoSlot);
+}
+
+void OnlyUsefulAddressesAreShown() {
+    const std::vector<std::string> all = {"192.168.230.1", "172.17.224.1", "127.0.0.1", "192.168.1.63", "100.101.5.6", "25.3.4.5"};
+    const std::vector<std::string> expected = {"192.168.1.63", "100.101.5.6", "25.3.4.5"};
+    assert(PickShareableAddresses("192.168.1.63", all) == expected);
+    assert((PickShareableAddresses("", {"127.0.0.1", "10.0.0.2"}) == std::vector<std::string>{"10.0.0.2"}));
+    assert(PickShareableAddresses("", {}).empty());
+    assert(!IsVpnAddress("100.63.0.1"));
+}
+
 }
 
 int main() {
@@ -258,6 +281,8 @@ int main() {
     SwappedModulesReturnToTheStock();
     SwappedShipsLoseNothing();
     ModulesFindASuitableSlot();
+    SquadPaintCoversTheWholeTeam();
+    OnlyUsefulAddressesAreShown();
     ProfileSurvivesRoundTrip();
     InvalidValuesKeepDefaults();
     EveryUnitFitsTheEditor();

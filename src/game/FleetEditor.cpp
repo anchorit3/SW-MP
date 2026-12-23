@@ -397,6 +397,20 @@ void HirePilot(Holdings& holdings, size_t unit, size_t pilotIndex) {
     Assign(holdings.fleet, unit, {Field::Pilot, 0}, pilotIndex);
 }
 
+void StepSquadPaint(PlayerFleetConfig& fleet, int step) {
+    StepRow(fleet, kBaseUnit, {Field::BaseHull, 0}, step);
+    const char* faction = GetBaseVariantSpecSafe(fleet.base.hullVariant).factionKey;
+    for (PilotSlotLoadout& pilot : fleet.pilots) pilot.skinIdx = FindHullSkinByFaction(pilot.hullIdx, faction);
+}
+
+size_t SquadPaint(const PlayerFleetConfig& fleet) {
+    const char* faction = GetBaseVariantSpecSafe(fleet.base.hullVariant).factionKey;
+    const bool matches = std::all_of(std::begin(fleet.pilots), std::end(fleet.pilots), [faction](const PilotSlotLoadout& pilot) {
+        return !pilot.active || pilot.skinIdx == FindHullSkinByFaction(pilot.hullIdx, faction);
+    });
+    return matches ? fleet.base.hullVariant : kNoSlot;
+}
+
 void ToggleUnit(Holdings& holdings, size_t unit) {
     if (unit == kBaseUnit || unit >= kUnitCount) return;
     if (IsUnitActive(holdings.fleet, unit)) {

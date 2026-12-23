@@ -5,7 +5,7 @@
 
 namespace swmp {
 
-constexpr uint16_t kProtocolVersion = 19;
+constexpr uint16_t kProtocolVersion = 20;
 
 enum class ArenaPreset : uint8_t {
     Fighters4v4      = 0,
