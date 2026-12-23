@@ -5,7 +5,7 @@
 
 namespace swmp {
 
-constexpr uint16_t kProtocolVersion = 20;
+constexpr uint16_t kProtocolVersion = 21;
 
 enum class ArenaPreset : uint8_t {
     Fighters4v4      = 0,
@@ -77,6 +77,7 @@ enum class MsgType : uint8_t {
     CampaignContractResult = 29,
     CampaignClientCredits  = 30,
     MatchLeft              = 31,
+    CampaignSpawnWave      = 32,
 };
 
 enum class OrderType : uint8_t {
@@ -357,7 +358,16 @@ struct MsgCampaignClientCredits {
     int32_t   credits;
 };
 
+struct MsgCampaignSpawnWave {
+    MsgHeader hdr;
+    uint32_t  waveIndex;
+    char      contractId[48];
+};
+
 #pragma pack(pop)
+
+static_assert(sizeof(MsgCampaignSpawnWave) == sizeof(MsgHeader) + sizeof(uint32_t) + 48,
+              "MsgCampaignSpawnWave packed layout");
 
 static_assert(sizeof(MsgLaunchCustom) < 1024, "MsgLaunchCustom should stay compact");
 

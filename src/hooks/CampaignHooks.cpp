@@ -3,6 +3,7 @@
 #include "FleetTransfer.h"
 #include "MpHooks.h"
 #include "../core/Logger.h"
+#include "../core/TextEncoding.h"
 #include "../game/ContractCatalog.h"
 #include "../game/ContractMail.h"
 #include "../game/CoopCampaignSave.h"
@@ -90,6 +91,11 @@ int32_t g_lastSentClientCredits = -1;
 std::unordered_map<std::string, std::string> g_spawnedHullByPilotId;
 std::vector<uint32_t> g_expectedEnemyNetIds;
 size_t g_currentWaveIndex = 0;
+struct PendingRemoteWave {
+    std::string contractId;
+    uint32_t waveIndex = 0;
+};
+std::vector<PendingRemoteWave> g_pendingRemoteWaves;
 uint32_t g_pendingRemoteSaveRev = 0;
 uint64_t g_pendingRemoteSaveHash = 0;
 PendingRemoteLaunch g_pendingRemoteLaunch{};
@@ -157,20 +163,6 @@ std::string EscapeLuaString(const std::string& s) {
         if (ch == '\\' || ch == '"') out.push_back('\\');
         out.push_back(ch);
     }
-    return out;
-}
-
-std::string Utf8ToCp1250(const std::string& utf8) {
-    if (utf8.empty()) return {};
-    const int wlen = MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(), static_cast<int>(utf8.size()), nullptr, 0);
-    if (wlen <= 0) return utf8;
-    std::wstring wide(static_cast<size_t>(wlen), L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(), static_cast<int>(utf8.size()), wide.data(), wlen);
-
-    const int cpLen = WideCharToMultiByte(1250, 0, wide.c_str(), wlen, nullptr, 0, nullptr, nullptr);
-    if (cpLen <= 0) return utf8;
-    std::string out(static_cast<size_t>(cpLen), '\0');
-    WideCharToMultiByte(1250, 0, wide.c_str(), wlen, out.data(), cpLen, nullptr, nullptr);
     return out;
 }
 
@@ -972,6 +964,7 @@ void AbortActiveContract(const char* reason) {
         g_phase = ContractPhase::Idle;
         g_expectedEnemyNetIds.clear();
         g_currentWaveIndex = 0;
+        g_pendingRemoteWaves.clear();
         g_sawLiveEnemyInContract = false;
         g_sawLiveMothershipInContract = false;
         g_sawP1MsAlive = false;
@@ -994,6 +987,8 @@ void AbortActiveContract(const char* reason) {
         }
     }
 }
+
+bool SpawnReinforcementWave(const ContractDefinition& contract, size_t waveIdx, bool isHostSide = true);
 
 void SpawnActiveContractEntities() {
     std::string contractId;
@@ -1224,40 +1219,60 @@ void SpawnActiveContractEntities() {
                 saveSnap.player1Fleet.credits, saveSnap.player2Fleet.credits,
                 contract->enemies.size(), GetContractTotalWaveCount(*contract));
 
-    if (isHostSide) {
-        std::string lua;
-        lua += "if not MP_PlayDialog then\n"
-               "  mp_dlg_queue = {}; mp_dlg_idx = 0;\n"
-               "  function MP_DialogNext()\n"
-               "    mp_dlg_idx = mp_dlg_idx + 1;\n"
-               "    local item = mp_dlg_queue[mp_dlg_idx];\n"
-               "    if item and item[1] then item[1]:Message(item[2], item[3], \"MP_DialogNext\"); end\n"
-               "  end\n"
-               "  function MP_PlayDialog(lines) mp_dlg_queue = lines or {}; mp_dlg_idx = 0; MP_DialogNext(); end\n"
-               "end\n";
-        lua += "if AddQuest then AddQuest(\"mp_q_contract_w0\", \"" +
-               EscapeLuaString(contract->title) + "\", \"" +
-               EscapeLuaString(contract->briefing) + "\", QUEST_PROCESS) end\n";
-        if (!contract->openingRadio.empty()) {
-            lua += "if MP_PlayDialog then\n  local q = {}; local qn = 0;\n";
-            for (size_t i = 0; i < contract->openingRadio.size(); ++i) {
-                const auto& r = contract->openingRadio[i];
-                const char* spk = (r.speakerPilotId && r.speakerPilotId[0]) ? r.speakerPilotId : "BasePilot";
-                const char* msg = r.message ? r.message : "";
-                const int32_t dur = (r.durationSec > 0) ? r.durationSec : 5;
-                MP_LOG_INFO("[CAMPAIGN-RADIO] [%s] %s", spk, msg);
-                char rseg[512] = {};
-                std::snprintf(rseg, sizeof(rseg),
-                              "  local rp_%zu = CreatePilot(\"%s\");\n"
-                              "  if rp_%zu then qn = qn + 1; q[qn] = { rp_%zu, \"%s\", %d }; end\n",
-                              i, EscapeLuaString(spk).c_str(),
-                              i, i, EscapeLuaString(msg).c_str(), dur);
-                lua += rseg;
-            }
-            lua += "  if qn > 0 then MP_PlayDialog(q); end\nend\n";
+    std::string radioLua;
+    radioLua += "if not MP_PlayDialog then\n"
+                "  mp_dlg_queue = {}; mp_dlg_idx = 0;\n"
+                "  function MP_DialogNext()\n"
+                "    mp_dlg_idx = mp_dlg_idx + 1;\n"
+                "    local item = mp_dlg_queue[mp_dlg_idx];\n"
+                "    if item and item[1] then item[1]:Message(item[2], item[3], \"MP_DialogNext\"); end\n"
+                "  end\n"
+                "  function MP_PlayDialog(lines) mp_dlg_queue = lines or {}; mp_dlg_idx = 0; MP_DialogNext(); end\n"
+                "end\n";
+    radioLua += "if AddQuest then AddQuest(\"mp_q_contract_w0\", \"" +
+                EscapeLuaString(contract->title) + "\", \"" +
+                EscapeLuaString(contract->briefing) + "\", QUEST_PROCESS) end\n";
+    if (!contract->openingRadio.empty()) {
+        radioLua += "if MP_PlayDialog then\n  local q = {}; local qn = 0;\n";
+        for (size_t i = 0; i < contract->openingRadio.size(); ++i) {
+            const auto& r = contract->openingRadio[i];
+            const char* spk = (r.speakerPilotId && r.speakerPilotId[0]) ? r.speakerPilotId : "BasePilot";
+            const char* msg = r.message ? r.message : "";
+            const int32_t dur = (r.durationSec > 0) ? r.durationSec : 5;
+            MP_LOG_INFO("[CAMPAIGN-RADIO] [%s] %s", spk, msg);
+            char rseg[512] = {};
+            std::snprintf(rseg, sizeof(rseg),
+                          "  local rp_%zu = CreatePilot(\"%s\");\n"
+                          "  if rp_%zu then qn = qn + 1; q[qn] = { rp_%zu, \"%s\", %d }; end\n",
+                          i, EscapeLuaString(spk).c_str(),
+                          i, i, EscapeLuaString(msg).c_str(), dur);
+            radioLua += rseg;
         }
-        const std::string luaCp1250 = Utf8ToCp1250(lua);
-        MpHooks::RunLuaString(luaCp1250.c_str());
+        radioLua += "  if qn > 0 then MP_PlayDialog(q); end\nend\n";
+    }
+    const std::string luaCp1250 = Utf8ToCp1250(radioLua);
+    MpHooks::RunLuaString(luaCp1250.c_str());
+
+    if (!isHostSide) {
+        std::vector<PendingRemoteWave> queued;
+        {
+            std::lock_guard<std::mutex> lock(g_mutex);
+            auto it = g_pendingRemoteWaves.begin();
+            while (it != g_pendingRemoteWaves.end()) {
+                if (EqualsIgnoreCaseStr(it->contractId, contract->contractId)) {
+                    queued.push_back(std::move(*it));
+                    it = g_pendingRemoteWaves.erase(it);
+                } else {
+                    ++it;
+                }
+            }
+        }
+        std::sort(queued.begin(), queued.end(), [](const PendingRemoteWave& a, const PendingRemoteWave& b) {
+            return a.waveIndex < b.waveIndex;
+        });
+        for (const auto& w : queued) {
+            SpawnReinforcementWave(*contract, w.waveIndex, false);
+        }
     }
 }
 
@@ -1269,8 +1284,14 @@ void EmitContractQuestState(size_t waveIdx, const char* questState) {
     MpHooks::RunLuaString(lua);
 }
 
-bool SpawnReinforcementWave(const ContractDefinition& contract, size_t waveIdx) {
+bool SpawnReinforcementWave(const ContractDefinition& contract, size_t waveIdx, bool isHostSide) {
     if (waveIdx == 0 || waveIdx > contract.reinforcementWaves.size()) return false;
+    if (!isHostSide) {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        if (waveIdx <= g_currentWaveIndex) {
+            return true;
+        }
+    }
     const ContractWaveSpec& wave = contract.reinforcementWaves[waveIdx - 1u];
     std::vector<uint32_t> newNetIds;
     std::string lua;
@@ -1306,7 +1327,12 @@ bool SpawnReinforcementWave(const ContractDefinition& contract, size_t waveIdx) 
     lua += "end\n";
 
     if (!MpHooks::RunLuaString(lua.c_str())) {
-        AbortActiveContract("reinforcement wave Lua failed");
+        if (isHostSide) {
+            AbortActiveContract("reinforcement wave Lua failed");
+        } else {
+            MP_LOG_ERROR("[CAMPAIGN] Client reinforcement wave %zu Lua failed for '%s'",
+                         waveIdx, contract.contractId.c_str());
+        }
         return false;
     }
 
@@ -1316,8 +1342,10 @@ bool SpawnReinforcementWave(const ContractDefinition& contract, size_t waveIdx) 
         void* e = FindCarcassByExactNameSEH(tag);
         if (!e || !IsCarcassAliveAndNotDyingSEH(e)) {
             MP_LOG_ERROR("[CAMPAIGN] Reinforcement wave enemy '%s' missing after spawn", tag);
-            AbortActiveContract("reinforcement wave enemy failed to spawn");
-            return false;
+            if (isHostSide) {
+                AbortActiveContract("reinforcement wave enemy failed to spawn");
+                return false;
+            }
         }
     }
 
@@ -1358,6 +1386,10 @@ bool SpawnReinforcementWave(const ContractDefinition& contract, size_t waveIdx) 
     }
     const std::string rluaCp1250 = Utf8ToCp1250(rlua);
     MpHooks::RunLuaString(rluaCp1250.c_str());
+
+    if (isHostSide && MpSession::IsHostSyncActive()) {
+        MpSession::SendCampaignSpawnWave(contract.contractId.c_str(), static_cast<uint32_t>(waveIdx));
+    }
 
     MP_LOG_INFO("[CAMPAIGN] Contract '%s' reinforcement wave %zu/%zu ACTIVE (%zu enemies)",
                 contract.contractId.c_str(), waveIdx + 1u, GetContractTotalWaveCount(contract),
@@ -2102,14 +2134,23 @@ enum class Stage {
     Done,
 };
 
-bool IsEnabled() {
-    static int s_enabled = -1;
-    if (s_enabled < 0) {
+int GetMode() {
+    static int s_mode = -1;
+    if (s_mode < 0) {
         char buf[16] = {};
-        s_enabled = (GetEnvironmentVariableA("SW_MP_WAVE_TEST", buf, sizeof(buf)) > 0 &&
-                     std::strcmp(buf, "1") == 0) ? 1 : 0;
+        if (GetEnvironmentVariableA("SW_MP_WAVE_TEST", buf, sizeof(buf)) > 0) {
+            if (std::strcmp(buf, "1") == 0) s_mode = 1;
+            else if (std::strcmp(buf, "2") == 0) s_mode = 2;
+            else s_mode = 0;
+        } else {
+            s_mode = 0;
+        }
     }
-    return s_enabled == 1;
+    return s_mode;
+}
+
+bool IsEnabled() {
+    return GetMode() != 0;
 }
 
 Stage g_stage = Stage::Inactive;
@@ -2137,13 +2178,15 @@ void KillExpectedEnemies() {
 }
 
 void Tick() {
-    if (!IsEnabled()) return;
+    const int mode = GetMode();
+    if (mode == 0) return;
     const ULONGLONG now = GetTickCount64();
     if (g_stage == Stage::Inactive) {
         g_savePath = GetDllDirectoryPath() + L"\\multiwave_test.save";
         g_stage = Stage::WaitInitialBoot;
         g_stageAtMs = now;
-        MP_LOG_INFO("[MULTIWAVE-E2E] Starting automated multi-wave test (save=%ls)", g_savePath.c_str());
+        MP_LOG_INFO("[MULTIWAVE-E2E] Starting automated multi-wave test mode=%d (save=%ls)",
+                    mode, g_savePath.c_str());
     }
 
     switch (g_stage) {
@@ -2157,7 +2200,7 @@ void Tick() {
                 Fail("Could not write starter multiwave_test.save");
                 return;
             }
-            if (!StartContract("coop_contract_03", g_savePath, true)) {
+            if (!StartContract("coop_contract_03", g_savePath, mode == 1)) {
                 Fail("Failed to launch coop_contract_03");
                 return;
             }
@@ -2170,6 +2213,45 @@ void Tick() {
 
     case Stage::WaitWave1Active:
         if (g_phase == ContractPhase::Active) {
+            if (mode == 2) {
+                for (uint32_t netId : { 3501u, 3502u, 3503u, 3504u }) {
+                    char tag[32] = {};
+                    std::snprintf(tag, sizeof(tag), "MP_%u", netId);
+                    void* e = FindCarcassByExactNameSEH(tag);
+                    if (!e || !IsCarcassAliveAndNotDyingSEH(e)) {
+                        Fail("Client Wave 1 enemy missing");
+                        return;
+                    }
+                }
+                OnRemoteCampaignSpawnWave("coop_contract_03", 1u);
+                size_t curWave = 0;
+                {
+                    std::lock_guard<std::mutex> lock(g_mutex);
+                    curWave = g_currentWaveIndex;
+                }
+                if (curWave != 1u) {
+                    Fail("Client did not advance to wave index 1");
+                    return;
+                }
+                for (uint32_t netId : { 3511u, 3512u, 3513u, 3514u }) {
+                    char tag[32] = {};
+                    std::snprintf(tag, sizeof(tag), "MP_%u", netId);
+                    void* e = FindCarcassByExactNameSEH(tag);
+                    if (!e || !IsCarcassAliveAndNotDyingSEH(e)) {
+                        Fail("Client Wave 2 enemy missing after OnRemoteCampaignSpawnWave");
+                        return;
+                    }
+                }
+                OnRemoteCampaignSpawnWave("coop_contract_03", 1u);
+                OnRemoteContractResult(true, 3u, 37500, "coop_contract_03");
+                if (g_phase != ContractPhase::Completed) {
+                    Fail("Client did not transition to Completed on OnRemoteContractResult");
+                    return;
+                }
+                MP_LOG_INFO("[MULTIWAVE-E2E] CLIENT RESULT: PASS (wave=2/2, phase=Completed)");
+                g_stage = Stage::Done;
+                ExitProcess(0);
+            }
             g_stage = Stage::KillWave1;
             g_stageAtMs = now;
         } else if (now - g_stageAtMs > 25000u) {
@@ -2332,6 +2414,7 @@ bool StartContractInternal(const std::string& contractId,
         g_lastCheckMs = g_phaseStartedMs;
         g_expectedEnemyNetIds.clear();
         g_currentWaveIndex = 0;
+        g_pendingRemoteWaves.clear();
         g_spawnedHullByPilotId.clear();
         g_sawLiveEnemyInContract = false;
         g_sawLiveMothershipInContract = false;
@@ -2347,6 +2430,7 @@ bool StartContractInternal(const std::string& contractId,
         AbortActiveContract("LoadNamedLevelSEH failed");
         return false;
     }
+    MpSession::ResetEntityTrackingForNewLevel();
 
     if (isHostSide && MpSession::IsHostSyncActive()) {
         MpSession::SendCampaignLaunchContract(contract->contractId.c_str(),
@@ -2382,6 +2466,7 @@ void Shutdown() {
     g_phase = ContractPhase::Idle;
     g_expectedEnemyNetIds.clear();
     g_currentWaveIndex = 0;
+    g_pendingRemoteWaves.clear();
     g_spawnedHullByPilotId.clear();
     g_sawLiveEnemyInContract = false;
     g_sawLiveMothershipInContract = false;
@@ -2787,15 +2872,62 @@ void OnRemoteContractLaunch(const std::string& contractId, const std::string& le
                 contractId.c_str(), revision);
 }
 
+void OnRemoteCampaignSpawnWave(const std::string& contractId, uint32_t waveIndex) {
+    if (contractId.empty() || waveIndex == 0u) return;
+    ContractPhase phase;
+    bool isHostSide = true;
+    std::string activeId;
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        phase = g_phase;
+        isHostSide = g_activeIsHostSide;
+        activeId = g_activeContractId;
+        if (isHostSide) return;
+        if ((phase == ContractPhase::LoadingLevel || phase == ContractPhase::SpawningFleets) &&
+            EqualsIgnoreCaseStr(activeId, contractId)) {
+            const bool exists = std::any_of(
+                g_pendingRemoteWaves.begin(), g_pendingRemoteWaves.end(),
+                [&](const PendingRemoteWave& w) {
+                    return w.waveIndex == waveIndex && EqualsIgnoreCaseStr(w.contractId, contractId);
+                });
+            if (!exists) {
+                g_pendingRemoteWaves.push_back(PendingRemoteWave{ contractId, waveIndex });
+            }
+            MP_LOG_INFO("[CAMPAIGN] Queued remote reinforcement wave %u for '%s'",
+                        waveIndex, contractId.c_str());
+            return;
+        }
+    }
+    if (phase == ContractPhase::Active && EqualsIgnoreCaseStr(activeId, contractId)) {
+        const ContractDefinition* contract = FindContractById(contractId);
+        if (contract) {
+            SpawnReinforcementWave(*contract, waveIndex, false);
+        }
+        return;
+    }
+    MP_LOG_INFO("[CAMPAIGN] Ignoring remote wave %u for '%s' (phase=%d active='%s')",
+                waveIndex, contractId.c_str(), static_cast<int>(phase), activeId.c_str());
+}
+
 void OnRemoteContractResult(bool victory, uint32_t newRevision, int32_t rewardEach, const std::string& contractId) {
     MP_LOG_INFO("[CAMPAIGN] Remote contract '%s' result: victory=%d rev=%u rewardP2=%d",
                 contractId.c_str(), victory ? 1 : 0, newRevision, rewardEach);
-    std::lock_guard<std::mutex> lock(g_mutex);
-    if (victory) {
-        g_phase = ContractPhase::Completed;
-    } else {
-        g_phase = ContractPhase::Idle;
-        g_pendingRemoteLaunch = PendingRemoteLaunch{};
+    bool emitQuest = false;
+    size_t waveIdx = 0;
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        emitQuest = (g_phase == ContractPhase::Active && !g_activeIsHostSide);
+        waveIdx = g_currentWaveIndex;
+        g_pendingRemoteWaves.clear();
+        if (victory) {
+            g_phase = ContractPhase::Completed;
+        } else {
+            g_phase = ContractPhase::Idle;
+            g_pendingRemoteLaunch = PendingRemoteLaunch{};
+        }
+    }
+    if (emitQuest) {
+        EmitContractQuestState(waveIdx, victory ? "QUEST_DONE" : "QUEST_FAILED");
     }
 }
 

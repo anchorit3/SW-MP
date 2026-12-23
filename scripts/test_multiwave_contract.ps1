@@ -129,38 +129,58 @@ public class MultiWaveRunner32 {
 "@
 
     $t0 = (Get-Date).AddSeconds(-2)
-    $env:SW_MP_WAVE_TEST = "1"
     $gameExe = Join-Path $GameDir "StarWolves.exe"
     $dll = Join-Path $BuildDir "sw_mp.dll"
     $savePath = Join-Path $BuildDir "multiwave_test.save"
 
-    [uint32]$exitCode = 999
-    $procId = [MultiWaveRunner32]::Run($gameExe, $GameDir, $dll, [ref]$exitCode)
-    $log = Join-Path $BuildDir "sw_mp_$procId.log"
-    Write-Host "PID=$procId ProcExit=$exitCode"
-    $passed = $false
-    if (Test-Path $log) {
-        $lines = Get-Content $log
-        $lines | Where-Object { $_ -match "\[MULTIWAVE-E2E\]|\[CAMPAIGN|\[BOOT\]|\[ERR\]|\[FLEET\]" } | ForEach-Object { Write-Host $_ }
-        $joined = $lines -join "`n"
-        $passed = ($exitCode -eq 0) -and
-                  ($joined -match "\[MULTIWAVE-E2E\] RESULT: PASS") -and
-                  ($joined -match "reinforcement wave 2/2 ACTIVE") -and
-                  (-not ($joined -match "RunLuaString failed"))
+    $env:SW_MP_WAVE_TEST = "1"
+    [uint32]$exitCode1 = 999
+    $procId1 = [MultiWaveRunner32]::Run($gameExe, $GameDir, $dll, [ref]$exitCode1)
+    $log1 = Join-Path $BuildDir "sw_mp_$procId1.log"
+    Write-Host "`n--- Session 1: Host (PID=$procId1 ProcExit=$exitCode1) ---" -ForegroundColor Cyan
+    $pass1 = $false
+    if (Test-Path $log1) {
+        $lines1 = Get-Content $log1
+        $lines1 | Where-Object { $_ -match "\[MULTIWAVE-E2E\]|\[CAMPAIGN|\[BOOT\]|\[ERR\]|\[FLEET\]" } | ForEach-Object { Write-Host $_ }
+        $joined1 = $lines1 -join "`n"
+        $pass1 = ($exitCode1 -eq 0) -and
+                 ($joined1 -match "\[MULTIWAVE-E2E\] RESULT: PASS") -and
+                 ($joined1 -match "reinforcement wave 2/2 ACTIVE") -and
+                 (-not ($joined1 -match "RunLuaString failed"))
     } else {
-        Write-Host "MISSING_LOG=$log" -ForegroundColor Red
+        Write-Host "MISSING_LOG=$log1" -ForegroundColor Red
     }
 
     if (Test-Path $savePath) {
         $saveText = (Get-Content $savePath) -join "`n"
         if (-not ($saveText -match "coop_contract_03")) {
             Write-Host "FAIL: coop_contract_03 missing from multiwave_test.save" -ForegroundColor Red
-            $passed = $false
+            $pass1 = $false
         }
     } else {
         Write-Host "MISSING_SAVE=$savePath" -ForegroundColor Red
-        $passed = $false
+        $pass1 = $false
     }
+
+    $env:SW_MP_WAVE_TEST = "2"
+    [uint32]$exitCode2 = 999
+    $procId2 = [MultiWaveRunner32]::Run($gameExe, $GameDir, $dll, [ref]$exitCode2)
+    $log2 = Join-Path $BuildDir "sw_mp_$procId2.log"
+    Write-Host "`n--- Session 2: Client Replication (PID=$procId2 ProcExit=$exitCode2) ---" -ForegroundColor Cyan
+    $pass2 = $false
+    if (Test-Path $log2) {
+        $lines2 = Get-Content $log2
+        $lines2 | Where-Object { $_ -match "\[MULTIWAVE-E2E\]|\[CAMPAIGN|\[BOOT\]|\[ERR\]|\[FLEET\]" } | ForEach-Object { Write-Host $_ }
+        $joined2 = $lines2 -join "`n"
+        $pass2 = ($exitCode2 -eq 0) -and
+                 ($joined2 -match "\[MULTIWAVE-E2E\] CLIENT RESULT: PASS") -and
+                 ($joined2 -match "reinforcement wave 2/2 ACTIVE") -and
+                 (-not ($joined2 -match "RunLuaString failed"))
+    } else {
+        Write-Host "MISSING_LOG=$log2" -ForegroundColor Red
+    }
+
+    $passed = $pass1 -and $pass2
 
     $crashes = Get-WinEvent -FilterHashtable @{LogName='Application'; Id=1000; StartTime=$t0} -ErrorAction SilentlyContinue |
         Where-Object { $_.Message -match 'StarWolves|sw_mp' }
