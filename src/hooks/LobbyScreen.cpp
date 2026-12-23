@@ -127,6 +127,7 @@ bool Hook(uintptr_t address, void* detour, Function& original, const char* name)
 }
 
 void ReopenAfterMatch() {
+    ResetToLobbyPage();
     g_reopenRequested = true;
 }
 
