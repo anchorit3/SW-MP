@@ -51,6 +51,10 @@ Verified static binary analysis of **Star Wolves (2004)** — `StarWolves.exe` (
   - Dispatches `mode` in `0..3` via jump table at `0x0048FCDC` (`+0x18` pause flag, SoundManager/Engine calls).
   - Centralized single entry point with **26 callers** across keyboard shortcuts, HUD buttons, and Lua `Pause` (`0x00566F30`):
     - `0x0048FD05`, `0x0048FD89`, `0x0048fdfb`, `0x0049053f`, `0x004b42c9`, `0x004b5605`, `0x004b7faa`, `0x004ba678`, `0x004bb2d8`, `0x004d22a2`, `0x004e36e9`, `0x004e36fd`, `0x0051db51`, `0x0051dba1`, `0x0051dbf1`, `0x0051dc41`, `0x0052f1ab`, `0x0052fef2`, `0x005333ce`, `0x00534e8d`, `0x00534ec6`, `0x00566f8a`, `0x00566fd1`, `0x005a39cf`, `0x005a3aca`, `0x005a8453`.
+- **Pause/Speed HUD hint callback**: `0x0051E4B0` (jump table at `0x0051E520`) resolves live strings from `LocManager`:
+  - `#UI_HintGamePaused` (`0x0065A110`)
+  - `#UI_HintGame2X` (`0x0065A100`)
+  - `#UI_HintGame4X` (`0x0065A0F0`)
 
 ---
 

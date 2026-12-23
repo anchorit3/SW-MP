@@ -35,6 +35,7 @@ struct SessionSnapshot {
     std::string targetIp;
     uint16_t    port = 27015;
     std::string lastPauseBy;
+    std::string pauseBanner;
     std::string matchBanner;
     uint64_t    logRevision = 0;
     std::vector<std::string> recentLogs;
@@ -91,7 +92,7 @@ public:
     static void FlushHeadlessResult();
 
     // Called from StarWolves.exe main thread hooks
-    static void OnLocalPauseChanged(int32_t mode);
+    static bool OnLocalPauseRequested(int32_t mode, int32_t& outTargetMode, std::string& outActor);
     static void OnLocalClientOrder(OrderType type, uint32_t shipId, uint32_t targetId, const float destPos[3], uint32_t moveFlags);
     static void OnHostOrderExecuted(OrderType type, uint32_t shipId, uint32_t targetId, const float destPos[3], uint32_t moveFlags);
     static void OnHostShipDestroyed(uint32_t netId);

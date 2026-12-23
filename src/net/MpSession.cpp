@@ -4,6 +4,7 @@
 #include "Protocol.h"
 #include "../core/Logger.h"
 #include "../core/Version.h"
+#include "../hooks/ActivePauseController.h"
 #include "../hooks/CampaignHooks.h"
 #include "../hooks/EscapePodHooks.h"
 #include "../hooks/MpHooks.h"
@@ -147,6 +148,7 @@ std::string g_targetIp = "127.0.0.1";
 uint16_t    g_port = 27015;
 std::string g_lastPauseBy;
 int32_t     g_lastKnownPauseMode = -1;
+ActivePauseController g_pauseController;
 bool        g_syncEnabled = false;
 bool        g_arenaMode = false;
 uint32_t    g_arenaSeq = 0;
@@ -174,6 +176,8 @@ ULONGLONG   g_lastInterpMs = 0;
 
 bool        g_hasPendingGamePause = false;
 int32_t     g_pendingGamePauseMode = 0;
+std::string g_pendingGamePauseActor;
+bool        g_pendingRestorePauseHud = false;
 
 bool        g_hasPendingArenaSpawn = false;
 uint32_t    g_pendingArenaSeq = 0;
@@ -312,6 +316,9 @@ void ResetCombatStateLocked() {
     g_pendingClientLootSpawns.clear();
     g_pendingLootRemovals.clear();
     g_lastLootScanMs = 0;
+    g_pauseController.Reset(kPauseMode1x);
+    g_hasPendingGamePause = false;
+    g_pendingGamePauseActor.clear();
 }
 
 void RememberChatLocked(const std::string& sender, const std::string& text) {
@@ -327,6 +334,8 @@ void EndMatchLocked() {
     g_localReady = false;
     g_remoteReady = false;
     g_matchBanner.clear();
+    g_lastPauseBy.clear();
+    g_pendingRestorePauseHud = true;
     ResetCombatStateLocked();
     ++g_hangarRevision;
     RefreshHookFlagsLocked();
@@ -528,6 +537,8 @@ void ProcessAction(const Action& act) {
         g_p1Wins = 0;
         g_p2Wins = 0;
         g_matchBanner.clear();
+        g_lastPauseBy.clear();
+        g_pendingRestorePauseHud = true;
         g_localReady = false;
         g_remoteReady = false;
         g_hasRemoteFleet = false;
@@ -552,6 +563,8 @@ void ProcessAction(const Action& act) {
         g_p1Wins = 0;
         g_p2Wins = 0;
         g_matchBanner.clear();
+        g_lastPauseBy.clear();
+        g_pendingRestorePauseHud = true;
         g_localReady = false;
         g_remoteReady = false;
         g_hasRemoteFleet = false;
@@ -575,6 +588,8 @@ void ProcessAction(const Action& act) {
         g_p1Wins = 0;
         g_p2Wins = 0;
         g_matchBanner.clear();
+        g_lastPauseBy.clear();
+        g_pendingRestorePauseHud = true;
         g_localReady = false;
         g_remoteReady = false;
         g_hasRemoteFleet = false;
@@ -602,12 +617,30 @@ void ProcessAction(const Action& act) {
         break;
 
     case PendingOp::SetPauseLocal:
-        g_lastPauseBy = g_playerName;
-        g_lastKnownPauseMode = act.intVal;
-        g_pendingGamePauseMode = act.intVal;
-        g_hasPendingGamePause = true;
-        MP_LOG_INFO("[SYNC] Lobby -> %s (by %s)", PauseModeLabel(act.intVal), g_playerName.c_str());
-        BroadcastSetPause(act.intVal, g_playerName, 0);
+        if (g_syncEnabled && g_transport && g_transport->IsConnected()) {
+            const PauseDecision dec = g_pauseController.RequestLocalSetMode(
+                GetTickCount64(), act.intVal, g_playerName, g_transport->IsHost());
+            if (!dec.accepted) {
+                break;
+            }
+            g_lastPauseBy = g_pauseController.GetLastActorName();
+            g_lastKnownPauseMode = dec.targetMode;
+            g_pendingGamePauseMode = dec.targetMode;
+            g_pendingGamePauseActor = g_lastPauseBy;
+            g_hasPendingGamePause = true;
+            MP_LOG_INFO("[SYNC] Lobby -> %s (by %s)", PauseModeLabel(dec.targetMode), g_lastPauseBy.c_str());
+            if (dec.shouldSendPacket) {
+                BroadcastSetPause(dec.targetMode, g_lastPauseBy, 0);
+            }
+        } else {
+            g_lastPauseBy = g_playerName;
+            g_lastKnownPauseMode = act.intVal;
+            g_pendingGamePauseMode = act.intVal;
+            g_pendingGamePauseActor.clear();
+            g_hasPendingGamePause = true;
+            MP_LOG_INFO("[SYNC] Lobby -> %s (by %s)", PauseModeLabel(act.intVal), g_playerName.c_str());
+            BroadcastSetPause(act.intVal, g_playerName, 0);
+        }
         break;
 
     case PendingOp::ToggleSync:
@@ -885,13 +918,31 @@ void HandlePacket(uint32_t peerId, const std::vector<uint8_t>& payload) {
             MsgSetPause msg{};
             std::memcpy(&msg, payload.data(), sizeof(msg));
             msg.sender[sizeof(msg.sender) - 1] = '\0';
-            g_lastPauseBy = msg.sender[0] ? msg.sender : "Remote";
-            g_lastKnownPauseMode = msg.mode;
-            g_pendingGamePauseMode = msg.mode;
-            g_hasPendingGamePause = true;
-            MP_LOG_INFO("[SYNC] Remote -> %s (by %s)", PauseModeLabel(msg.mode), g_lastPauseBy.c_str());
-            if (g_transport && g_transport->IsHost()) {
-                BroadcastSetPause(msg.mode, g_lastPauseBy, peerId);
+            const bool isLocalHost = g_transport && g_transport->IsHost();
+            const bool remoteIsHost = !isLocalHost;
+            const std::string sender = msg.sender[0] ? msg.sender : "Remote";
+            const PauseDecision dec = g_pauseController.ApplyRemoteSetPause(
+                GetTickCount64(), msg.mode, sender, remoteIsHost, isLocalHost);
+            if (dec.accepted) {
+                g_lastPauseBy = g_pauseController.GetLastActorName();
+                g_lastKnownPauseMode = dec.targetMode;
+                g_pendingGamePauseMode = dec.targetMode;
+                g_pendingGamePauseActor = g_lastPauseBy;
+                g_hasPendingGamePause = true;
+                MP_LOG_INFO("[SYNC] Remote -> %s (by %s)", PauseModeLabel(dec.targetMode), g_lastPauseBy.c_str());
+                if (isLocalHost) {
+                    BroadcastSetPause(dec.targetMode, g_lastPauseBy, peerId);
+                }
+            } else if (dec.shouldBroadcastAuthoritative && isLocalHost) {
+                const std::string hostActor = g_pauseController.GetLastActorName();
+                MP_LOG_INFO("[SYNC] Host pause tie-break (%s): re-broadcasting %s (by %s)",
+                            dec.rejectReason ? dec.rejectReason : "conflict",
+                            PauseModeLabel(dec.targetMode), hostActor.c_str());
+                BroadcastSetPause(dec.targetMode, hostActor, 0);
+            } else {
+                MP_LOG_INFO("[SYNC] Ignored remote pause -> %s (by %s, reason=%s)",
+                            PauseModeLabel(msg.mode), sender.c_str(),
+                            dec.rejectReason ? dec.rejectReason : "rejected");
             }
         }
         break;
@@ -1855,17 +1906,39 @@ void MpSession::FlushHeadlessResult() {
     PersistHeadlessResultLocked();
 }
 
-void MpSession::OnLocalPauseChanged(int32_t mode) {
+bool MpSession::OnLocalPauseRequested(int32_t mode, int32_t& outTargetMode, std::string& outActor) {
     std::lock_guard<std::mutex> lock(g_stateMutex);
-    g_lastPauseBy = g_playerName;
-    g_lastKnownPauseMode = mode;
-    if (g_arenaVictoryLogged) {
-        return;
+    if (!g_syncEnabled || !g_transport || !g_transport->IsConnected() || g_arenaVictoryLogged) {
+        g_lastKnownPauseMode = mode;
+        outTargetMode = mode;
+        outActor.clear();
+        return true;
     }
-    if (g_transport && g_transport->IsConnected()) {
-        MP_LOG_INFO("[SYNC] Pause/Speed -> %s (by %s)", PauseModeLabel(mode), g_playerName.c_str());
-        BroadcastSetPause(mode, g_playerName, 0);
+    const uint64_t nowMs = GetTickCount64();
+    const PauseDecision dec = g_pauseController.RequestLocalSetMode(
+        nowMs, mode, g_playerName, g_transport->IsHost());
+    if (!dec.accepted) {
+        if (dec.rejectReason && std::strcmp(dec.rejectReason, "cooldown") == 0) {
+            MP_LOG_INFO("[SYNC] Suppressed rapid local pause toggle -> %s (cooldown %llums left)",
+                        PauseModeLabel(mode),
+                        static_cast<unsigned long long>(g_pauseController.GetCooldownRemainingMs(nowMs)));
+            outTargetMode = dec.targetMode;
+            outActor.clear();
+            return false;
+        }
+        outTargetMode = mode;
+        outActor = g_pauseController.GetLastActorName();
+        return true;
     }
+    g_lastPauseBy = g_pauseController.GetLastActorName();
+    g_lastKnownPauseMode = dec.targetMode;
+    outTargetMode = dec.targetMode;
+    outActor = g_lastPauseBy;
+    if (dec.shouldSendPacket) {
+        MP_LOG_INFO("[SYNC] Pause/Speed -> %s (by %s)", PauseModeLabel(dec.targetMode), g_lastPauseBy.c_str());
+        BroadcastSetPause(dec.targetMode, g_lastPauseBy, 0);
+    }
+    return true;
 }
 
 void MpSession::OnLocalClientOrder(OrderType type, uint32_t shipId, uint32_t targetId, const float destPos[3], uint32_t moveFlags) {
@@ -1960,6 +2033,8 @@ void MpSession::OnLocalHangarClosed() {
 void MpSession::TickOnGameThread() {
     bool applyPause = false;
     int32_t pauseMode = 0;
+    std::string pauseActor;
+    bool restorePauseHud = false;
     bool spawnArena = false;
     uint32_t spawnSeq = 0;
     ArenaPreset spawnPreset = ArenaPreset::Fighters4v4;
@@ -2017,9 +2092,15 @@ void MpSession::TickOnGameThread() {
             remoteLoadouts = std::move(g_pendingRemoteLoadouts);
             g_pendingRemoteLoadouts.clear();
         }
+        if (g_pendingRestorePauseHud) {
+            restorePauseHud = true;
+            g_pendingRestorePauseHud = false;
+        }
         if (g_hasPendingGamePause) {
             applyPause = true;
             pauseMode = g_pendingGamePauseMode;
+            pauseActor = g_pendingGamePauseActor;
+            g_pendingGamePauseActor.clear();
             g_hasPendingGamePause = false;
         }
         if (g_hasPendingArenaSpawn && (g_headlessMatch || MpHooks::MenuLaunchSpawnGate())) {
@@ -2130,8 +2211,11 @@ void MpSession::TickOnGameThread() {
         }
     }
 
+    if (restorePauseHud) {
+        MpHooks::RestorePauseHudLabels();
+    }
     if (applyPause) {
-        MpHooks::ApplyRemotePause(pauseMode);
+        MpHooks::ApplyRemotePause(pauseMode, pauseActor.empty() ? nullptr : pauseActor.c_str());
     }
 
     // Headless handoff match auto-launch once BOTH games have finished loading mp_arena
@@ -3089,6 +3173,9 @@ void MpSession::ResetEntityTrackingForNewLevel() {
     g_hostSeenAliveIds.clear();
     g_remoteTargets.clear();
     g_pendingClientKills.clear();
+    g_pauseController.Reset(kPauseMode1x);
+    g_hasPendingGamePause = false;
+    g_pendingGamePauseActor.clear();
 }
 
 void MpSession::LeaveMatch() {
@@ -3134,6 +3221,7 @@ SessionSnapshot MpSession::GetSnapshot() {
         snap.targetIp        = g_targetIp;
         snap.port            = g_port;
         snap.lastPauseBy     = g_lastPauseBy;
+        snap.pauseBanner     = g_pauseController.GetBannerText(GetTickCount64());
         snap.matchBanner     = g_matchBanner;
 
         snap.budgetCredits      = g_budgetCredits;

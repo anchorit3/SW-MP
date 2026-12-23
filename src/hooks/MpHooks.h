@@ -44,7 +44,8 @@ public:
     static void Uninstall();
     static bool IsInstalled();
 
-    static bool ApplyRemotePause(int32_t mode);
+    static bool ApplyRemotePause(int32_t mode, const char* actorName = nullptr);
+    static void RestorePauseHudLabels();
     static int32_t GetCurrentPauseMode();
     static uint32_t CountLiveCarcasses();
 
