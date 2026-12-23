@@ -79,6 +79,10 @@ bool ReleaseMercenaryFromFleet(MercenaryPoolState& state,
 /// Permanently marks a mercenary dead (never revives). Returns false only if not found.
 bool MarkMercenaryDead(MercenaryPoolState& state, const std::string& mercId);
 
+size_t PruneDeadRecruits(MercenaryPoolState& state,
+                         FleetProfile* p1Fleet = nullptr,
+                         FleetProfile* p2Fleet = nullptr);
+
 /// Deterministically generates a cheap zero-perk recruit assigned directly to playerIndex (1 or 2).
 /// Returned pointer remains valid until the next mutation to state.mercenaries.
 const MercenaryEntry* GenerateRecruit(MercenaryPoolState& state,

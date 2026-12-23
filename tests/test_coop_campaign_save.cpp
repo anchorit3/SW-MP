@@ -43,8 +43,9 @@ int main() {
     const std::string serialized = swmp::SerializeCoopCampaignSave(save);
     swmp::CoopCampaignSave parsed{};
     assert(swmp::DeserializeCoopCampaignSave(serialized, parsed));
-    assert(parsed.schemaVersion == 1);
+    assert(parsed.schemaVersion == swmp::kCoopCampaignSaveSchemaVersion);
     assert(parsed.revision == 1);
+    assert(parsed.mercenaryPool.mercenaries.size() == swmp::kNamedMercenaryCount);
     assert(parsed.campaignId == "cmp_test");
     assert(parsed.player1Name == "Dawid" && parsed.player2Name == "Arek");
     assert(parsed.pairKey == "arek|dawid");
@@ -270,6 +271,197 @@ int main() {
                 assert(p.mountedModules.size() == 1 && p.mountedModules[0] == "ac2");
             }
         }
+    }
+
+    // 9. Legacy v1 save backward compatibility and corrupt v2 block rejection
+    {
+        std::string v1Text =
+            "[Campaign]\n"
+            "schema=1\n"
+            "revision=4\n"
+            "last_synced_revision=3\n"
+            "campaign_id=legacy_v1\n"
+            "pair_key=arek|dawid\n"
+            "player1_name=Dawid\n"
+            "player2_name=Arek\n"
+            "active_contract=\n"
+            "completed=coop_contract_01\n"
+            "shared_credits=250\n"
+            "player1_debt=0\n"
+            "player2_debt=0\n\n"
+            "<<<BEGIN_FLEET_1>>>\n" + swmp::SerializeFleetProfile(save.player1Fleet) + "<<<END_FLEET_1>>>\n\n"
+            "<<<BEGIN_FLEET_2>>>\n" + swmp::SerializeFleetProfile(save.player2Fleet) + "<<<END_FLEET_2>>>\n";
+        swmp::CoopCampaignSave loadedV1{};
+        assert(swmp::DeserializeCoopCampaignSave(v1Text, loadedV1));
+        assert(loadedV1.schemaVersion == 1);
+        assert(loadedV1.mercenaryPool.mercenaries.size() == swmp::kNamedMercenaryCount);
+        assert(loadedV1.loanLedger.records.empty());
+        assert(swmp::IsMailCompleted(loadedV1.mailInbox, "coop_contract_01"));
+
+        const std::string badMercBlock = v1Text + "\n<<<BEGIN_MERCENARY_POOL>>>\n[MercenaryPool]\nschema=99\n<<<END_MERCENARY_POOL>>>\n";
+        swmp::CoopCampaignSave badV2{};
+        assert(!swmp::DeserializeCoopCampaignSave(badMercBlock, badV2));
+        const std::string truncatedLoan = v1Text + "\n<<<BEGIN_LOAN_LEDGER>>>\n[LoanLedger]\n";
+        assert(!swmp::DeserializeCoopCampaignSave(truncatedLoan, badV2));
+    }
+
+    // 10. Campaign Core v2 round-trip, Port mercs, Black Market + permadeath, hull assignment & release
+    {
+        swmp::CoopCampaignSave v2 = swmp::CreateStarterCampaignSave("core_v2", "Dawid", "Arek");
+        v2.player1Fleet.credits = 50000;
+        v2.player2Fleet.credits = 50000;
+        v2.player1Fleet.portStorage = { { "excalibur_pl0", 2, true }, { "lc2", 1, false } };
+
+        assert(swmp::HireCampaignMercenary(v2, "merc_vesper", 1, "excalibur_pl0"));
+        assert(v2.player1Fleet.portStorage[0].count == 1);
+        auto bm = swmp::EvaluateCampaignBlackMarket(v2);
+        assert(bm.p1HasAccess && !bm.p2HasAccess && bm.p1CanProxyForP2 && bm.sharedMarketOpen);
+
+        assert(swmp::HireCampaignMercenary(v2, "merc_kestrel", 1, ""));
+        bool kestrelGrounded = false;
+        for (const auto& p : v2.player1Fleet.pilots) {
+            if (p.pilotId == "merc_kestrel") {
+                kestrelGrounded = (p.shipHull.empty() && p.docked);
+            }
+        }
+        assert(kestrelGrounded);
+
+        assert(swmp::AssignCampaignPilotHull(v2, 1, "merc_kestrel", "excalibur_pl0"));
+        for (auto& p : v2.player1Fleet.pilots) {
+            if (p.pilotId == "merc_kestrel") {
+                p.mountedModules = { "ac2" };
+            }
+        }
+        assert(swmp::AssignCampaignPilotHull(v2, 1, "merc_kestrel", ""));
+        bool hasAc2Back = false;
+        bool hasHullBack = false;
+        for (const auto& it : v2.player1Fleet.portStorage) {
+            if (!it.isShip && it.name == "ac2" && it.count == 1) hasAc2Back = true;
+            if (it.isShip && it.name == "excalibur_pl0" && it.count == 1) hasHullBack = true;
+        }
+        assert(hasAc2Back && hasHullBack);
+
+        assert(swmp::AssignCampaignPilotHull(v2, 1, "merc_kestrel", "excalibur_pl0"));
+        for (auto& p : v2.player1Fleet.pilots) {
+            if (p.pilotId == "merc_kestrel") p.mountedModules = { "lc2" };
+        }
+        assert(swmp::ReleaseCampaignMercenary(v2, "merc_kestrel", 1));
+        assert(swmp::FindMercenary(v2.mercenaryPool, "merc_kestrel")->ownerPlayer == 0);
+        int32_t lc2Count = 0;
+        int32_t hullCount = 0;
+        for (const auto& it : v2.player1Fleet.portStorage) {
+            if (!it.isShip && it.name == "lc2") lc2Count += it.count;
+            if (it.isShip && it.name == "excalibur_pl0") hullCount += it.count;
+        }
+        assert(lc2Count == 2 && hullCount == 1);
+
+        assert(swmp::MarkCampaignMailRead(v2, "coop_contract_01"));
+        assert(!swmp::MarkCampaignMailRead(v2, "coop_contract_01"));
+        assert(swmp::MarkCampaignMailAccepted(v2, "coop_contract_01"));
+
+        const uint32_t loanId = swmp::LoanCampaignItem(v2, 1, 2, "lc2", false, 1);
+        assert(loanId > 0);
+        assert(swmp::ContributeCampaignSharedFund(v2, 1, 1000));
+        assert(swmp::WithdrawCampaignSharedFund(v2, 2, 400));
+        assert(v2.sharedCreditsPool == 600);
+        assert(swmp::TransferCampaignItem(v2, 1, 2, "ac2", false, 1, true));
+
+        const std::string v2Ser = swmp::SerializeCoopCampaignSave(v2);
+        swmp::CoopCampaignSave v2Parsed{};
+        assert(swmp::DeserializeCoopCampaignSave(v2Ser, v2Parsed));
+        assert(swmp::ComputeCampaignContentHash(v2) == swmp::ComputeCampaignContentHash(v2Parsed));
+        assert(swmp::FindMercenary(v2Parsed.mercenaryPool, "merc_vesper")->ownerPlayer == 1);
+        assert(v2Parsed.loanLedger.records.size() == 1);
+        assert(swmp::IsMailAccepted(v2Parsed.mailInbox, "coop_contract_01"));
+
+        const std::wstring v2Path = L"test_coop_campaign_v2_tmp.save";
+        assert(swmp::SaveCoopCampaignToFile(v2Path, v2));
+        assert(swmp::RecordCampaignPilotPermadeath(v2Path, 1, "merc_vesper"));
+        swmp::CoopCampaignSave afterMercDeath{};
+        assert(swmp::LoadCoopCampaignFromFile(v2Path, afterMercDeath));
+        assert(swmp::FindMercenary(afterMercDeath.mercenaryPool, "merc_vesper")->dead);
+        bm = swmp::EvaluateCampaignBlackMarket(afterMercDeath);
+        assert(!bm.p1HasAccess && !bm.sharedMarketOpen);
+        _wremove(v2Path.c_str());
+    }
+
+    // 11. Automatic loan settlement on victory/defeat, mail unlocking & debt lock, recruit recycling in save
+    {
+        swmp::CoopCampaignSave s = swmp::CreateStarterCampaignSave("loans_mail", "P1", "P2");
+        s.player1Fleet.credits = 100000;
+        s.player2Fleet.credits = 100000;
+        s.player1Fleet.portStorage = { { "lc2", 1, false }, { "excalibur_pl0", 1, true }, { "ac2", 1, false } };
+
+        auto mailsStart = swmp::GetCampaignAvailableMails(s);
+        assert(mailsStart.size() == 2);
+        bool hasC1Start = false;
+        bool hasRecStart = false;
+        for (const auto& m : mailsStart) {
+            if (m.contractId == "coop_contract_01") hasC1Start = true;
+            if (m.contractId == "coop_contract_recovery") hasRecStart = true;
+        }
+        assert(hasC1Start && hasRecStart);
+
+        const uint32_t l1 = swmp::LoanCampaignItem(s, 1, 2, "lc2", false, 1);
+        const uint32_t l2 = swmp::LoanCampaignItem(s, 1, 2, "excalibur_pl0", true, 1);
+        assert(l1 > 0 && l2 > 0);
+        swmp::LoanResolutionSummary vicLoans{};
+        swmp::ApplyContractVictory(s, "coop_contract_01", 30000, nullptr, nullptr, false, &vicLoans);
+        assert(vicLoans.returnedCount == 2 && vicLoans.lostCount == 0);
+        assert(swmp::IsMailCompleted(s.mailInbox, "coop_contract_01"));
+
+        auto mailsAfterC1 = swmp::GetCampaignAvailableMails(s);
+        bool hasC2 = false;
+        for (const auto& m : mailsAfterC1) {
+            if (m.contractId == "coop_contract_02") hasC2 = true;
+        }
+        assert(hasC2);
+
+        const uint32_t lc = swmp::LoanCampaignItem(s, 1, 2, "ac2", false, 1);
+        const uint32_t ls = swmp::LoanCampaignItem(s, 1, 2, "excalibur_pl0", true, 1);
+        assert(lc > 0 && ls > 0);
+        s.player2Fleet.portStorage.clear();
+        s.player2Fleet.mothershipCargo.push_back({ "ac2", 1, false });
+        for (auto& p : s.player2Fleet.pilots) {
+            if (p.pilotId == "Viper") p.shipHull = "excalibur_pl0";
+        }
+        swmp::ContractDefeatInput def{};
+        def.contractId = "coop_contract_02";
+        def.player2BaseDestroyed = true;
+        const auto dsum = swmp::ApplyContractDefeat(s, def, nullptr, nullptr);
+        assert(dsum.loanResolution.lostCount == 1);
+        assert(dsum.loanResolution.returnedCount == 1);
+        bool viperGrounded = false;
+        for (const auto& p : s.player2Fleet.pilots) {
+            if (p.pilotId == "Viper") viperGrounded = (p.shipHull.empty() && p.docked);
+        }
+        assert(viperGrounded);
+
+        s.player1Debt = 5000;
+        auto mailsDebt = swmp::GetCampaignAvailableMails(s);
+        assert(mailsDebt.size() == 1 && mailsDebt[0].contractId == "coop_contract_debt");
+        s.player1Debt = 0;
+
+        for (size_t i = 0; i < swmp::kMaxRecruitPoolSize; ++i) {
+            const auto* r = swmp::HireCampaignRecruit(s, 1, "");
+            assert(r != nullptr);
+        }
+        assert(swmp::HireCampaignRecruit(s, 1, "") == nullptr);
+        swmp::ContractDefeatInput podKill{};
+        podKill.contractId = "coop_contract_02";
+        podKill.isRetreat = true;
+        podKill.driftingPods.push_back({ 1u, "MP_Recruit_04" });
+        swmp::ApplyContractDefeat(s, podKill, nullptr, nullptr);
+        const auto* r25 = swmp::HireCampaignRecruit(s, 1, "");
+        assert(r25 != nullptr && r25->id == "MP_Recruit_04");
+        int count04 = 0;
+        for (const auto& p : s.player1Fleet.pilots) {
+            if (p.pilotId == "MP_Recruit_04") {
+                ++count04;
+                assert(!p.dead);
+            }
+        }
+        assert(count04 == 1);
     }
 
     _wremove(tmpPath.c_str());

@@ -1,11 +1,16 @@
 #pragma once
 
+#include "ContractMail.h"
 #include "FleetProfile.h"
+#include "IntermissionTrade.h"
+#include "MercenaryPool.h"
 #include <cstdint>
 #include <string>
 #include <vector>
 
 namespace swmp {
+
+constexpr uint32_t kCoopCampaignSaveSchemaVersion = 2;
 
 /// Decision produced when comparing local and remote copies of a pair's CoopCampaignSave.
 enum class CampaignSyncDecision : uint8_t {
@@ -17,7 +22,7 @@ enum class CampaignSyncDecision : uint8_t {
 
 /// Persistent save owned by a specific pair of co-op players (independent from native SW1 saves).
 struct CoopCampaignSave {
-    uint32_t schemaVersion = 1;
+    uint32_t schemaVersion = kCoopCampaignSaveSchemaVersion;
     uint32_t revision = 1;
     uint32_t lastSyncedRevision = 0;
     std::string campaignId;
@@ -31,6 +36,9 @@ struct CoopCampaignSave {
     int32_t player2Debt = 0;
     FleetProfile player1Fleet;
     FleetProfile player2Fleet;
+    MercenaryPoolState mercenaryPool;
+    LoanLedger loanLedger;
+    MailInboxState mailInbox;
 };
 
 /// Builds a fresh starter co-op campaign save for two Motherships and starter wings.
@@ -85,6 +93,7 @@ struct ContractDefeatSummary {
     int32_t player1AddedDebt = 0;
     int32_t player2AddedDebt = 0;
     int32_t lostPilotsCount = 0;
+    LoanResolutionSummary loanResolution;
 };
 
 int32_t ComputeMothershipRebuildCost(const FleetProfile& fleet);
@@ -94,7 +103,8 @@ void ApplyContractVictory(CoopCampaignSave& save,
                           int32_t rewardCreditsTotal,
                           const FleetProfile* exportedP1,
                           const FleetProfile* exportedP2,
-                          bool isDebtRepayment = false);
+                          bool isDebtRepayment = false,
+                          LoanResolutionSummary* outLoanResolution = nullptr);
 
 ContractDefeatSummary ApplyContractDefeat(CoopCampaignSave& save,
                                           const ContractDefeatInput& input,
@@ -106,5 +116,54 @@ ContractDefeatSummary ApplyContractDefeat(CoopCampaignSave& save,
 bool RecordCampaignPilotPermadeath(const std::wstring& path,
                                    uint8_t ownerTeam,
                                    const std::string& pilotId);
+
+bool HireCampaignMercenary(CoopCampaignSave& save,
+                           const std::string& mercId,
+                           uint8_t playerIndex,
+                           const std::string& assignedShipHull = "");
+
+const MercenaryEntry* HireCampaignRecruit(CoopCampaignSave& save,
+                                          uint8_t playerIndex,
+                                          const std::string& assignedShipHull = "");
+
+bool ReleaseCampaignMercenary(CoopCampaignSave& save,
+                              const std::string& mercId,
+                              uint8_t playerIndex);
+
+bool AssignCampaignPilotHull(CoopCampaignSave& save,
+                             uint8_t playerIndex,
+                             const std::string& pilotId,
+                             const std::string& newShipHull);
+
+bool TransferCampaignItem(CoopCampaignSave& save,
+                          uint8_t fromPlayer,
+                          uint8_t toPlayer,
+                          const std::string& itemName,
+                          bool isShip,
+                          int32_t count,
+                          bool fromPortStorage = true);
+
+uint32_t LoanCampaignItem(CoopCampaignSave& save,
+                          uint8_t ownerPlayer,
+                          uint8_t borrowerPlayer,
+                          const std::string& itemName,
+                          bool isShip,
+                          int32_t count);
+
+bool ContributeCampaignSharedFund(CoopCampaignSave& save,
+                                  uint8_t playerIndex,
+                                  int32_t amount);
+
+bool WithdrawCampaignSharedFund(CoopCampaignSave& save,
+                                uint8_t playerIndex,
+                                int32_t amount);
+
+BlackMarketCoopStatus EvaluateCampaignBlackMarket(const CoopCampaignSave& save);
+
+std::vector<ContractMailEntry> GetCampaignAvailableMails(const CoopCampaignSave& save);
+
+bool MarkCampaignMailRead(CoopCampaignSave& save, const std::string& contractId);
+bool MarkCampaignMailAccepted(CoopCampaignSave& save, const std::string& contractId);
+bool MarkCampaignMailDeclined(CoopCampaignSave& save, const std::string& contractId);
 
 } // namespace swmp

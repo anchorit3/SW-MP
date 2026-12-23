@@ -345,10 +345,70 @@ static void TestSerializationAndRejection() {
     assert(!swmp::DeserializeMercenaryPool(badCsv, bad));
 }
 
+static void TestDeadRecruitRecyclingAndPrune() {
+    swmp::MercenaryPoolState pool = swmp::CreateDefaultMercenaryPool(424242ULL);
+    int32_t credits = 100000;
+    for (size_t i = 0; i < swmp::kMaxRecruitPoolSize; ++i) {
+        const swmp::MercenaryEntry* r = swmp::GenerateRecruit(pool, (i % 2 == 0) ? 1 : 2, credits);
+        assert(r != nullptr);
+    }
+    const uint64_t fullRng = pool.rngState;
+    const uint32_t fullSeq = pool.nextRecruitSeq;
+    const int32_t fullCredits = credits;
+    assert(swmp::GenerateRecruit(pool, 1, credits) == nullptr);
+    assert(pool.rngState == fullRng && pool.nextRecruitSeq == fullSeq && credits == fullCredits);
+
+    assert(swmp::MarkMercenaryDead(pool, "MP_Recruit_03"));
+    assert(swmp::MarkMercenaryDead(pool, "mp_recruit_17"));
+    assert(swmp::FindMercenary(pool, "MP_Recruit_03")->dead);
+    assert(swmp::FindMercenary(pool, "MP_Recruit_17")->dead);
+
+    const swmp::MercenaryEntry* recycled1 = swmp::GenerateRecruit(pool, 2, credits);
+    assert(recycled1 != nullptr);
+    assert(recycled1->id == "MP_Recruit_03");
+    assert(!recycled1->dead && recycled1->isProcedural && recycled1->ownerPlayer == 2);
+
+    const swmp::MercenaryEntry* recycled2 = swmp::GenerateRecruit(pool, 1, credits);
+    assert(recycled2 != nullptr);
+    assert(recycled2->id == "MP_Recruit_17");
+    assert(!recycled2->dead && recycled2->isProcedural && recycled2->ownerPlayer == 1);
+
+    assert(pool.nextRecruitSeq == fullSeq + 2);
+    assert(pool.mercenaries.size() == swmp::kNamedMercenaryCount + swmp::kMaxRecruitPoolSize);
+    assert(swmp::GenerateRecruit(pool, 1, credits) == nullptr);
+
+    const std::string text = swmp::SerializeMercenaryPool(pool);
+    swmp::MercenaryPoolState roundTripped{};
+    assert(swmp::DeserializeMercenaryPool(text, roundTripped));
+    assert(roundTripped.nextRecruitSeq == pool.nextRecruitSeq);
+    assert(roundTripped.mercenaries.size() == pool.mercenaries.size());
+
+    swmp::FleetProfile p1Fleet;
+    swmp::FleetProfile p2Fleet;
+    swmp::FleetPilotProfile alive05;
+    alive05.pilotId = "MP_Recruit_05";
+    alive05.dead = false;
+    p1Fleet.pilots.push_back(alive05);
+    swmp::FleetPilotProfile dead06;
+    dead06.pilotId = "MP_Recruit_06";
+    dead06.dead = true;
+    p2Fleet.pilots.push_back(dead06);
+
+    assert(swmp::MarkMercenaryDead(pool, "MP_Recruit_05"));
+    assert(swmp::MarkMercenaryDead(pool, "MP_Recruit_06"));
+    const size_t pruned = swmp::PruneDeadRecruits(pool, &p1Fleet, &p2Fleet);
+    assert(pruned == 1);
+    assert(swmp::FindMercenary(pool, "MP_Recruit_05") != nullptr);
+    assert(swmp::FindMercenary(pool, "MP_Recruit_06") == nullptr);
+    assert(p1Fleet.pilots.size() == 1);
+    assert(p2Fleet.pilots.empty());
+}
+
 int main() {
     TestDefaultPool();
     TestSharedExclusivityCreditsReleaseAndPermadeath();
     TestDeterministicProceduralRecruits();
+    TestDeadRecruitRecyclingAndPrune();
     TestBlackMarketAccessAndProxy();
     TestSerializationAndRejection();
     std::printf("[PASS] test_mercenary_pool: all assertions passed\n");

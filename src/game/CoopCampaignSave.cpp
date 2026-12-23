@@ -12,10 +12,16 @@ namespace swmp {
 
 namespace {
 
-constexpr const char* kBeginFleet1 = "<<<BEGIN_FLEET_1>>>";
-constexpr const char* kEndFleet1   = "<<<END_FLEET_1>>>";
-constexpr const char* kBeginFleet2 = "<<<BEGIN_FLEET_2>>>";
-constexpr const char* kEndFleet2   = "<<<END_FLEET_2>>>";
+constexpr const char* kBeginFleet1   = "<<<BEGIN_FLEET_1>>>";
+constexpr const char* kEndFleet1     = "<<<END_FLEET_1>>>";
+constexpr const char* kBeginFleet2   = "<<<BEGIN_FLEET_2>>>";
+constexpr const char* kEndFleet2     = "<<<END_FLEET_2>>>";
+constexpr const char* kBeginMercPool = "<<<BEGIN_MERCENARY_POOL>>>";
+constexpr const char* kEndMercPool   = "<<<END_MERCENARY_POOL>>>";
+constexpr const char* kBeginLoans    = "<<<BEGIN_LOAN_LEDGER>>>";
+constexpr const char* kEndLoans      = "<<<END_LOAN_LEDGER>>>";
+constexpr const char* kBeginMail     = "<<<BEGIN_CONTRACT_MAIL>>>";
+constexpr const char* kEndMail       = "<<<END_CONTRACT_MAIL>>>";
 
 std::string Trim(const std::string& s) {
     size_t start = 0;
@@ -147,6 +153,83 @@ std::string ExtractBlock(const std::string& text, const char* beginTag, const ch
     return text.substr(contentStart + 1, e - (contentStart + 1));
 }
 
+bool HasAnyBlockTag(const std::string& text, const char* beginTag, const char* endTag) {
+    return text.find(beginTag) != std::string::npos || text.find(endTag) != std::string::npos;
+}
+
+FleetProfile* GetFleetForPlayer(CoopCampaignSave& save, uint8_t playerIndex) {
+    if (playerIndex == 1u) return &save.player1Fleet;
+    if (playerIndex == 2u) return &save.player2Fleet;
+    return nullptr;
+}
+
+bool HasStorageItem(const std::vector<FleetInventoryItem>& storage,
+                    const std::string& itemName,
+                    bool isShip,
+                    int32_t count) {
+    if (itemName.empty() || count <= 0) return false;
+    int64_t total = 0;
+    for (const auto& it : storage) {
+        if (it.isShip == isShip && EqualsIgnoreCase(it.name, itemName) && it.count > 0) {
+            total += it.count;
+            if (total >= count) return true;
+        }
+    }
+    return false;
+}
+
+bool ConsumeStorageItem(std::vector<FleetInventoryItem>& storage,
+                        const std::string& itemName,
+                        bool isShip,
+                        int32_t count) {
+    if (!HasStorageItem(storage, itemName, isShip, count)) return false;
+    int32_t remaining = count;
+    for (auto it = storage.begin(); it != storage.end() && remaining > 0; ) {
+        if (it->isShip == isShip && EqualsIgnoreCase(it->name, itemName) && it->count > 0) {
+            const int32_t take = std::min(remaining, it->count);
+            it->count -= take;
+            remaining -= take;
+            if (it->count <= 0) {
+                it = storage.erase(it);
+                continue;
+            }
+        }
+        ++it;
+    }
+    return remaining == 0;
+}
+
+void AddStorageItem(std::vector<FleetInventoryItem>& storage,
+                    const std::string& itemName,
+                    bool isShip,
+                    int32_t count) {
+    if (itemName.empty() || count <= 0) return;
+    for (auto& it : storage) {
+        if (it.isShip == isShip && EqualsIgnoreCase(it.name, itemName)) {
+            it.count += count;
+            return;
+        }
+    }
+    storage.push_back(FleetInventoryItem{ itemName, count, isShip });
+}
+
+void AppendBlock(std::ostringstream& oss, const char* beginTag, const std::string& body, const char* endTag) {
+    oss << "\n" << beginTag << "\n" << body;
+    if (!body.empty() && body.back() != '\n') oss << "\n";
+    oss << endTag << "\n";
+}
+
+void EraseDeadPilotById(FleetProfile& fleet, const std::string& id, const std::string& xml) {
+    fleet.pilots.erase(
+        std::remove_if(fleet.pilots.begin(), fleet.pilots.end(),
+                       [&](const FleetPilotProfile& p) {
+                           return p.dead &&
+                                  (EqualsIgnoreCase(p.pilotId, id) ||
+                                   (!xml.empty() && EqualsIgnoreCase(p.pilotId, xml)));
+                       }),
+        fleet.pilots.end());
+}
+
 void MergeExportedFleet(FleetProfile& dst, const FleetProfile& src, int32_t rewardShare) {
     if (IsValidXmlHullName(src.mothershipHull)) {
         dst.mothershipHull = src.mothershipHull;
@@ -210,7 +293,12 @@ void MergeExportedFleet(FleetProfile& dst, const FleetProfile& src, int32_t rewa
         if (!matched) {
             FleetPilotProfile added = sp;
             if (!IsValidXmlHullName(added.shipHull)) {
-                added.shipHull = added.isMothershipPilot ? "mothership" : "excalibur_pl0";
+                if (added.isMothershipPilot) {
+                    added.shipHull = "mothership";
+                } else {
+                    added.shipHull.clear();
+                    added.docked = true;
+                }
             }
             dst.pilots.push_back(std::move(added));
         }
@@ -292,7 +380,7 @@ CoopCampaignSave CreateStarterCampaignSave(const std::string& campaignId,
                                            const std::string& p1Name,
                                            const std::string& p2Name) {
     CoopCampaignSave save;
-    save.schemaVersion = 1;
+    save.schemaVersion = kCoopCampaignSaveSchemaVersion;
     save.revision = 1;
     save.lastSyncedRevision = 0;
     save.campaignId = campaignId.empty() ? "coop_mvp_01" : campaignId;
@@ -346,6 +434,10 @@ CoopCampaignSave CreateStarterCampaignSave(const std::string& campaignId,
         save.player2Fleet.pilots.push_back(std::move(phantom));
     }
 
+    save.mercenaryPool = CreateDefaultMercenaryPool();
+    save.loanLedger = LoanLedger{};
+    save.mailInbox = MailInboxState{};
+
     return save;
 }
 
@@ -374,6 +466,10 @@ std::string SerializeCoopCampaignSave(const CoopCampaignSave& save) {
     oss << kBeginFleet2 << "\n";
     oss << SerializeFleetProfile(save.player2Fleet);
     oss << kEndFleet2 << "\n";
+
+    AppendBlock(oss, kBeginMercPool, SerializeMercenaryPool(save.mercenaryPool), kEndMercPool);
+    AppendBlock(oss, kBeginLoans, SerializeLoanLedger(save.loanLedger), kEndLoans);
+    AppendBlock(oss, kBeginMail, SerializeContractMailState(save.mailInbox), kEndMail);
 
     return oss.str();
 }
@@ -419,7 +515,9 @@ bool DeserializeCoopCampaignSave(const std::string& text, CoopCampaignSave& outS
         else if (key == "player2_debt") { if (!ParseInt32(val, tmp.player2Debt)) return false; }
     }
 
-    if (tmp.schemaVersion == 0 || tmp.revision == 0) return false;
+    if (tmp.schemaVersion == 0 || tmp.schemaVersion > kCoopCampaignSaveSchemaVersion || tmp.revision == 0) {
+        return false;
+    }
 
     bool found1 = false, found2 = false;
     const std::string fleet1Text = ExtractBlock(text, kBeginFleet1, kEndFleet1, found1);
@@ -428,6 +526,33 @@ bool DeserializeCoopCampaignSave(const std::string& text, CoopCampaignSave& outS
 
     if (!DeserializeFleetProfile(fleet1Text, tmp.player1Fleet)) return false;
     if (!DeserializeFleetProfile(fleet2Text, tmp.player2Fleet)) return false;
+
+    if (HasAnyBlockTag(text, kBeginMercPool, kEndMercPool)) {
+        bool foundMerc = false;
+        const std::string mercText = ExtractBlock(text, kBeginMercPool, kEndMercPool, foundMerc);
+        if (!foundMerc || !DeserializeMercenaryPool(mercText, tmp.mercenaryPool)) return false;
+    } else {
+        tmp.mercenaryPool = CreateDefaultMercenaryPool();
+    }
+
+    if (HasAnyBlockTag(text, kBeginLoans, kEndLoans)) {
+        bool foundLoans = false;
+        const std::string loansText = ExtractBlock(text, kBeginLoans, kEndLoans, foundLoans);
+        if (!foundLoans || !DeserializeLoanLedger(loansText, tmp.loanLedger)) return false;
+    } else {
+        tmp.loanLedger = LoanLedger{};
+    }
+
+    if (HasAnyBlockTag(text, kBeginMail, kEndMail)) {
+        bool foundMail = false;
+        const std::string mailText = ExtractBlock(text, kBeginMail, kEndMail, foundMail);
+        if (!foundMail || !DeserializeContractMailState(mailText, tmp.mailInbox)) return false;
+    } else {
+        tmp.mailInbox = MailInboxState{};
+        for (const auto& cid : tmp.completedContracts) {
+            MarkMailCompleted(tmp.mailInbox, cid);
+        }
+    }
 
     outSave = std::move(tmp);
     return true;
@@ -504,7 +629,8 @@ void ApplyContractVictory(CoopCampaignSave& save,
                           int32_t rewardCreditsTotal,
                           const FleetProfile* exportedP1,
                           const FleetProfile* exportedP2,
-                          bool isDebtRepayment) {
+                          bool isDebtRepayment,
+                          LoanResolutionSummary* outLoanResolution) {
     const int32_t half1 = rewardCreditsTotal / 2;
     const int32_t half2 = rewardCreditsTotal - half1;
 
@@ -519,13 +645,22 @@ void ApplyContractVictory(CoopCampaignSave& save,
         save.player2Fleet.credits += half2;
     }
 
+    const LoanResolutionSummary loans = ResolveLoansAfterMission(
+        save.loanLedger, save.player1Fleet, save.player2Fleet, false, false);
+    if (outLoanResolution) {
+        *outLoanResolution = loans;
+    }
+
     if (isDebtRepayment) {
         save.player1Debt = 0;
         save.player2Debt = 0;
     }
 
-    if (!contractId.empty() && !HasCompletedContract(save, contractId)) {
-        save.completedContracts.push_back(contractId);
+    if (!contractId.empty()) {
+        if (!HasCompletedContract(save, contractId)) {
+            save.completedContracts.push_back(contractId);
+        }
+        MarkMailCompleted(save.mailInbox, contractId);
     }
     save.activeContractId.clear();
     ++save.revision;
@@ -573,16 +708,29 @@ ContractDefeatSummary ApplyContractDefeat(CoopCampaignSave& save,
     for (const auto& pod : input.driftingPods) {
         if (pod.pilotId.empty()) continue;
         FleetProfile& fleet = (pod.ownerTeam == 2u) ? save.player2Fleet : save.player1Fleet;
+        bool matched = false;
         for (auto& p : fleet.pilots) {
             if (EqualsIgnoreCase(p.pilotId, pod.pilotId)) {
+                matched = true;
                 if (!p.dead) {
                     p.dead = true;
                     ++summary.lostPilotsCount;
                 }
+                MarkMercenaryDead(save.mercenaryPool, p.pilotId);
                 break;
             }
         }
+        if (!matched) {
+            MarkMercenaryDead(save.mercenaryPool, pod.pilotId);
+        }
     }
+
+    summary.loanResolution = ResolveLoansAfterMission(
+        save.loanLedger,
+        save.player1Fleet,
+        save.player2Fleet,
+        input.player1BaseDestroyed,
+        input.player2BaseDestroyed);
 
     ++save.player1Fleet.revision;
     ++save.player2Fleet.revision;
@@ -607,6 +755,9 @@ bool RecordCampaignPilotPermadeath(const std::wstring& path,
                 p.dead = true;
                 changed = true;
             }
+            if (MarkMercenaryDead(save.mercenaryPool, p.pilotId)) {
+                changed = true;
+            }
             break;
         }
     }
@@ -617,6 +768,247 @@ bool RecordCampaignPilotPermadeath(const std::wstring& path,
     ++fleet.revision;
     ++save.revision;
     return SaveCoopCampaignToFile(path, save);
+}
+
+bool HireCampaignMercenary(CoopCampaignSave& save,
+                           const std::string& mercId,
+                           uint8_t playerIndex,
+                           const std::string& assignedShipHull) {
+    FleetProfile* fleet = GetFleetForPlayer(save, playerIndex);
+    if (!fleet || mercId.empty()) return false;
+    const MercenaryEntry* merc = FindMercenary(save.mercenaryPool, mercId);
+    if (!merc || merc->dead || merc->ownerPlayer != 0) return false;
+    if (merc->hireCost < 0 || fleet->credits < merc->hireCost) return false;
+    if (!assignedShipHull.empty() &&
+        (!IsValidXmlHullName(assignedShipHull) ||
+         !HasStorageItem(fleet->portStorage, assignedShipHull, true, 1))) {
+        return false;
+    }
+    for (const auto& p : fleet->pilots) {
+        if (!p.dead &&
+            (EqualsIgnoreCase(p.pilotId, merc->id) ||
+             (!merc->pilotXml.empty() && EqualsIgnoreCase(p.pilotId, merc->pilotXml)))) {
+            return false;
+        }
+    }
+
+    const std::string hireId = merc->id;
+    const std::vector<std::string> passive = merc->startingPassivePerks;
+    const std::vector<std::string> active = merc->startingActivePerks;
+    if (!HireMercenary(save.mercenaryPool, mercId, playerIndex, fleet->credits)) {
+        return false;
+    }
+    if (!assignedShipHull.empty()) {
+        ConsumeStorageItem(fleet->portStorage, assignedShipHull, true, 1);
+    }
+
+    FleetPilotProfile pilot;
+    pilot.pilotId = hireId;
+    pilot.shipHull = assignedShipHull;
+    pilot.docked = assignedShipHull.empty();
+    pilot.passivePerks = passive;
+    pilot.activePerks = active;
+    fleet->pilots.push_back(std::move(pilot));
+    ++fleet->revision;
+    ++save.revision;
+    return true;
+}
+
+const MercenaryEntry* HireCampaignRecruit(CoopCampaignSave& save,
+                                          uint8_t playerIndex,
+                                          const std::string& assignedShipHull) {
+    FleetProfile* fleet = GetFleetForPlayer(save, playerIndex);
+    if (!fleet || fleet->credits < kDefaultRecruitHireCost) return nullptr;
+    if (!assignedShipHull.empty() &&
+        (!IsValidXmlHullName(assignedShipHull) ||
+         !HasStorageItem(fleet->portStorage, assignedShipHull, true, 1))) {
+        return nullptr;
+    }
+
+    const MercenaryEntry* recruit = GenerateRecruit(save.mercenaryPool, playerIndex, fleet->credits);
+    if (!recruit) return nullptr;
+
+    EraseDeadPilotById(save.player1Fleet, recruit->id, recruit->pilotXml);
+    EraseDeadPilotById(save.player2Fleet, recruit->id, recruit->pilotXml);
+
+    if (!assignedShipHull.empty()) {
+        ConsumeStorageItem(fleet->portStorage, assignedShipHull, true, 1);
+    }
+
+    FleetPilotProfile pilot;
+    pilot.pilotId = recruit->id;
+    pilot.shipHull = assignedShipHull;
+    pilot.docked = assignedShipHull.empty();
+    fleet->pilots.push_back(std::move(pilot));
+    ++fleet->revision;
+    ++save.revision;
+    return recruit;
+}
+
+bool ReleaseCampaignMercenary(CoopCampaignSave& save,
+                              const std::string& mercId,
+                              uint8_t playerIndex) {
+    FleetProfile* fleet = GetFleetForPlayer(save, playerIndex);
+    if (!fleet || mercId.empty()) return false;
+    const MercenaryEntry* merc = FindMercenary(save.mercenaryPool, mercId);
+    if (!merc || merc->dead || merc->ownerPlayer != playerIndex) return false;
+
+    for (auto& p : fleet->pilots) {
+        if (!p.dead && !p.isMothershipPilot &&
+            (EqualsIgnoreCase(p.pilotId, merc->id) ||
+             (!merc->pilotXml.empty() && EqualsIgnoreCase(p.pilotId, merc->pilotXml)))) {
+            if (!p.shipHull.empty()) {
+                AddStorageItem(fleet->portStorage, p.shipHull, true, 1);
+                p.shipHull.clear();
+            }
+            for (const auto& mod : p.mountedModules) {
+                if (!mod.empty()) {
+                    AddStorageItem(fleet->portStorage, mod, false, 1);
+                }
+            }
+            p.mountedModules.clear();
+            break;
+        }
+    }
+
+    if (!ReleaseMercenaryFromFleet(save.mercenaryPool, mercId, playerIndex, *fleet)) {
+        return false;
+    }
+    ++fleet->revision;
+    ++save.revision;
+    return true;
+}
+
+bool AssignCampaignPilotHull(CoopCampaignSave& save,
+                             uint8_t playerIndex,
+                             const std::string& pilotId,
+                             const std::string& newShipHull) {
+    FleetProfile* fleet = GetFleetForPlayer(save, playerIndex);
+    if (!fleet || pilotId.empty()) return false;
+    if (!newShipHull.empty() && !IsValidXmlHullName(newShipHull)) return false;
+
+    FleetPilotProfile* target = nullptr;
+    for (auto& p : fleet->pilots) {
+        if (!p.dead && !p.isMothershipPilot && EqualsIgnoreCase(p.pilotId, pilotId)) {
+            target = &p;
+            break;
+        }
+    }
+    if (!target || EqualsIgnoreCase(target->shipHull, newShipHull)) return false;
+
+    if (!newShipHull.empty() && !HasStorageItem(fleet->portStorage, newShipHull, true, 1)) {
+        return false;
+    }
+    if (!target->shipHull.empty()) {
+        AddStorageItem(fleet->portStorage, target->shipHull, true, 1);
+    }
+    if (newShipHull.empty()) {
+        for (const auto& mod : target->mountedModules) {
+            if (!mod.empty()) {
+                AddStorageItem(fleet->portStorage, mod, false, 1);
+            }
+        }
+        target->mountedModules.clear();
+    }
+    if (!newShipHull.empty()) {
+        ConsumeStorageItem(fleet->portStorage, newShipHull, true, 1);
+    }
+    target->shipHull = newShipHull;
+    target->docked = newShipHull.empty();
+    ++fleet->revision;
+    ++save.revision;
+    return true;
+}
+
+bool TransferCampaignItem(CoopCampaignSave& save,
+                          uint8_t fromPlayer,
+                          uint8_t toPlayer,
+                          const std::string& itemName,
+                          bool isShip,
+                          int32_t count,
+                          bool fromPortStorage) {
+    if (fromPlayer == toPlayer) return false;
+    FleetProfile* fromFleet = GetFleetForPlayer(save, fromPlayer);
+    FleetProfile* toFleet = GetFleetForPlayer(save, toPlayer);
+    if (!fromFleet || !toFleet) return false;
+    if (!TransferItemBetweenPlayers(*fromFleet, *toFleet, itemName, isShip, count, fromPortStorage)) {
+        return false;
+    }
+    ++fromFleet->revision;
+    ++toFleet->revision;
+    ++save.revision;
+    return true;
+}
+
+uint32_t LoanCampaignItem(CoopCampaignSave& save,
+                          uint8_t ownerPlayer,
+                          uint8_t borrowerPlayer,
+                          const std::string& itemName,
+                          bool isShip,
+                          int32_t count) {
+    if (ownerPlayer == borrowerPlayer) return 0;
+    FleetProfile* ownerFleet = GetFleetForPlayer(save, ownerPlayer);
+    FleetProfile* borrowerFleet = GetFleetForPlayer(save, borrowerPlayer);
+    if (!ownerFleet || !borrowerFleet) return 0;
+    const uint32_t loanId = LoanItemForNextMission(
+        save.loanLedger, ownerPlayer, *ownerFleet, borrowerPlayer, *borrowerFleet, itemName, isShip, count);
+    if (loanId == 0) return 0;
+    ++ownerFleet->revision;
+    ++borrowerFleet->revision;
+    ++save.revision;
+    return loanId;
+}
+
+bool ContributeCampaignSharedFund(CoopCampaignSave& save,
+                                  uint8_t playerIndex,
+                                  int32_t amount) {
+    FleetProfile* fleet = GetFleetForPlayer(save, playerIndex);
+    if (!fleet) return false;
+    if (!ContributeToSharedFund(*fleet, save.sharedCreditsPool, amount)) return false;
+    ++fleet->revision;
+    ++save.revision;
+    return true;
+}
+
+bool WithdrawCampaignSharedFund(CoopCampaignSave& save,
+                                uint8_t playerIndex,
+                                int32_t amount) {
+    FleetProfile* fleet = GetFleetForPlayer(save, playerIndex);
+    if (!fleet) return false;
+    if (!WithdrawFromSharedFund(*fleet, save.sharedCreditsPool, amount)) return false;
+    ++fleet->revision;
+    ++save.revision;
+    return true;
+}
+
+BlackMarketCoopStatus EvaluateCampaignBlackMarket(const CoopCampaignSave& save) {
+    return EvaluateCoopBlackMarketStatus(save.mercenaryPool, save.player1Fleet, save.player2Fleet);
+}
+
+std::vector<ContractMailEntry> GetCampaignAvailableMails(const CoopCampaignSave& save) {
+    const bool hasDebt = (save.player1Debt > 0 || save.player2Debt > 0);
+    return GetAvailableMails(save.mailInbox, save.completedContracts, hasDebt);
+}
+
+bool MarkCampaignMailRead(CoopCampaignSave& save, const std::string& contractId) {
+    if (contractId.empty() || IsMailRead(save.mailInbox, contractId)) return false;
+    MarkMailRead(save.mailInbox, contractId);
+    ++save.revision;
+    return true;
+}
+
+bool MarkCampaignMailAccepted(CoopCampaignSave& save, const std::string& contractId) {
+    if (contractId.empty() || IsMailAccepted(save.mailInbox, contractId)) return false;
+    MarkMailAccepted(save.mailInbox, contractId);
+    ++save.revision;
+    return true;
+}
+
+bool MarkCampaignMailDeclined(CoopCampaignSave& save, const std::string& contractId) {
+    if (contractId.empty() || IsMailDeclined(save.mailInbox, contractId)) return false;
+    MarkMailDeclined(save.mailInbox, contractId);
+    ++save.revision;
+    return true;
 }
 
 } // namespace swmp

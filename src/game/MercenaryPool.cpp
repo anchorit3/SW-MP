@@ -422,9 +422,59 @@ bool ReleaseMercenaryFromFleet(MercenaryPoolState& state,
 
 bool MarkMercenaryDead(MercenaryPoolState& state, const std::string& mercId) {
     MercenaryEntry* merc = FindMercenary(state, mercId);
+    if (!merc) {
+        for (auto& m : state.mercenaries) {
+            if (EqualsIgnoreCase(m.id, mercId) ||
+                (!m.pilotXml.empty() && EqualsIgnoreCase(m.pilotXml, mercId))) {
+                merc = &m;
+                break;
+            }
+        }
+    }
     if (!merc) return false;
     merc->dead = true;
     return true;
+}
+
+size_t PruneDeadRecruits(MercenaryPoolState& state,
+                         FleetProfile* p1Fleet,
+                         FleetProfile* p2Fleet) {
+    auto hasLivingInFleet = [](const FleetProfile* fleet, const MercenaryEntry& m) -> bool {
+        if (!fleet) return false;
+        for (const auto& p : fleet->pilots) {
+            if (p.dead) continue;
+            if (EqualsIgnoreCase(p.pilotId, m.id) ||
+                (!m.pilotXml.empty() && EqualsIgnoreCase(p.pilotId, m.pilotXml))) {
+                return true;
+            }
+        }
+        return false;
+    };
+    auto eraseDeadFromFleet = [](FleetProfile* fleet, const std::string& id, const std::string& xml) {
+        if (!fleet) return;
+        fleet->pilots.erase(
+            std::remove_if(fleet->pilots.begin(), fleet->pilots.end(),
+                           [&](const FleetPilotProfile& p) {
+                               return p.dead &&
+                                      (EqualsIgnoreCase(p.pilotId, id) ||
+                                       (!xml.empty() && EqualsIgnoreCase(p.pilotId, xml)));
+                           }),
+            fleet->pilots.end());
+    };
+
+    size_t pruned = 0;
+    for (auto it = state.mercenaries.begin(); it != state.mercenaries.end(); ) {
+        if (it->isProcedural && it->dead &&
+            !hasLivingInFleet(p1Fleet, *it) && !hasLivingInFleet(p2Fleet, *it)) {
+            eraseDeadFromFleet(p1Fleet, it->id, it->pilotXml);
+            eraseDeadFromFleet(p2Fleet, it->id, it->pilotXml);
+            it = state.mercenaries.erase(it);
+            ++pruned;
+        } else {
+            ++it;
+        }
+    }
+    return pruned;
 }
 
 const MercenaryEntry* GenerateRecruit(MercenaryPoolState& state,
@@ -437,11 +487,28 @@ const MercenaryEntry* GenerateRecruit(MercenaryPoolState& state,
     }
 
     std::string id;
+    size_t recycleIdx = state.mercenaries.size();
     for (uint32_t slot = 1; slot <= static_cast<uint32_t>(kMaxRecruitPoolSize); ++slot) {
         const std::string candidate = FormatRecruitXmlId(slot);
         if (FindMercenaryByAnyId(state, candidate) == nullptr) {
             id = candidate;
             break;
+        }
+    }
+    if (id.empty()) {
+        for (uint32_t slot = 1; slot <= static_cast<uint32_t>(kMaxRecruitPoolSize); ++slot) {
+            const std::string candidate = FormatRecruitXmlId(slot);
+            for (size_t i = 0; i < state.mercenaries.size(); ++i) {
+                const auto& m = state.mercenaries[i];
+                if (m.isProcedural && m.dead &&
+                    (EqualsIgnoreCase(m.id, candidate) ||
+                     (!m.pilotXml.empty() && EqualsIgnoreCase(m.pilotXml, candidate)))) {
+                    id = candidate;
+                    recycleIdx = i;
+                    break;
+                }
+            }
+            if (!id.empty()) break;
         }
     }
     if (id.empty()) return nullptr;
@@ -472,6 +539,10 @@ const MercenaryEntry* GenerateRecruit(MercenaryPoolState& state,
     entry.ownerPlayer = playerIndex;
     entry.dead = false;
     entry.isProcedural = true;
+
+    if (recycleIdx < state.mercenaries.size()) {
+        state.mercenaries.erase(state.mercenaries.begin() + static_cast<std::ptrdiff_t>(recycleIdx));
+    }
 
     ++state.nextRecruitSeq;
     inOutCredits -= kDefaultRecruitHireCost;
