@@ -71,6 +71,7 @@ add_library(sw_mp SHARED
     src/dllmain.cpp
     src/core/Logger.cpp
     src/game/ContractCatalog.cpp
+    src/game/ContractMail.cpp
     src/game/CoopCampaignSave.cpp
     src/game/FleetProfile.cpp
     src/game/HangarCatalog.cpp
@@ -266,6 +267,23 @@ if(NOT MINGW)
     )
     if(MSVC)
         target_compile_options(test_coop_campaign_save PRIVATE /W3 /MP /EHsc /utf-8)
+    endif()
+
+    add_executable(test_contract_mail
+        tests/test_contract_mail.cpp
+        src/game/ContractCatalog.cpp
+        src/game/ContractMail.cpp
+    )
+    target_include_directories(test_contract_mail PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    )
+    target_compile_definitions(test_contract_mail PRIVATE
+        NOMINMAX
+        WIN32_LEAN_AND_MEAN
+        _CRT_SECURE_NO_WARNINGS
+    )
+    if(MSVC)
+        target_compile_options(test_contract_mail PRIVATE /W3 /MP /EHsc /utf-8)
     endif()
 
     add_executable(test_intermission_trade
