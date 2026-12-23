@@ -325,3 +325,15 @@ Out of **340** extracted global/method bindings:
   - Base screen vtable (`0x0064C3F8`) pause behavior lives in **slot 9** (`+0x24`, `0x00478490`, calls `0x0048FCF0` to increment pause refcount and call `SetPause(0)`) and **slot 10** (`+0x28`, `0x00478540`, calls `0x0048FD80` to decrement pause refcount and restore the saved mode). When popping a screen, `GameWindow2` re-runs slot 9 (`0x0051D9B0`), briefly toggling pause. `MissionChatWindow` (`0x1D`) wraps slots 9 and 10 with `g_ignoreScreenPause` (cleared on next `lobby::Tick()` once chat is closed) so `Hook_SetPause` ignores chat-driven pause transitions without breaking the engine's pause refcount.
   - Slots **`+0x30`** (slot 12) and **`+0x34`** (slot 13) default to `0x005939F0` (`return 1`); overridden to return `0` on `MissionChatWindow` (`0x1D`) so `GameWindow2` stays visible behind the overlay.
 
+---
+
+## `PortalGlow` & `SceneEntityMgr` Bucket `0x11`
+
+- **`Lua_CreatePortalGlow`**: **`0x005671C0`** (also invoked by `Portal::Start` @ **`0x00573460`**).
+- **`PortalGlow`**: vtable **`0x0065CCE4`**, ctor **`0x005456B0`**, dtor **`0x00545880`**, scalar_dtor **`0x00545990`**, `Update` **`0x00545EA0`**, state handlers `State0/State1/State2` (**`0x00545AB0`**, **`0x005455D0`**, **`0x005459B0`**).
+  - Registered in `SceneEntityMgr` (`g_Root + 0x18`) bucket **`0x11`** at offset **`+0x54`** (`0x10 + 0x11 * 4`).
+  - `State0` allocates 3D glow nodes at `[+0x40]`, `[+0x44]`, `[+0x48]` and attaches them to `g_SceneRoot` (`[0x6d46ec] + 0x20c`).
+  - `owner` (`[+0x3c]`) is `nullptr` and `vtable[4]` (`+0x10`) is a no-op (`0x005217A0`), so `PortalGlow` survives `SetState(kStateMainMenu)` / `SetState(kStateLoadLevel)` while the scene graph frees its 3D nodes — causing a rematch UAF crash (`0x00402AB9`, write to `0x006449B0`, `ecx = 0x00644964`).
+- **`Bucket::DeleteMarkedEntities`**: **`0x00428360`** (`__thiscall`, deletes all entities in bucket with `[entity + 0x10] != 0`, advancing iterator safely across `EffectBase::Unlink` **`0x00427160`**).
+
+
