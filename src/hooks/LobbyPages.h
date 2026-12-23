@@ -11,6 +11,7 @@ namespace swmp::lobby {
 enum class Page { Lobby, Team, Base, News, Count };
 
 void OpenPage(Page page);
+void ResetToLobbyPage();
 
 void BindLobby(void* window);
 void UpdateLobby();

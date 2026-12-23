@@ -467,6 +467,10 @@ void OpenPage(Page page) {
     g_page = page;
 }
 
+void ResetToLobbyPage() {
+    g_page = Page::Lobby;
+}
+
 void BindLobby(void* window) {
     DetectLanguage();
     LoadProfileOnce();
