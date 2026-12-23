@@ -38,5 +38,6 @@ void OnRemoteContractLaunch(const std::string& contractId, const std::string& le
 void OnRemoteCampaignSpawnWave(const std::string& contractId, uint32_t waveIndex);
 void OnRemoteContractResult(bool victory, uint32_t newRevision, int32_t rewardEach, const std::string& contractId);
 void OnRemoteClientCredits(int32_t credits);
+void OnPeerDisconnected();
 
 } // namespace swmp::CampaignHooks

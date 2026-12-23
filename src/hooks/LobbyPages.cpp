@@ -4,6 +4,7 @@
 #include "LobbyText.h"
 #include "LobbyTiles.h"
 
+#include "../net/ChatFormat.h"
 #include "../net/LocalAddress.h"
 
 #include <Windows.h>
@@ -139,6 +140,7 @@ void __cdecl OnJoin(void*) {
 
 void __cdecl OnDisconnect(void*) {
     g_disconnectRequested = true;
+    g_connectionLost = false;
     MpSession::RequestDisconnect();
 }
 
@@ -249,7 +251,16 @@ std::string WaitingText(const SessionSnapshot& session) {
 std::string NextStep(const SessionSnapshot& session) {
     if (HasVersionMismatch(session)) return Tr(Text::VersionMismatch);
     if (IsOverBudget(session)) return Tr(Text::NextFixBudget);
-    if (!session.isConnected) return Tr(g_connectionLost ? Text::StatusFailed : session.isActive ? Text::NextFleetMeanwhile : Text::HintEdit);
+    if (!session.isConnected) {
+        switch (ResolveLobbyBannerKind(false, session.isActive, session.partnerDisconnected,
+                                       g_connectionLost, session.partnerLeftMatch)) {
+        case LobbyBannerKind::PartnerDisconnected: return Tr(Text::PartnerDisconnected);
+        case LobbyBannerKind::StatusFailed:        return Tr(Text::StatusFailed);
+        case LobbyBannerKind::PartnerLeft:         return Tr(Text::PartnerLeft);
+        case LobbyBannerKind::NextFleetMeanwhile:  return Tr(Text::NextFleetMeanwhile);
+        default:                                   return Tr(Text::HintEdit);
+        }
+    }
     if (!session.localReady) return Tr(session.partnerLeftMatch ? Text::PartnerLeft : Text::NextReady);
     if (!session.remoteReady) return Tr(Text::NextWaitPartner);
     return Tr(session.isHost ? Text::NextStart : Text::NextWaitHost);

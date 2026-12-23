@@ -2937,4 +2937,19 @@ void OnRemoteClientCredits(int32_t credits) {
     g_lastReportedClientCredits = credits;
 }
 
+void OnPeerDisconnected() {
+    bool shouldAbort = false;
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        g_pendingRemoteLaunch = PendingRemoteLaunch{};
+        g_pendingRemoteWaves.clear();
+        shouldAbort = (g_phase == ContractPhase::LoadingLevel ||
+                       g_phase == ContractPhase::SpawningFleets ||
+                       g_phase == ContractPhase::Active);
+    }
+    if (shouldAbort) {
+        AbortActiveContract("peer disconnected");
+    }
+}
+
 } // namespace swmp::CampaignHooks

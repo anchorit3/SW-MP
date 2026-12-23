@@ -54,6 +54,7 @@ struct SessionSnapshot {
     std::string remoteVersion;
     bool        protocolMismatch = false;
     bool        partnerLeftMatch = false;
+    bool        partnerDisconnected = false;
     std::vector<std::string> chat;
     uint64_t    hangarRevision = 0;
 };
@@ -86,6 +87,7 @@ public:
     static bool IsClientSyncActive();
     static bool IsHostSyncActive();
     static bool IsArenaModeActive();
+    static bool IsConnectedAtomic();
     static bool ShouldSuppressClientDamage();
     static bool IsHeadlessMatch();
     static bool IsHeadlessMatchEnded();

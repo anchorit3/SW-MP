@@ -1,4 +1,5 @@
 #include "MpSession.h"
+#include "ChatFormat.h"
 #include "EnetTransport.h"
 #include "MatchHandoff.h"
 #include "Protocol.h"
@@ -9,6 +10,7 @@
 #include "../hooks/CampaignHooks.h"
 #include "../hooks/EscapePodHooks.h"
 #include "../hooks/FleetTransfer.h"
+#include "../hooks/LobbyText.h"
 #include "../hooks/MpHooks.h"
 
 #ifndef NOMINMAX
@@ -192,6 +194,7 @@ std::atomic<bool> g_clientSyncActive{false};
 std::atomic<bool> g_hostSyncActive{false};
 std::atomic<bool> g_arenaModeAtomic{false};
 std::atomic<bool> g_suppressDamage{false};
+std::atomic<bool> g_isConnectedAtomic{false};
 
 std::string g_playerName = "Player";
 std::string g_targetIp = "127.0.0.1";
@@ -260,7 +263,12 @@ std::string       g_remotePlayerName;
 std::string       g_remoteVersion;
 bool              g_protocolMismatch = false;
 bool              g_partnerLeftMatch = false;
+bool              g_partnerDisconnected = false;
 std::deque<std::string> g_chat;
+std::deque<std::string> g_pendingScreenMessages;
+bool              g_pendingHudPartnerLeft = false;
+std::string       g_pendingHudDisconnectedName;
+bool              g_pendingCampaignDisconnected = false;
 std::atomic<bool> g_matchAborted{false};
 uint64_t          g_hangarRevision = 1;
 bool              g_hasPendingCustomSpawn = false;
@@ -311,6 +319,7 @@ void RefreshHookFlagsLocked() {
     g_hostSyncActive.store(hostSync, std::memory_order_release);
     g_arenaModeAtomic.store(g_arenaMode && g_syncEnabled && connected, std::memory_order_release);
     g_suppressDamage.store(clientSync, std::memory_order_release);
+    g_isConnectedAtomic.store(connected, std::memory_order_release);
 }
 
 void ResetCombatStateLocked() {
@@ -391,10 +400,21 @@ void RememberChatLocked(const std::string& sender, const std::string& text) {
     if (g_chat.size() > kVisibleChatLines) g_chat.pop_front();
 }
 
+void QueueScreenMessageLocked(const std::string& text) {
+    if (text.empty()) return;
+    constexpr size_t kMaxPendingScreenMessages = 16;
+    g_pendingScreenMessages.push_back(text);
+    while (g_pendingScreenMessages.size() > kMaxPendingScreenMessages) {
+        g_pendingScreenMessages.pop_front();
+    }
+}
+
 void EndMatchLocked() {
     g_arenaMode = false;
     g_syncEnabled = false;
+    g_hasPendingArenaSpawn = false;
     g_hasPendingCustomSpawn = false;
+    g_hasPendingCoopWave = false;
     g_localReady = false;
     g_remoteReady = false;
     g_matchBanner.clear();
@@ -405,11 +425,13 @@ void EndMatchLocked() {
     RefreshHookFlagsLocked();
 }
 
-void AbortMatchLocked() {
-    if (!g_arenaMode || g_arenaVictoryLogged || g_headlessMatch) return;
+bool AbortMatchLocked(bool disconnected) {
+    if (!g_arenaMode || g_arenaVictoryLogged || g_headlessMatch) return false;
     EndMatchLocked();
-    g_partnerLeftMatch = true;
+    g_partnerLeftMatch = !disconnected;
+    g_partnerDisconnected = disconnected;
     g_matchAborted.store(true, std::memory_order_release);
+    return true;
 }
 
 void QueueHostShipDestroyedLocked(uint32_t netId) {
@@ -609,7 +631,12 @@ void ProcessAction(const Action& act) {
         g_remotePlayerName.clear();
         g_remoteVersion.clear();
         g_protocolMismatch = false;
+        g_partnerLeftMatch = false;
+        g_partnerDisconnected = false;
         g_chat.clear();
+        g_pendingScreenMessages.clear();
+        g_pendingHudPartnerLeft = false;
+        g_pendingHudDisconnectedName.clear();
         ++g_hangarRevision;
         if (g_transport->StartHost(act.port, 4)) {
             MP_LOG_INFO("[NET] Hosting on UDP port %u as '%s'", act.port, g_playerName.c_str());
@@ -635,7 +662,12 @@ void ProcessAction(const Action& act) {
         g_remotePlayerName.clear();
         g_remoteVersion.clear();
         g_protocolMismatch = false;
+        g_partnerLeftMatch = false;
+        g_partnerDisconnected = false;
         g_chat.clear();
+        g_pendingScreenMessages.clear();
+        g_pendingHudPartnerLeft = false;
+        g_pendingHudDisconnectedName.clear();
         ++g_hangarRevision;
         if (g_transport->Connect(g_targetIp, act.port)) {
             MP_LOG_INFO("[NET] Connecting to %s:%u as '%s'", g_targetIp.c_str(), act.port, g_playerName.c_str());
@@ -660,25 +692,33 @@ void ProcessAction(const Action& act) {
         g_remotePlayerName.clear();
         g_remoteVersion.clear();
         g_protocolMismatch = false;
+        g_partnerLeftMatch = false;
+        g_partnerDisconnected = false;
         g_chat.clear();
+        g_pendingScreenMessages.clear();
+        g_pendingHudPartnerLeft = false;
+        g_pendingHudDisconnectedName.clear();
         ++g_hangarRevision;
         RefreshHookFlagsLocked();
         MP_LOG_INFO("[NET] Disconnected");
         break;
 
-    case PendingOp::Chat:
-        if (!act.strA.empty()) {
-            RememberChatLocked(g_playerName, act.strA);
-            MP_LOG_INFO("[CHAT] %s: %s", g_playerName.c_str(), act.strA.c_str());
+    case PendingOp::Chat: {
+        const std::string clean = SanitizeChatText(act.strA, 191);
+        if (!clean.empty()) {
+            RememberChatLocked(g_playerName, clean);
+            QueueScreenMessageLocked(FormatScreenChatLine(g_playerName, clean));
+            MP_LOG_INFO("[CHAT] %s: %s", g_playerName.c_str(), clean.c_str());
             if (g_transport->IsConnected()) {
                 MsgChat msg{};
                 msg.hdr = { MsgType::Chat, 0, kProtocolVersion };
                 CopyStr(msg.sender, sizeof(msg.sender), g_playerName);
-                CopyStr(msg.text, sizeof(msg.text), act.strA);
+                CopyStr(msg.text, sizeof(msg.text), clean);
                 g_transport->Broadcast(EnetTransport::kChanReliable, &msg, sizeof(msg), true);
             }
         }
         break;
+    }
 
     case PendingOp::SetPauseLocal:
         if (g_syncEnabled && g_transport && g_transport->IsConnected()) {
@@ -775,6 +815,8 @@ void ProcessAction(const Action& act) {
 
     case PendingOp::SpawnArena:
         if (g_transport->IsConnected()) {
+            g_partnerLeftMatch = false;
+            g_partnerDisconnected = false;
             const ArenaPreset preset = ClampArenaPreset(static_cast<uint8_t>(act.intVal));
             ++g_arenaSeq;
             g_arenaPreset = preset;
@@ -830,6 +872,7 @@ void ProcessAction(const Action& act) {
                 break;
             }
             g_partnerLeftMatch = false;
+            g_partnerDisconnected = false;
             const ArenaPreset preset = ClampCustomMode(static_cast<ArenaPreset>(act.intVal));
             g_customMode = preset;
             ++g_arenaSeq;
@@ -1004,13 +1047,18 @@ void HandlePacket(uint32_t peerId, const std::vector<uint8_t>& payload) {
             std::memcpy(&msg, payload.data(), sizeof(msg));
             msg.sender[sizeof(msg.sender) - 1] = '\0';
             msg.text[sizeof(msg.text) - 1] = '\0';
-            RememberChatLocked(msg.sender, msg.text);
-            MP_LOG_INFO("[CHAT] %s: %s", msg.sender, msg.text);
-            if (g_transport && g_transport->IsHost()) {
-                for (const auto& [id, name] : g_peerNames) {
-                    (void)name;
-                    if (id != peerId) {
-                        g_transport->Send(id, EnetTransport::kChanReliable, &msg, sizeof(msg), true);
+            const std::string clean = SanitizeChatText(msg.text, 191);
+            if (!clean.empty()) {
+                RememberChatLocked(msg.sender, clean);
+                QueueScreenMessageLocked(FormatScreenChatLine(msg.sender, clean));
+                MP_LOG_INFO("[CHAT] %s: %s", msg.sender, clean.c_str());
+                if (g_transport && g_transport->IsHost()) {
+                    CopyStr(msg.text, sizeof(msg.text), clean);
+                    for (const auto& [id, name] : g_peerNames) {
+                        (void)name;
+                        if (id != peerId) {
+                            g_transport->Send(id, EnetTransport::kChanReliable, &msg, sizeof(msg), true);
+                        }
                     }
                 }
             }
@@ -1179,6 +1227,8 @@ void HandlePacket(uint32_t peerId, const std::vector<uint8_t>& payload) {
             MsgSpawnArena msg{};
             std::memcpy(&msg, payload.data(), sizeof(msg));
             msg.sender[sizeof(msg.sender) - 1] = '\0';
+            g_partnerLeftMatch = false;
+            g_partnerDisconnected = false;
             const ArenaPreset preset = ClampArenaPreset(static_cast<uint8_t>(msg.preset));
             g_arenaSeq = msg.arenaSeq;
             g_arenaPreset = preset;
@@ -1312,6 +1362,7 @@ void HandlePacket(uint32_t peerId, const std::vector<uint8_t>& payload) {
             SanitizeFleetConfig(msg.p1Fleet);
             SanitizeFleetConfig(msg.p2Fleet);
             g_partnerLeftMatch = false;
+            g_partnerDisconnected = false;
             const ArenaPreset preset = ClampCustomMode(msg.preset);
             g_customMode = preset;
             g_arenaSeq = msg.arenaSeq;
@@ -1600,7 +1651,8 @@ void HandlePacket(uint32_t peerId, const std::vector<uint8_t>& payload) {
 
     case MsgType::MatchLeft:
         MP_LOG_INFO("[MATCH] Partner left the match");
-        AbortMatchLocked();
+        AbortMatchLocked(false);
+        g_pendingHudPartnerLeft = true;
         break;
 
     case MsgType::CampaignClientCredits:
@@ -1646,6 +1698,8 @@ void PumpNetworkOnce() {
     for (const auto& ev : events) {
         if (ev.type == NetEvent::Type::Connected) {
             g_peerNames[ev.peerId] = "Peer";
+            g_partnerLeftMatch = false;
+            g_partnerDisconnected = false;
             MP_LOG_INFO("[NET] Peer #%u connected!", ev.peerId);
             SendHello(ev.peerId);
             BroadcastFleetConfigLocked();
@@ -1659,9 +1713,22 @@ void PumpNetworkOnce() {
         } else if (ev.type == NetEvent::Type::Disconnected) {
             const std::string nm = g_peerNames.count(ev.peerId) ? g_peerNames[ev.peerId] : "Peer";
             g_peerNames.erase(ev.peerId);
-            AbortMatchLocked();
+            const bool wasSyncEnabled = g_syncEnabled;
+            const bool abortedMatch = AbortMatchLocked(true);
+            g_pendingCampaignDisconnected = true;
+            if (abortedMatch || wasSyncEnabled) {
+                g_pendingHudDisconnectedName = nm;
+            }
+            if (g_transport && !g_transport->IsHost()) {
+                g_transport->Disconnect();
+            }
             ResetCombatStateLocked();
+            g_syncEnabled = false;
             g_arenaMode = false;
+            g_hasPendingArenaSpawn = false;
+            g_hasPendingCustomSpawn = false;
+            g_hasPendingCoopWave = false;
+            g_pendingRestorePauseHud = true;
             g_p1Wins = 0;
             g_p2Wins = 0;
             g_matchBanner.clear();
@@ -1893,6 +1960,7 @@ void MpSession::Shutdown() {
     g_hostSyncActive.store(false, std::memory_order_release);
     g_arenaModeAtomic.store(false, std::memory_order_release);
     g_suppressDamage.store(false, std::memory_order_release);
+    g_isConnectedAtomic.store(false, std::memory_order_release);
     g_netRunning.store(false, std::memory_order_release);
     if (g_netThread) {
         WaitForSingleObject(g_netThread, 2000);
@@ -1905,6 +1973,10 @@ void MpSession::Shutdown() {
     g_peerNames.clear();
     ResetCombatStateLocked();
     if (g_transport) {
+        if (g_arenaMode && g_transport->IsConnected()) {
+            const MsgMatchLeft msg{{MsgType::MatchLeft, 0, kProtocolVersion}};
+            g_transport->Broadcast(EnetTransport::kChanReliable, &msg, sizeof(msg), true);
+        }
         g_transport->Disconnect();
         g_transport.reset();
     }
@@ -2043,6 +2115,10 @@ bool MpSession::IsHostSyncActive() {
 
 bool MpSession::IsArenaModeActive() {
     return g_arenaModeAtomic.load(std::memory_order_acquire);
+}
+
+bool MpSession::IsConnectedAtomic() {
+    return g_isConnectedAtomic.load(std::memory_order_acquire);
 }
 
 bool MpSession::ShouldSuppressClientDamage() {
@@ -2268,6 +2344,10 @@ void MpSession::TickOnGameThread() {
     std::vector<MsgCampaignSpawnWave> campaignWaves;
     std::vector<MsgCampaignContractResult> campaignResults;
     std::vector<int32_t> clientCreditsUpdates;
+    std::vector<std::string> screenMessages;
+    bool hudPartnerLeft = false;
+    std::string hudDisconnectedName;
+    bool campaignDisconnected = false;
     uint32_t customBudget = kDefaultBudgetCredits;
     int32_t creditDelta = 0;
 
@@ -2429,6 +2509,39 @@ void MpSession::TickOnGameThread() {
             clientCreditsUpdates = std::move(g_pendingClientCredits);
             g_pendingClientCredits.clear();
         }
+        if (!g_pendingScreenMessages.empty()) {
+            screenMessages.assign(g_pendingScreenMessages.begin(), g_pendingScreenMessages.end());
+            g_pendingScreenMessages.clear();
+        }
+        if (g_pendingHudPartnerLeft) {
+            hudPartnerLeft = true;
+            g_pendingHudPartnerLeft = false;
+        }
+        if (!g_pendingHudDisconnectedName.empty()) {
+            hudDisconnectedName = std::move(g_pendingHudDisconnectedName);
+            g_pendingHudDisconnectedName.clear();
+        }
+        if (g_pendingCampaignDisconnected) {
+            campaignDisconnected = true;
+            g_pendingCampaignDisconnected = false;
+        }
+    }
+
+    if (campaignDisconnected) {
+        CampaignHooks::OnPeerDisconnected();
+    }
+    if (hudPartnerLeft || !hudDisconnectedName.empty()) {
+        lobby::DetectLanguage();
+        if (hudPartnerLeft) {
+            MpHooks::ShowInGameMessage(std::string("[MP] ") + lobby::Tr(lobby::Text::PartnerLeft), 7.0f);
+        }
+        if (!hudDisconnectedName.empty()) {
+            MpHooks::ShowInGameMessage(std::string("[MP] ") + hudDisconnectedName + ": " +
+                                       lobby::Tr(lobby::Text::PartnerDisconnected), 7.0f);
+        }
+    }
+    for (const auto& msg : screenMessages) {
+        MpHooks::ShowInGameMessage(msg, 7.0f);
     }
 
     if (restorePauseHud) {
@@ -3722,6 +3835,7 @@ SessionSnapshot MpSession::GetSnapshot() {
         snap.remoteVersion      = g_remoteVersion;
         snap.protocolMismatch   = g_protocolMismatch;
         snap.partnerLeftMatch   = g_partnerLeftMatch;
+        snap.partnerDisconnected = g_partnerDisconnected;
         snap.chat.assign(g_chat.begin(), g_chat.end());
         snap.hangarRevision     = g_hangarRevision;
     }

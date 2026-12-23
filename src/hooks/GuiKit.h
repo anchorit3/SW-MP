@@ -37,6 +37,7 @@ void  SetClickHandler(void* item, ClickHandler handler);
 
 void OpenScreen(int32_t screenId);
 void CloseTopScreen();
+int32_t TopScreenId();
 std::string Localize(const std::string& key);
 
 enum class Art { Module, Ship, Pilot, Mission, Schematic };

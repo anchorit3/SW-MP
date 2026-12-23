@@ -312,3 +312,16 @@ Out of **340** extracted global/method bindings:
 ## Flight Helpers Note
 
 - **`0x00550010`** is `Flight::IsVisibleForSide(const char* sideName)` (NOT `Flight::SetFormation`). The mistaken `kAddrFlightSetFormation` call in `ApplyRemoteFlightGroupSEH` was removed in PR #23.
+
+---
+
+## Screen Stack, `GameWindow2` & In-Game Log
+
+- **`GetInterfaceManager`**: `0x00461170` (returns `g_Root->+0x04`; asserts if `g_Root` or `g_Root+0x04` is null, so callers in hooks read `g_Root+0x04` directly with null checks).
+- **`InterfaceManager::OutputToScreenLog(const char* textCp1250, float duration)`**: **`0x004F0D30`** (`__thiscall`, `this = InterfaceManager*`). Calls `ScreenList::FindById(0x0F)` at `this + 0x8C`; safely returns if `GameWindow2` is not active.
+- **`ScreenList::FindById(int32_t id)`**: **`0x00478D50`** (`__thiscall`, `this = InterfaceManager + 0x8C`).
+- **`GameWindow2::OutputToScreenLog(const char* textCp1250, float duration)`**: **`0x0051EA70`** (`__thiscall`, `this = GameWindow2*`). Dispatches to `[this + 0x50]` (`GUIScreenLog`) and logs into player game log (`txtGameLog` / `pGameLog`).
+- **`GameWindow2`**: screen ID **`0x0F`**, vtable **`0x0065A060`**, ctor **`0x0051E320`**.
+  - Base screen vtable (`0x0064C3F8`) pause behavior lives in **slot 9** (`+0x24`, `0x00478490`, calls `0x0048FCF0` to increment pause refcount and call `SetPause(0)`) and **slot 10** (`+0x28`, `0x00478540`, calls `0x0048FD80` to decrement pause refcount and restore the saved mode). When popping a screen, `GameWindow2` re-runs slot 9 (`0x0051D9B0`), briefly toggling pause. `MissionChatWindow` (`0x1D`) wraps slots 9 and 10 with `g_ignoreScreenPause` (cleared on next `lobby::Tick()` once chat is closed) so `Hook_SetPause` ignores chat-driven pause transitions without breaking the engine's pause refcount.
+  - Slots **`+0x30`** (slot 12) and **`+0x34`** (slot 13) default to `0x005939F0` (`return 1`); overridden to return `0` on `MissionChatWindow` (`0x1D`) so `GameWindow2` stays visible behind the overlay.
+

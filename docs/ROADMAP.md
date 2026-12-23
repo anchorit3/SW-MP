@@ -60,9 +60,9 @@
 
 - **Higiena kodu, stabilność i sieć**
   - [ ] **Refaktor `src/hooks/MpHooks.cpp`**: podział ~4400-liniowego monolitu na czytelne moduły (`HooksEntity`, `HooksFlight`, `HooksDock`, `HooksCombat`, `HooksUI`, `HooksArena`) ułatwiający pracę wielu programistom bez konfliktów przy merge'u.
-  - [ ] **Porządek w kodzie**: usunięte błędne wywołanie `kAddrFlightSetFormation` (`0x00550010` = `Flight::IsVisibleForSide`); legacy okna Win32 w `src/ui/` (`LobbyWindow`, `HangarWindow`) pozostają jedynie dla trybu deweloperskiego `SW_MP_AUTOBOOT=0`.
+  - [x] **Porządek w kodzie**: usunięte błędne wywołanie `kAddrFlightSetFormation` (`0x00550010` = `Flight::IsVisibleForSide`); legacy okna Win32 w `src/ui/` (`LobbyWindow`, `HangarWindow`) pozostają jedynie dla trybu deweloperskiego `SW_MP_AUTOBOOT=0`.
   - [x] **Płynniejsza interpolacja ruchu (20 Hz)**: `src/net/ShipInterpolator.h` (estymacja prędkości / dead-reckoning z limitem `120 ms`, SLERP kwaternionów po najkrótszym łuku, odrzucanie przeterminowanych snapshotów po `tickSeq`, testy jednostkowe w `test_lobby_model`).
-  - [ ] **Czat w trakcie misji + czyste rozłączanie**: prosta obsługa czatu w grze (`MsgType::Chat` działa już w protokole) oraz odporne zachowanie przy utracie połączenia lub wyjściu partnera do lobby.
+  - [x] **Czat w trakcie misji + czyste rozłączanie**: natywny pasek czatu `SwMpChat.scr` (Enter w grze) i wyjście na `ScreenLog` (`0x004F0D30`) z ponownym użyciem `MsgType::Chat`, plus spójne rozłączanie / `MatchLeft` w arenie, hangarze i kontraktach kampanii.
 
 ### Tor B — Niezależny tor (2. deweloper): Pre-Launch Auto-Updater + Launcher w menu gry
 

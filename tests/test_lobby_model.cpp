@@ -1,6 +1,7 @@
 #include "game/FleetEditor.h"
 #include "game/ItemArt.h"
 #include "game/LobbyProfile.h"
+#include "net/ChatFormat.h"
 #include "net/LocalAddress.h"
 #include "net/Protocol.h"
 #include "net/ShipInterpolator.h"
@@ -378,11 +379,35 @@ void ShipInterpolatorSmoothsAndBounds() {
     assert(std::fabs(std::fabs(outQuat[3]) - 1.0f) < 1e-4f);
 }
 
+void ChatFormatAndDisconnectState() {
+    assert(SanitizeChatText("   \t\r\n  ").empty());
+    assert(SanitizeChatText("  hello|world\nfriend!  ") == "hello/world friend!");
+    assert(SanitizeChatText(std::string(300, 'x'), 191).size() == 191);
+    assert(SanitizeChatText("a\x01" "\x02" "b") == "ab");
+    assert(TruncateUtf8("abłcd", 3) == "ab");
+    assert(TruncateUtf8("abłcd", 4) == "abł");
+    assert(SanitizeChatText("abłcd", 3) == "ab");
+    assert(SanitizeChatText("abłcd", 4) == "abł");
+    assert(SanitizeChatText("  \t abłcd", 4) == "abł");
+
+    assert(FormatScreenChatLine("Arek", "   ").empty());
+    assert(FormatScreenChatLine("Arek", "Attack|left") == "[CHAT] Arek: Attack/left");
+    assert(FormatScreenChatLine("   ", "ping") == "[CHAT] Player: ping");
+
+    assert(ResolveLobbyBannerKind(false, false, true, true, true) == LobbyBannerKind::PartnerDisconnected);
+    assert(ResolveLobbyBannerKind(false, false, false, true, true) == LobbyBannerKind::StatusFailed);
+    assert(ResolveLobbyBannerKind(false, true, false, false, true) == LobbyBannerKind::PartnerLeft);
+    assert(ResolveLobbyBannerKind(false, true, false, false, false) == LobbyBannerKind::NextFleetMeanwhile);
+    assert(ResolveLobbyBannerKind(false, false, false, false, false) == LobbyBannerKind::HintEdit);
+    assert(ResolveLobbyBannerKind(true, true, false, false, true) == LobbyBannerKind::PartnerLeft);
+}
+
 }
 
 int main() {
     ProtocolPortalAndPatrolLayout();
     ShipInterpolatorSmoothsAndBounds();
+    ChatFormatAndDisconnectState();
     EveryHullHasASheetWithAllItsSlots();
     EveryShopItemHasAnImageAndStacksInTheStock();
     SwappedModulesReturnToTheStock();
