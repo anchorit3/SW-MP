@@ -77,6 +77,7 @@ add_library(sw_mp SHARED
     src/game/HangarCatalog.cpp
     src/game/IntermissionTrade.cpp
     src/game/MercenaryPool.cpp
+    src/game/PortShop.cpp
     src/net/EnetTransport.cpp
     src/net/MpSession.cpp
     src/hooks/ActivePauseController.cpp
@@ -321,5 +322,28 @@ if(NOT MINGW)
     )
     if(MSVC)
         target_compile_options(test_mercenary_pool PRIVATE /W3 /MP /EHsc /utf-8)
+    endif()
+
+    add_executable(test_port_shop
+        tests/test_port_shop.cpp
+        src/game/ContractCatalog.cpp
+        src/game/ContractMail.cpp
+        src/game/CoopCampaignSave.cpp
+        src/game/FleetProfile.cpp
+        src/game/HangarCatalog.cpp
+        src/game/IntermissionTrade.cpp
+        src/game/MercenaryPool.cpp
+        src/game/PortShop.cpp
+    )
+    target_include_directories(test_port_shop PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    )
+    target_compile_definitions(test_port_shop PRIVATE
+        NOMINMAX
+        WIN32_LEAN_AND_MEAN
+        _CRT_SECURE_NO_WARNINGS
+    )
+    if(MSVC)
+        target_compile_options(test_port_shop PRIVATE /W3 /MP /EHsc /utf-8)
     endif()
 endif()

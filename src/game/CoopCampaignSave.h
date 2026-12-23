@@ -10,7 +10,7 @@
 
 namespace swmp {
 
-constexpr uint32_t kCoopCampaignSaveSchemaVersion = 2;
+constexpr uint32_t kCoopCampaignSaveSchemaVersion = 3;
 
 /// Decision produced when comparing local and remote copies of a pair's CoopCampaignSave.
 enum class CampaignSyncDecision : uint8_t {
@@ -39,6 +39,8 @@ struct CoopCampaignSave {
     MercenaryPoolState mercenaryPool;
     LoanLedger loanLedger;
     MailInboxState mailInbox;
+    LootTableState pendingLootTable;
+    uint8_t nextLootFirstPick = 1;
 };
 
 /// Builds a fresh starter co-op campaign save for two Motherships and starter wings.
@@ -117,7 +119,8 @@ void ApplyContractVictory(CoopCampaignSave& save,
                           const FleetProfile* exportedP1,
                           const FleetProfile* exportedP2,
                           bool isDebtRepayment = false,
-                          LoanResolutionSummary* outLoanResolution = nullptr);
+                          LoanResolutionSummary* outLoanResolution = nullptr,
+                          bool collectSalvageToLootTable = false);
 
 ContractDefeatSummary ApplyContractDefeat(CoopCampaignSave& save,
                                           const ContractDefeatInput& input,
@@ -178,5 +181,10 @@ std::vector<ContractMailEntry> GetCampaignAvailableMails(const CoopCampaignSave&
 bool MarkCampaignMailRead(CoopCampaignSave& save, const std::string& contractId);
 bool MarkCampaignMailAccepted(CoopCampaignSave& save, const std::string& contractId);
 bool MarkCampaignMailDeclined(CoopCampaignSave& save, const std::string& contractId);
+
+bool HasPendingCampaignLoot(const CoopCampaignSave& save);
+bool ClaimCampaignLootItem(CoopCampaignSave& save, uint32_t entryId, uint8_t playerIndex);
+bool PassCampaignLootTurn(CoopCampaignSave& save, uint8_t playerIndex);
+uint32_t AutoDistributeCampaignLoot(CoopCampaignSave& save);
 
 } // namespace swmp
