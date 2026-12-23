@@ -4,6 +4,7 @@
 #include "MpHooks.h"
 #include "../core/Logger.h"
 #include "../game/ContractCatalog.h"
+#include "../game/ContractMail.h"
 #include "../game/CoopCampaignSave.h"
 #include "../net/MpSession.h"
 
@@ -156,6 +157,20 @@ std::string EscapeLuaString(const std::string& s) {
         if (ch == '\\' || ch == '"') out.push_back('\\');
         out.push_back(ch);
     }
+    return out;
+}
+
+std::string Utf8ToCp1250(const std::string& utf8) {
+    if (utf8.empty()) return {};
+    const int wlen = MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(), static_cast<int>(utf8.size()), nullptr, 0);
+    if (wlen <= 0) return utf8;
+    std::wstring wide(static_cast<size_t>(wlen), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(), static_cast<int>(utf8.size()), wide.data(), wlen);
+
+    const int cpLen = WideCharToMultiByte(1250, 0, wide.c_str(), wlen, nullptr, 0, nullptr, nullptr);
+    if (cpLen <= 0) return utf8;
+    std::string out(static_cast<size_t>(cpLen), '\0');
+    WideCharToMultiByte(1250, 0, wide.c_str(), wlen, out.data(), cpLen, nullptr, nullptr);
     return out;
 }
 
@@ -375,18 +390,46 @@ bool EnsureContractLevelFiles() {
         return true;
     };
 
-    auto writeOne = [&](const char* id, const char* script, const char* locPl, const char* locEn) -> bool {
+    auto writeIfChanged = [](const std::string& path, const char* content) -> bool {
+        if (!content) return false;
+        const size_t len = std::strlen(content);
+        {
+            std::ifstream ifs(path, std::ios::binary | std::ios::ate);
+            if (ifs.is_open()) {
+                const std::streamoff size = ifs.tellg();
+                if (size >= 0 && static_cast<size_t>(size) == len) {
+                    std::string existing(len, '\0');
+                    ifs.seekg(0, std::ios::beg);
+                    if (len == 0 || (ifs.read(existing.data(), static_cast<std::streamsize>(len)) &&
+                                     std::memcmp(existing.data(), content, len) == 0)) {
+                        return true;
+                    }
+                }
+            }
+        }
+        if (!WriteTextFileAtomicA(path, content)) {
+            MP_LOG_ERROR("[CAMPAIGN] Failed to write contract asset '%s'", path.c_str());
+            return false;
+        }
+        return true;
+    };
+
+    auto writeOne = [&](const char* id, const char* script, const char* locPl, const char* locEn,
+                        bool overwriteIfChanged = false) -> bool {
         const std::string dir = dirScripts + "\\" + id;
         bool ok = EnsureDirectoryOk(dir);
         if (!ok) {
             MP_LOG_ERROR("[CAMPAIGN] Failed to create contract script dir '%s'", dir.c_str());
         }
-        ok &= writeIfMissing(dir + "\\level.lst", kLevelLst);
-        ok &= writeIfMissing(dir + "\\mission.script", script);
-        ok &= writeIfMissing(dirSplash + "\\" + id + ".spl", kSplashSpl);
-        ok &= writeIfMissing(dirPreCache + "\\" + id + ".txtcache", kPreCacheTxt);
-        ok &= writeIfMissing(dirLocPl + "\\" + id + ".loc", locPl);
-        ok &= writeIfMissing(dirLocEn + "\\" + id + ".loc", locEn);
+        auto writeFile = [&](const std::string& path, const char* content) -> bool {
+            return overwriteIfChanged ? writeIfChanged(path, content) : writeIfMissing(path, content);
+        };
+        ok &= writeFile(dir + "\\level.lst", kLevelLst);
+        ok &= writeFile(dir + "\\mission.script", script);
+        ok &= writeFile(dirSplash + "\\" + id + ".spl", kSplashSpl);
+        ok &= writeFile(dirPreCache + "\\" + id + ".txtcache", kPreCacheTxt);
+        ok &= writeFile(dirLocPl + "\\" + id + ".loc", locPl);
+        ok &= writeFile(dirLocEn + "\\" + id + ".loc", locEn);
         return ok;
     };
 
@@ -596,15 +639,26 @@ bool EnsureContractLevelFiles() {
             "#M_" + c.contractId + "_system\t=\t" + secPl + "\r\n"
             "#M_" + c.contractId + "_short_desc\t=\t" + c.briefing + "\r\n"
             "#M_" + c.contractId + "_desc\t=\t" + c.briefing + "\r\n";
+        std::string titleEn = c.contractId;
+        std::string bodyEn = c.briefing;
+        for (const auto& mail : GetDefaultContractMails()) {
+            if (EqualsIgnoreCaseStr(mail.contractId, c.contractId)) {
+                if (!mail.titleEn.empty()) titleEn = mail.titleEn;
+                if (!mail.bodyEn.empty()) bodyEn = mail.bodyEn;
+                break;
+            }
+        }
         const std::string locEn =
             "LOCALE_FILE\r\nFILETYPE STANDART\r\n"
-            "#M_" + c.contractId + "_name\t=\t" + c.contractId + "\r\n"
+            "#M_" + c.contractId + "_name\t=\t" + titleEn + "\r\n"
             "#M_" + c.contractId + "_sector\t=\t" + secEn + "\r\n"
             "#M_" + c.contractId + "_system\t=\t" + secEn + "\r\n"
-            "#M_" + c.contractId + "_short_desc\t=\t" + c.briefing + "\r\n"
-            "#M_" + c.contractId + "_desc\t=\t" + c.briefing + "\r\n";
+            "#M_" + c.contractId + "_short_desc\t=\t" + bodyEn + "\r\n"
+            "#M_" + c.contractId + "_desc\t=\t" + bodyEn + "\r\n";
 
-        allOk &= writeOne(c.levelName.c_str(), script.c_str(), locPl.c_str(), locEn.c_str());
+        const std::string scriptCp1250 = Utf8ToCp1250(script);
+        const std::string locPlCp1250 = Utf8ToCp1250(locPl);
+        allOk &= writeOne(c.levelName.c_str(), scriptCp1250.c_str(), locPlCp1250.c_str(), locEn.c_str(), true);
     }
     return allOk;
 }
@@ -1202,7 +1256,8 @@ void SpawnActiveContractEntities() {
             }
             lua += "  if qn > 0 then MP_PlayDialog(q); end\nend\n";
         }
-        MpHooks::RunLuaString(lua.c_str());
+        const std::string luaCp1250 = Utf8ToCp1250(lua);
+        MpHooks::RunLuaString(luaCp1250.c_str());
     }
 }
 
@@ -1301,10 +1356,11 @@ bool SpawnReinforcementWave(const ContractDefinition& contract, size_t waveIdx) 
         }
         rlua += "  if qn > 0 then MP_PlayDialog(q); end\nend\n";
     }
-    MpHooks::RunLuaString(rlua.c_str());
+    const std::string rluaCp1250 = Utf8ToCp1250(rlua);
+    MpHooks::RunLuaString(rluaCp1250.c_str());
 
     MP_LOG_INFO("[CAMPAIGN] Contract '%s' reinforcement wave %zu/%zu ACTIVE (%zu enemies)",
-                contract.contractId.c_str(), waveIdx, GetContractTotalWaveCount(contract),
+                contract.contractId.c_str(), waveIdx + 1u, GetContractTotalWaveCount(contract),
                 wave.enemies.size());
     return true;
 }
@@ -1323,7 +1379,6 @@ void CompleteActiveContractVictory() {
     std::wstring savePath;
     CoopCampaignSave saveSnap;
     int32_t clientCr = -1;
-    size_t waveIdx = 0;
     {
         std::lock_guard<std::mutex> lock(g_mutex);
         if (g_phase != ContractPhase::Active) return;
@@ -1331,9 +1386,7 @@ void CompleteActiveContractVictory() {
         savePath = g_activeSavePath;
         saveSnap = g_activeSave;
         clientCr = g_lastReportedClientCredits;
-        waveIdx = g_currentWaveIndex;
     }
-    EmitContractQuestState(waveIdx, "QUEST_FAILED");
     const ContractDefinition* contract = FindContractById(contractId);
     if (!contract) return;
 
@@ -1411,7 +1464,8 @@ void CompleteActiveContractVictory() {
                 "\"%s ukonczony!|Nagroda: P1 +%d Cr, P2 +%d Cr.|Zapis kampanii: rev %u\", nil, nil) end\n",
                 EscapeLuaString(contract->title).c_str(), half1, half2, saveSnap.revision);
         }
-        MpHooks::RunLuaString(lua);
+        const std::string luaCp1250 = Utf8ToCp1250(lua);
+        MpHooks::RunLuaString(luaCp1250.c_str());
     }
 }
 
@@ -1523,7 +1577,8 @@ void CompleteActiveContractDefeat(bool p1BaseDestroyed, bool p2BaseDestroyed, bo
             summary.player1RebuildCost, saveSnap.player1Debt,
             summary.player2RebuildCost, saveSnap.player2Debt,
             summary.lostPilotsCount, saveSnap.revision);
-        MpHooks::RunLuaString(lua);
+        const std::string luaCp1250 = Utf8ToCp1250(lua);
+        MpHooks::RunLuaString(luaCp1250.c_str());
     }
 }
 

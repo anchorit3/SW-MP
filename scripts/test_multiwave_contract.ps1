@@ -145,7 +145,7 @@ public class MultiWaveRunner32 {
         $joined = $lines -join "`n"
         $passed = ($exitCode -eq 0) -and
                   ($joined -match "\[MULTIWAVE-E2E\] RESULT: PASS") -and
-                  ($joined -match "reinforcement wave 1/2 ACTIVE") -and
+                  ($joined -match "reinforcement wave 2/2 ACTIVE") -and
                   (-not ($joined -match "RunLuaString failed"))
     } else {
         Write-Host "MISSING_LOG=$log" -ForegroundColor Red

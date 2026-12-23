@@ -92,14 +92,14 @@ const std::vector<ContractDefinition>& GetContractCatalog() {
             },
             {},
             "Red.env",
-            "Czerwona Rubiez",
+            "Czerwona Rubież",
             "Red Frontier"
         },
         {
             "coop_contract_03",
             "coop_contract_03",
-            "Zasadzka na Konwoj Korporacji",
-            "Przechwyc uzbrojony konwoj syndykatu w sektorze Syriusz i odprzyj jego posilki.",
+            "Zasadzka na Konwój Korporacji",
+            "Przechwyć uzbrojony konwój syndykatu w sektorze Syriusz i odeprzyj jego posiłki.",
             "coop_contract_02",
             75000,
             ContractKind::Standard,
@@ -116,8 +116,8 @@ const std::vector<ContractDefinition>& GetContractCatalog() {
             },
             {
                 {
-                    "Zasadzka: Posilki Korporacji",
-                    "Zniszcz eskadre wsparcia, ktora wyskoczyla z portalu.",
+                    "Zasadzka: Posiłki Korporacji",
+                    "Zniszcz eskadrę wsparcia, która wyskoczyła z portalu.",
                     {
                         { "BasePilot", "Uwaga! Nowe sygnatury przy portalu — druga fala wsparcia!", 6 },
                     },
@@ -136,8 +136,8 @@ const std::vector<ContractDefinition>& GetContractCatalog() {
         {
             "coop_contract_04",
             "coop_contract_04",
-            "Zlecenie Wilkow: Gniazdo Berserkerow",
-            "Patron z Gwiezdnych Wilkow prosi o oczyszczenie pasa popiolow z ciezkiej bandy piratow.",
+            "Zlecenie Wilków: Gniazdo Berserkerów",
+            "Patron z Gwiezdnych Wilków prosi o oczyszczenie pasa popiołów z ciężkiej bandy piratów.",
             "coop_contract_03",
             110000,
             ContractKind::Standard,
@@ -149,15 +149,15 @@ const std::vector<ContractDefinition>& GetContractCatalog() {
                 { "Stormcrow_pir0", "PirateRookie",   120.0f, 0.0f, 470.0f, 3604u },
             },
             {
-                { "NAVYAce", "Tutaj patron Gwiezdnych Wilkow. W pasie popiolow wykrylismy gniazdo ciezkich rajderow.", 6 },
-                { "Hero", "Wchodzimy razem z druga baza. Pilnujemy skrzydel i kapsuł.", 5 },
+                { "NAVYAce", "Tutaj patron Gwiezdnych Wilków. W pasie popiołów wykryliśmy gniazdo ciężkich rajderów.", 6 },
+                { "Hero", "Wchodzimy razem z drugą bazą. Pilnujemy skrzydeł i kapsuł.", 5 },
             },
             {
                 {
-                    "Gniazdo: Fala Glowna",
-                    "Pokonaj ciezkie jednostki dowodzenia piratow.",
+                    "Gniazdo: Fala Główna",
+                    "Pokonaj ciężkie jednostki dowodzenia piratów.",
                     {
-                        { "PirateAdmiral", "To byla tylko przyneta! Rozbic ich statki-bazy!", 6 },
+                        { "PirateAdmiral", "To była tylko przynęta! Rozbić ich statki-bazy!", 6 },
                     },
                     {
                         { "Butcher_pir0",   "PirateAdmiral", -130.0f, 0.0f, 530.0f, 3611u },
@@ -169,14 +169,14 @@ const std::vector<ContractDefinition>& GetContractCatalog() {
                 }
             },
             "DarkOrange.env",
-            "Pas Popiolow",
+            "Pas Popiołów",
             "Ash Belt"
         },
         {
             "coop_contract_05",
             "coop_contract_05",
-            "Echo Gwiezdnego Mlota",
-            "Tajemniczy sygnal z Rubiezy Prekursorow przyciagnal trzy fale wrogich eskadr.",
+            "Echo Gwiezdnego Młota",
+            "Tajemniczy sygnał z Rubieży Prekursorów przyciągnął trzy fale wrogich eskadr.",
             "coop_contract_04",
             160000,
             ContractKind::Standard,
@@ -188,15 +188,15 @@ const std::vector<ContractDefinition>& GetContractCatalog() {
                 { "Bident_pir0",  "PirateTough",    120.0f, 0.0f, 470.0f, 3704u },
             },
             {
-                { "NAVYAce", "Po aktywacji Gwiezdnego Mlota w tym sektorze odezwalo sie echo Prekursorow.", 6 },
-                { "BasePilot", "Odbieramy trzy grupy uderzeniowe. Utrzymac szyk i osłaniac obie bazy!", 6 },
+                { "NAVYAce", "Po aktywacji Gwiezdnego Młota w tym sektorze odezwało się echo Prekursorów.", 6 },
+                { "BasePilot", "Odbieramy trzy grupy uderzeniowe. Utrzymać szyk i osłaniać obie bazy!", 6 },
             },
             {
                 {
                     "Echo: Druga Fala",
-                    "Odprzyj połączony atak syndykatu i najemnikow.",
+                    "Odeprzyj połączony atak syndykatu i najemników.",
                     {
-                        { "BasePilot", "Pierwsza fala padla, ale z portalu wychodzi ciezki oddzial uderzeniowy!", 6 },
+                        { "BasePilot", "Pierwsza fala padła, ale z portalu wychodzi ciężki oddział uderzeniowy!", 6 },
                     },
                     {
                         { "Butcher_pir0", "PirateAdmiral", -110.0f, 0.0f, 530.0f, 3711u },
@@ -207,9 +207,9 @@ const std::vector<ContractDefinition>& GetContractCatalog() {
                 },
                 {
                     "Echo: Finalna Eskadra",
-                    "Zniszcz ostatnia fale straznikow sygnalu Prekursorow.",
+                    "Zniszcz ostatnią falę strażników sygnału Prekursorów.",
                     {
-                        { "NAVYAce", "Ostatnia fala! Wyeliminujcie dowodcow i zakonczcie ten kontrakt!", 6 },
+                        { "NAVYAce", "Ostatnia fala! Wyeliminujcie dowódców i zakończcie ten kontrakt!", 6 },
                     },
                     {
                         { "Butcher_pir0", "PirateAdmiral", -140.0f, 0.0f, 560.0f, 3721u },
@@ -221,7 +221,7 @@ const std::vector<ContractDefinition>& GetContractCatalog() {
                 }
             },
             "Red.env",
-            "Rubiez Prekursorow",
+            "Rubież Prekursorów",
             "Precursor Fringe"
         },
     };
