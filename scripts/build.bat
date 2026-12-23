@@ -33,12 +33,12 @@ if errorlevel 1 (
     exit /b 1
 )
 
-echo === Building sw_mp.dll + sw_mp_launcher.exe (Win32 x86, %CFG%) ===
+echo === Building sw_mp.dll + sw_mp_starter.exe (Win32 x86, %CFG%) ===
 cmake --build "%ROOT%\build" --config %CFG% --parallel
 if errorlevel 1 (
     echo [ERROR] Build x86 failed
     exit /b 1
 )
 
-echo === Build succeeded: "%ROOT%\build\sw_mp.dll" and "%ROOT%\build\sw_mp_launcher.exe" ===
+echo === Build succeeded: "%ROOT%\build\sw_mp.dll" and "%ROOT%\build\sw_mp_starter.exe" ===
 exit /b 0

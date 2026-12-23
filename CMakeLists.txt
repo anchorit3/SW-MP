@@ -66,24 +66,50 @@ target_link_libraries(enet_static PUBLIC
     winmm
 )
 
+# miniz v3.0.2 (ZIP reader for the updater in sw_mp_starter)
+set(CMAKE_POLICY_VERSION_MINIMUM "3.5")
+set(BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+set(INSTALL_PROJECT OFF CACHE BOOL "" FORCE)
+set(AMALGAMATE_SOURCES OFF CACHE BOOL "" FORCE)
+FetchContent_Declare(
+    miniz
+    GIT_REPOSITORY https://github.com/richgel999/miniz.git
+    GIT_TAG 3.0.2
+    GIT_SHALLOW TRUE
+)
+FetchContent_MakeAvailable(miniz)
+
 # Shared MP DLL injected into StarWolves.exe
 add_library(sw_mp SHARED
     src/dllmain.cpp
     src/core/Logger.cpp
+    src/core/TextEncoding.cpp
     src/game/ContractCatalog.cpp
     src/game/ContractMail.cpp
     src/game/CoopCampaignSave.cpp
+    src/game/FleetEditor.cpp
     src/game/FleetProfile.cpp
     src/game/HangarCatalog.cpp
     src/game/IntermissionTrade.cpp
+    src/game/ItemArt.cpp
+    src/game/LobbyProfile.cpp
     src/game/MercenaryPool.cpp
     src/game/PortShop.cpp
     src/net/EnetTransport.cpp
+    src/net/LocalAddress.cpp
     src/net/MpSession.cpp
     src/hooks/ActivePauseController.cpp
     src/hooks/CampaignHooks.cpp
     src/hooks/EscapePodHooks.cpp
+    src/hooks/HangarPages.cpp
     src/hooks/FleetTransfer.cpp
+    src/hooks/GuiKit.cpp
+    src/hooks/LobbyModel.cpp
+    src/hooks/LobbyPages.cpp
+    src/hooks/LobbyScreen.cpp
+    src/hooks/LobbyText.cpp
+    src/hooks/LobbyTiles.cpp
+    src/hooks/DragTracker.cpp
     src/hooks/MpHooks.cpp
     src/ui/LobbyWindow.cpp
     src/ui/HangarWindow.cpp
@@ -118,107 +144,55 @@ target_link_libraries(sw_mp PRIVATE
     comctl32
 )
 
-# miniz v3.0.2 (ZIP reader for Star Wolves DATA\Data.dat)
-set(CMAKE_POLICY_VERSION_MINIMUM "3.5")
-set(BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
-set(INSTALL_PROJECT OFF CACHE BOOL "" FORCE)
-set(AMALGAMATE_SOURCES OFF CACHE BOOL "" FORCE)
-FetchContent_Declare(
-    miniz
-    GIT_REPOSITORY https://github.com/richgel999/miniz.git
-    GIT_TAG 3.0.2
-    GIT_SHALLOW TRUE
-)
-FetchContent_MakeAvailable(miniz)
-
-# Microsoft Edge WebView2 SDK (NuGet package, header + Win32 x86 loader DLL)
-set(WEBVIEW2_DIR "${CMAKE_BINARY_DIR}/_deps/webview2")
-if(NOT EXISTS "${WEBVIEW2_DIR}/build/native/include/WebView2.h")
-    set(WEBVIEW2_NUPKG "${CMAKE_BINARY_DIR}/_deps/webview2.nupkg")
-    message(STATUS "Downloading Microsoft.Web.WebView2 1.0.4370.26...")
-    file(DOWNLOAD
-        "https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/1.0.4370.26/microsoft.web.webview2.1.0.4370.26.nupkg"
-        "${WEBVIEW2_NUPKG}"
-        SHOW_PROGRESS
-        TLS_VERIFY ON
-    )
-    file(MAKE_DIRECTORY "${WEBVIEW2_DIR}")
-    file(ARCHIVE_EXTRACT INPUT "${WEBVIEW2_NUPKG}" DESTINATION "${WEBVIEW2_DIR}")
-endif()
-
-# Unified Star Wolves Multiplayer GUI Client / Launcher (LoL-style pre-game Hangar + Launcher)
-add_executable(sw_mp_launcher WIN32
-    src/launcher/LauncherMain.cpp
-    src/launcher/ClientWindow.cpp
-    src/launcher/GameLocator.cpp
-    src/launcher/LocalWebServer.cpp
-    src/launcher/Updater.cpp
-    src/launcher/Localization.cpp
-    src/launcher/GameAssets.cpp
-    src/game/HangarCatalog.cpp
-    src/net/EnetTransport.cpp
-    src/core/Logger.cpp
+add_executable(sw_mp_starter WIN32
+    src/starter/StarterMain.cpp
+    src/starter/Download.cpp
+    src/starter/GameProcess.cpp
+    src/starter/ModData.cpp
+    src/starter/Package.cpp
+    src/starter/ProgressWindow.cpp
+    src/starter/ReleaseFeed.cpp
+    src/starter/Updater.cpp
 )
 
-target_include_directories(sw_mp_launcher PRIVATE
-    "${CMAKE_CURRENT_SOURCE_DIR}/src"
-    "${WEBVIEW2_DIR}/build/native/include"
-)
+target_compile_features(sw_mp_starter PRIVATE cxx_std_17)
 
-if(MINGW)
-    # MinGW headers are lowercase on a case-sensitive FS; shims map <Windows.h> etc.
-    target_include_directories(sw_mp_launcher PRIVATE "${CMAKE_SOURCE_DIR}/src/mingw-compat")
-endif()
-
-target_compile_definitions(sw_mp_launcher PRIVATE
+target_compile_definitions(sw_mp_starter PRIVATE
     NOMINMAX
     WIN32_LEAN_AND_MEAN
     _CRT_SECURE_NO_WARNINGS
 )
 
-if(MSVC)
-    target_compile_options(sw_mp_launcher PRIVATE /W3 /MP /EHsc /utf-8)
+if(MINGW)
+    target_include_directories(sw_mp_starter PRIVATE "${CMAKE_SOURCE_DIR}/src/mingw-compat")
+    target_link_options(sw_mp_starter PRIVATE -static)
 endif()
 
-target_link_libraries(sw_mp_launcher PRIVATE
-    enet_static
-    miniz
-    ws2_32
-    winhttp
-    winmm
-    user32
-    gdi32
-    comctl32
-    comdlg32
-    dwmapi
-    uxtheme
-    shell32
-    msimg32
-    ole32
-    shlwapi
-    advapi32
-    kernel32
-)
+if(MSVC)
+    target_compile_options(sw_mp_starter PRIVATE /W3 /MP /EHsc /utf-8)
+endif()
 
-add_custom_command(TARGET sw_mp_launcher POST_BUILD
-    COMMAND ${CMAKE_COMMAND} -E copy_directory
-        "${CMAKE_CURRENT_SOURCE_DIR}/lang"
-        "$<TARGET_FILE_DIR:sw_mp_launcher>/lang"
-    COMMAND ${CMAKE_COMMAND} -E copy_directory
-        "${CMAKE_CURRENT_SOURCE_DIR}/ui"
-        "$<TARGET_FILE_DIR:sw_mp_launcher>/ui"
-    COMMAND ${CMAKE_COMMAND} -E copy_directory
-        "${CMAKE_CURRENT_SOURCE_DIR}/assets"
-        "$<TARGET_FILE_DIR:sw_mp_launcher>/assets"
-    COMMAND ${CMAKE_COMMAND} -E copy_directory
-        "${CMAKE_CURRENT_SOURCE_DIR}/mod_data"
-        "$<TARGET_FILE_DIR:sw_mp_launcher>/mod_data"
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different
-        "${WEBVIEW2_DIR}/build/native/x86/WebView2Loader.dll"
-        "$<TARGET_FILE_DIR:sw_mp_launcher>/WebView2Loader.dll"
-)
+target_link_libraries(sw_mp_starter PRIVATE miniz winhttp comctl32 gdi32 user32 kernel32)
 
 if(NOT MINGW)
+    add_executable(test_updater
+        tests/test_updater.cpp
+        src/starter/Package.cpp
+        src/starter/ReleaseFeed.cpp
+    )
+    target_include_directories(test_updater PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    )
+    target_compile_definitions(test_updater PRIVATE
+        NOMINMAX
+        WIN32_LEAN_AND_MEAN
+        _CRT_SECURE_NO_WARNINGS
+    )
+    target_link_libraries(test_updater PRIVATE miniz)
+    if(MSVC)
+        target_compile_options(test_updater PRIVATE /W3 /MP /EHsc /utf-8)
+    endif()
+
     add_executable(test_fleet_profile
         tests/test_fleet_profile.cpp
         src/game/FleetProfile.cpp
@@ -271,6 +245,27 @@ if(NOT MINGW)
     )
     if(MSVC)
         target_compile_options(test_coop_campaign_save PRIVATE /W3 /MP /EHsc /utf-8)
+    endif()
+
+    add_executable(test_lobby_model
+        tests/test_lobby_model.cpp
+        src/game/FleetEditor.cpp
+        src/game/HangarCatalog.cpp
+        src/game/ItemArt.cpp
+        src/game/LobbyProfile.cpp
+        src/net/LocalAddress.cpp
+    )
+    target_include_directories(test_lobby_model PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    )
+    target_link_libraries(test_lobby_model PRIVATE ws2_32)
+    target_compile_definitions(test_lobby_model PRIVATE
+        NOMINMAX
+        WIN32_LEAN_AND_MEAN
+        _CRT_SECURE_NO_WARNINGS
+    )
+    if(MSVC)
+        target_compile_options(test_lobby_model PRIVATE /W3 /MP /EHsc /utf-8)
     endif()
 
     add_executable(test_contract_mail

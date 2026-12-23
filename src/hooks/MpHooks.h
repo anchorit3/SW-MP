@@ -74,6 +74,9 @@ public:
     static void ResetMatchEndDialogFlag();
     static bool LoadEmptyArenaLevel();
     static bool IsEmptyArenaMapLoaded();
+    // In-game lobby (menu mode): the arena level must be loaded before a match can spawn.
+    static bool ArenaMapExpected();   // arena map loaded, or will be loaded for a menu launch
+    static bool MenuLaunchSpawnGate(); // true when spawning is allowed (requests the level load if needed)
     static bool IsArenaReadyForSpawn();
 
     static void  CollectLiveLootContainers(std::vector<LiveLootContainer>& outLoot);

@@ -2,7 +2,11 @@
 #include "CampaignHooks.h"
 #include "EscapePodHooks.h"
 #include "FleetTransfer.h"
+#include "LobbyScreen.h"
+#include "LobbyText.h"
 #include "../core/Logger.h"
+#include "../core/TextEncoding.h"
+#include "../game/HangarCatalog.h"
 #include "../net/MpSession.h"
 
 #include <MinHook.h>
@@ -327,6 +331,7 @@ std::unordered_map<void*, std::string> g_lootNameByPtr;
 std::atomic<int32_t> g_currentPauseMode{-1};
 std::atomic<bool> g_emptyArenaMapLoaded{false};
 std::atomic<bool> g_matchEndDialogShown{false};
+std::atomic<bool> g_returnToLobbyRequested{false};
 std::atomic<ULONGLONG> g_arenaLoadStartedMs{0};
 std::atomic<bool> g_coopRadarSharingActive{false};
 std::atomic<bool> g_coopRadarScanLogged{false};
@@ -1033,7 +1038,6 @@ void EnforceArenaNoCampaignUiFlagSEH() {
     }
 }
 
-std::string Utf8ToCp1250(const std::string& utf8);
 
 void* FindCarcassByExactNameSEH(const char* targetName) {
     if (!targetName || !targetName[0]) return nullptr;
@@ -1119,6 +1123,11 @@ int __cdecl LuaCb_DockShopNo(void*) {
     return 0;
 }
 
+int __cdecl LuaCb_ReturnToLobby(void*) {
+    g_returnToLobbyRequested.store(true, std::memory_order_release);
+    return 0;
+}
+
 void EnsureDockLuaCallbacksRegisteredSEH() {
     __try {
         void* L = *reinterpret_cast<void* const*>(kAddrLuaState);
@@ -1126,6 +1135,7 @@ void EnsureDockLuaCallbacksRegisteredSEH() {
         auto fnReg = reinterpret_cast<FnRegisterLuaGlobal>(kAddrRegisterLuaGlobal);
         fnReg("MP_NativeDockYes", &LuaCb_DockShopYes);
         fnReg("MP_NativeDockNo", &LuaCb_DockShopNo);
+        if (!g_autoBootEnabled) fnReg("MP_ReturnToLobby", &LuaCb_ReturnToLobby);
         g_registeredLuaState = L;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
     }
@@ -1249,7 +1259,7 @@ int32_t __fastcall Hook_HangarLaunchShip(void* ecx, void*, int32_t slotIdx) {
     return g_origHangarLaunchShip(ecx, slotIdx);
 }
 
-bool PatchLocMapEntrySEH(const char* upperKey, const char* polishCp1250, const char* englishFallback) {
+bool PatchLocMapEntrySEH(const char* upperKey, const char* textCp1250) {
     __try {
         auto fnGetLoc = reinterpret_cast<FnGetLocManager>(kAddrGetLocManager);
         void* locMgr = fnGetLoc ? fnGetLoc() : nullptr;
@@ -1261,7 +1271,6 @@ bool PatchLocMapEntrySEH(const char* upperKey, const char* polishCp1250, const c
         auto fnKeyCtor   = reinterpret_cast<FnLocKeyCtor>(kAddrLocKeyCtor);
         auto fnKeyDtor   = reinterpret_cast<FnLocKeyDtor>(kAddrLocKeyDtor);
         auto fnMapFind   = reinterpret_cast<FnLocMapFind>(kAddrLocMapFind);
-        auto fnCstr      = reinterpret_cast<FnStrCstr>(kAddrStrCstr);
 
         alignas(8) uint8_t keyStrBuf[0x24] = {};
         void* internKey = nullptr;
@@ -1281,9 +1290,7 @@ bool PatchLocMapEntrySEH(const char* upperKey, const char* polishCp1250, const c
         }
 
         void* valStr = reinterpret_cast<uint8_t*>(iter) + 0x0C;
-        const char* cur = fnCstr(valStr);
-        const bool isPolish = cur && (std::strstr(cur, "Wyjd") != nullptr || std::strstr(cur, "Wr") != nullptr);
-        fnStrAssign(valStr, isPolish ? polishCp1250 : englishFallback);
+        fnStrAssign(valStr, textCp1250);
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
@@ -1291,12 +1298,13 @@ bool PatchLocMapEntrySEH(const char* upperKey, const char* polishCp1250, const c
 }
 
 bool PatchLocMapEntry(const char* upperKey, const char* polishUtf8, const char* englishFallback) {
-    const std::string polishCp1250 = Utf8ToCp1250(polishUtf8);
-    return PatchLocMapEntrySEH(upperKey, polishCp1250.c_str(), englishFallback);
+    const std::string text = Utf8ToCp1250(lobby::IsPolish() ? polishUtf8 : englishFallback);
+    return PatchLocMapEntrySEH(upperKey, text.c_str());
 }
 
 void EnsureLobbyMenuLocPatched() {
     if (g_lobbyMenuLocPatched) return;
+    lobby::DetectLanguage();
     const bool ok1 = PatchLocMapEntry("#UI_QUITTOMENU", "Wyjdź do lobby", "Quit to lobby");
     const bool ok2 = PatchLocMapEntry("#UI_QUITTOMENUHINT", "Wyjdź do lobby multiplayer", "Quit to multiplayer lobby");
     const bool ok3 = PatchLocMapEntry("#UI_DIALOGRETTOMAINMENU", "Wrócić do lobby?", "Return to lobby?");
@@ -1337,7 +1345,15 @@ int __fastcall Hook_SetState(void* ecx, void*, int32_t state) {
         MP_LOG_INFO("[BOOT] Skipping intro videos -> MainMenu");
         state = kStateMainMenu;
     }
+    if (state == kStateMainMenu && !g_autoBootEnabled && g_emptyArenaMapLoaded.load(std::memory_order_acquire)) {
+        MpSession::LeaveMatch();
+        lobby::ReopenAfterMatch();
+    }
     const int ret = g_origSetState(ecx, state);
+    if (state == kStateMainMenu && !g_autoBootEnabled) {
+        g_emptyArenaMapLoaded.store(false, std::memory_order_release);
+        g_pendingAutoLoadArena = false;
+    }
     if (state == kStateMainMenu && g_autoBootEnabled && !g_autoArenaTriggered &&
         !MpSession::IsHeadlessMatchEnded()) {
         g_pendingAutoLoadArena = true;
@@ -1350,6 +1366,15 @@ int __fastcall Hook_MainTick(void* ecx, void*) {
     FleetTransfer::TickSpike1Hotkeys();
     EscapePodHooks::Tick();
     CampaignHooks::Tick();
+    lobby::Tick();
+    const bool matchAborted = MpSession::ConsumeMatchAborted();
+    const bool matchClosed = g_returnToLobbyRequested.exchange(false, std::memory_order_acq_rel);
+    if ((matchAborted || matchClosed) && !g_autoBootEnabled &&
+        g_emptyArenaMapLoaded.load(std::memory_order_acquire)) {
+        if (void* worldManager = ResolveWorldManager()) {
+            Hook_SetState(static_cast<uint8_t*>(worldManager) + 0x11C, nullptr, kStateMainMenu);
+        }
+    }
     if (g_pendingAutoLoadArena) {
         if (++g_autoLoadWaitTicks >= 3) {
             g_pendingAutoLoadArena = false;
@@ -2044,20 +2069,6 @@ int __fastcall Hook_ShipAttachedRadarCollect(void* self, void* /*edx*/, void* ou
     return res;
 }
 
-std::string Utf8ToCp1250(const std::string& utf8) {
-    if (utf8.empty()) return {};
-    const int wlen = MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(), static_cast<int>(utf8.size()), nullptr, 0);
-    if (wlen <= 0) return utf8;
-    std::wstring wide(static_cast<size_t>(wlen), L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(), static_cast<int>(utf8.size()), wide.data(), wlen);
-
-    const int cpLen = WideCharToMultiByte(1250, 0, wide.c_str(), wlen, nullptr, 0, nullptr, nullptr);
-    if (cpLen <= 0) return utf8;
-    std::string out(static_cast<size_t>(cpLen), '\0');
-    WideCharToMultiByte(1250, 0, wide.c_str(), wlen, out.data(), cpLen, nullptr, nullptr);
-    return out;
-}
-
 bool WriteTextFileAtomic(const std::string& path, const char* content) {
     char tmpPath[MAX_PATH] = {};
     std::snprintf(tmpPath, sizeof(tmpPath), "%s.tmp.%lu", path.c_str(), static_cast<unsigned long>(GetCurrentProcessId()));
@@ -2318,7 +2329,7 @@ bool EnsureEmptyArenaLevelFiles() {
         "  if MP_NativeDockNo then MP_NativeDockNo() end\r\n"
         "end\r\n\r\n"
         "function MP_OnMatchEndOK()\r\n"
-        "  Exit();\r\n"
+        "  if MP_ReturnToLobby then MP_ReturnToLobby() else Exit() end\r\n"
         "end\r\n\r\n"
         "function Case_Eject(pilot)\r\n"
         "  local side = pilot:GetSide()\r\n"
@@ -2751,6 +2762,7 @@ bool MpHooks::Install() {
     ok &= hookFn(kAddrSetPause,        reinterpret_cast<void*>(&Hook_SetPause),           reinterpret_cast<void**>(&g_origSetPause),        "WorldManager::SetPause");
     ok &= hookFn(kAddrPushScreen,      reinterpret_cast<void*>(&Hook_PushScreen),         reinterpret_cast<void**>(&g_origPushScreen),      "UIScreenStack::PushScreen");
     ok &= hookFn(kAddrSetState,        reinterpret_cast<void*>(&Hook_SetState),           reinterpret_cast<void**>(&g_origSetState),        "GameStateMachine::SetState");
+    ok &= lobby::CreateHooks();
     ok &= hookFn(kAddrMainTick,        reinterpret_cast<void*>(&Hook_MainTick),           reinterpret_cast<void**>(&g_origMainTick),        "GameApp::MainTick");
     ok &= hookFn(kAddrCarcassApplyDmg, reinterpret_cast<void*>(&Hook_CarcassApplyDamage), reinterpret_cast<void**>(&g_origCarcassApplyDmg), "Carcass::ApplyDamage");
     ok &= hookFn(kAddrShipApplyDmg,    reinterpret_cast<void*>(&Hook_ShipApplyDamage),    reinterpret_cast<void**>(&g_origShipApplyDmg),    "Ship::ApplyDamage");
@@ -2836,6 +2848,7 @@ void MpHooks::Uninstall() {
     MH_DisableHook(reinterpret_cast<void*>(kAddrShipPushCmd));
     MH_DisableHook(reinterpret_cast<void*>(kAddrShipApplyDmg));
     MH_DisableHook(reinterpret_cast<void*>(kAddrCarcassApplyDmg));
+    lobby::RemoveHooks();
     MH_DisableHook(reinterpret_cast<void*>(kAddrSetState));
     MH_DisableHook(reinterpret_cast<void*>(kAddrPushScreen));
     MH_DisableHook(reinterpret_cast<void*>(kAddrSetPause));
@@ -4167,7 +4180,7 @@ bool MpHooks::ShowMatchEndDialog(uint8_t outcome, uint8_t lostBaseMask, uint32_t
                 bodyBuf, sizeof(bodyBuf),
                 "%s na Fali %u/%u!|"
                 "Obrona Sektora Korynt załamała się - misja zakończona niepowodzeniem.|"
-                "Kliknij OK, aby zakończyć misję i wrócić do Hangaru Multiplayer.",
+                "Kliknij OK, aby zakończyć misję i wrócić do lobby.",
                 who, waveNum, maxWaves);
         } else {
             std::snprintf(titleBuf, sizeof(titleBuf), "ZWYCIĘSTWO - SEKTOR KORYNT OBRONIONY!");
@@ -4175,7 +4188,7 @@ bool MpHooks::ShowMatchEndDialog(uint8_t outcome, uint8_t lostBaseMask, uint32_t
                 bodyBuf, sizeof(bodyBuf),
                 "Wszystkie %u fal Armady Krwawego Syndykatu zostało rozbitych!|"
                 "Zdobyte kredyty w tej misji: +%d Kr.|"
-                "Kliknij OK, aby zakończyć misję i wrócić do Hangaru Multiplayer.",
+                "Kliknij OK, aby zakończyć misję i wrócić do lobby.",
                 maxWaves, creditsEarned);
         }
     } else {
@@ -4189,7 +4202,7 @@ bool MpHooks::ShowMatchEndDialog(uint8_t outcome, uint8_t lostBaseMask, uint32_t
         std::snprintf(
             bodyBuf, sizeof(bodyBuf),
             "Starcie 1v1 zakończone! Zdobyte kredyty: +%d Kr.|"
-            "Kliknij OK, aby zakończyć misję i wrócić do Hangaru Multiplayer.",
+            "Kliknij OK, aby zakończyć misję i wrócić do lobby.",
             creditsEarned);
     }
 
@@ -4244,6 +4257,23 @@ bool MpHooks::LoadEmptyArenaLevel() {
 
 bool MpHooks::IsEmptyArenaMapLoaded() {
     return g_emptyArenaMapLoaded.load(std::memory_order_acquire);
+}
+
+bool MpHooks::ArenaMapExpected() {
+    return g_emptyArenaMapLoaded.load(std::memory_order_acquire) || !g_autoBootEnabled;
+}
+
+bool MpHooks::MenuLaunchSpawnGate() {
+    if (g_autoBootEnabled) return true; // launcher flow: arena already loaded at boot
+    if (!g_emptyArenaMapLoaded.load(std::memory_order_acquire)) {
+        if (!g_pendingAutoLoadArena) {
+            MP_LOG_INFO("[BOOT] Menu launch: loading mp_arena before spawn");
+            g_pendingAutoLoadArena = true;
+            g_autoLoadWaitTicks = 0;
+        }
+        return false;
+    }
+    return IsArenaReadyForSpawn();
 }
 
 namespace {

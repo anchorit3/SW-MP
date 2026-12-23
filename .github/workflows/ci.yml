@@ -7,7 +7,7 @@ on:
       - 'feat/**'
       - 'fix/**'
       - 'chore/**'
-      - in-game-lobby
+      - 'in-game-lobby*'
     tags:
       - 'v*'
   pull_request:
@@ -33,16 +33,16 @@ jobs:
         run: cmake -S . -B build -A Win32
 
       - name: Build Release (Win32 x86)
-        run: cmake --build build --config Release --parallel --target sw_mp sw_mp_launcher
+        run: cmake --build build --config Release --parallel --target sw_mp sw_mp_starter
 
       - name: Verify build artifacts
         run: |
-          foreach ($f in @("build/sw_mp.dll", "build/sw_mp_launcher.exe", "build/WebView2Loader.dll")) {
+          foreach ($f in @("build/sw_mp.dll", "build/sw_mp_starter.exe")) {
             if (-not (Test-Path $f)) {
               throw "Missing required build artifact: $f"
             }
           }
-          Get-Item build/sw_mp.dll, build/sw_mp_launcher.exe, build/WebView2Loader.dll | Format-Table Name, Length
+          Get-Item build/sw_mp.dll, build/sw_mp_starter.exe | Format-Table Name, Length
 
       - name: Build and run Debug unit tests
         run: |
@@ -78,16 +78,13 @@ jobs:
           if (Test-Path "dist") { Remove-Item -Recurse -Force "dist" }
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
 
-          foreach ($bin in @("sw_mp_launcher.exe", "sw_mp.dll", "WebView2Loader.dll")) {
+          foreach ($bin in @("sw_mp_starter.exe", "sw_mp.dll")) {
             Copy-Item (Join-Path "build" $bin) $stage -Force
           }
           foreach ($doc in @("README.md", "LICENSE")) {
             if (Test-Path $doc) { Copy-Item $doc $stage -Force }
           }
-          foreach ($d in @("ui", "lang", "assets", "mod_data")) {
-            $srcSub = Join-Path "build" $d
-            if (Test-Path $srcSub) { Copy-Item -Recurse -Force $srcSub (Join-Path $stage $d) }
-          }
+          Copy-Item -Recurse -Force "mod_data" (Join-Path $stage "mod_data")
 
           Compress-Archive -Path "$stage\*" -DestinationPath $zip -CompressionLevel Optimal
           Remove-Item -Recurse -Force $stage

@@ -3,7 +3,8 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
-BUILD_DIR="$REPO_ROOT/build_linux"
+STARTER="$REPO_ROOT/build-linux/sw_mp_starter.exe"
+MOD_DLL="$REPO_ROOT/build-linux-dll/sw_mp.dll"
 DIST_DIR="$REPO_ROOT/dist"
 VERSION_HEADER="$REPO_ROOT/src/core/Version.h"
 
@@ -28,10 +29,11 @@ echo "=== Preparing Linux Release $TAG ==="
 
 if [[ $SKIP_BUILD -eq 0 ]]; then
     bash "$SCRIPT_DIR/build_linux.sh"
+    bash "$SCRIPT_DIR/build_dll_linux.sh"
 fi
 
 if [[ $SKIP_TESTS -eq 0 ]]; then
-    bash "$SCRIPT_DIR/test_smoke.sh" "$BUILD_DIR"
+    bash "$SCRIPT_DIR/test_smoke.sh"
 fi
 
 STAGE="$DIST_DIR/stage_${TAG}_linux"
@@ -39,15 +41,11 @@ ARCHIVE="$DIST_DIR/SW-MP-${TAG}-linux-x86.tar.gz"
 rm -rf "$STAGE" "$ARCHIVE"
 mkdir -p "$STAGE"
 
-for f in sw_mp_launcher sw_mp_launcher.exe sw_mp.dll; do
-    [[ -f "$BUILD_DIR/$f" ]] && cp -f "$BUILD_DIR/$f" "$STAGE/"
-done
+cp -f "$STARTER" "$MOD_DLL" "$STAGE/"
 for doc in README.md LICENSE; do
     [[ -f "$REPO_ROOT/$doc" ]] && cp -f "$REPO_ROOT/$doc" "$STAGE/"
 done
-for d in ui lang assets mod_data; do
-    [[ -d "$BUILD_DIR/$d" ]] && cp -r "$BUILD_DIR/$d" "$STAGE/$d"
-done
+cp -r "$REPO_ROOT/mod_data" "$STAGE/mod_data"
 
 tar -czf "$ARCHIVE" -C "$STAGE" .
 rm -rf "$STAGE"

@@ -50,6 +50,10 @@ struct SessionSnapshot {
     bool        hasRemoteFleet = false;
     ArenaPreset customMode = ArenaPreset::CoopCustomHangar;
     std::string remotePlayerName;
+    std::string remoteVersion;
+    bool        protocolMismatch = false;
+    bool        partnerLeftMatch = false;
+    std::vector<std::string> chat;
     uint64_t    hangarRevision = 0;
 };
 
@@ -62,6 +66,8 @@ public:
     static void RequestHost(const std::string& playerName, uint16_t port);
     static void RequestConnect(const std::string& playerName, const std::string& ip, uint16_t port);
     static void RequestDisconnect();
+    static void LeaveMatch();
+    static bool ConsumeMatchAborted();
     static void RequestSendChat(const std::string& text);
     static void RequestSetPause(int32_t mode);
     static void RequestToggleSync(bool enabled);

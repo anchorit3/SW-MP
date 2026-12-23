@@ -45,18 +45,16 @@ if (Test-Path $Stage) { Remove-Item -Recurse -Force $Stage }
 if (Test-Path $ZipPath) { Remove-Item -Force $ZipPath }
 New-Item -ItemType Directory -Force -Path $Stage | Out-Null
 
-foreach ($bin in @("sw_mp_launcher.exe", "sw_mp.dll", "WebView2Loader.dll")) {
+foreach ($bin in @("sw_mp_starter.exe", "sw_mp.dll")) {
     $src = Join-Path $BuildDir $bin
-    if (Test-Path $src) { Copy-Item $src $Stage -Force }
+    if (-not (Test-Path $src)) { throw "Missing build artifact: $src" }
+    Copy-Item $src $Stage -Force
 }
 foreach ($doc in @("README.md", "LICENSE")) {
     $src = Join-Path $Root $doc
     if (Test-Path $src) { Copy-Item $src $Stage -Force }
 }
-foreach ($d in @("ui", "lang", "assets", "mod_data")) {
-    $srcSub = Join-Path $BuildDir $d
-    if (Test-Path $srcSub) { Copy-Item -Recurse -Force $srcSub (Join-Path $Stage $d) }
-}
+Copy-Item -Recurse -Force (Join-Path $Root "mod_data") (Join-Path $Stage "mod_data")
 
 Compress-Archive -Path "$Stage\*" -DestinationPath $ZipPath -CompressionLevel Optimal
 Remove-Item -Recurse -Force $Stage
