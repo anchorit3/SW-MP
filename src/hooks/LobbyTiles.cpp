@@ -192,6 +192,10 @@ void ItemTile::MoveTo(int left, int top) {
     gui::SetPosition(tile_, left, top);
 }
 
+void* ItemTile::Widget() const {
+    return tile_;
+}
+
 namespace {
 
 std::string ShortName(const std::string& name) {
@@ -297,6 +301,10 @@ void ShipSheetView::Bind(void* window, const std::string& prefix, const std::arr
 
 void ShipSheetView::SetVisible(bool visible) {
     visibility_.Set(visible);
+}
+
+void* ShipSheetView::SlotWidget(size_t place) const {
+    return slots_[place].tile.Widget();
 }
 
 fleet::Row ShipSheetView::RowAt(const PlayerFleetConfig& config, size_t unit, size_t place) {

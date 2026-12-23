@@ -80,6 +80,7 @@ constexpr Entry kEntries[] = {
     {Text::Systems, "Systems", "Systemy"},
     {Text::HullStats, "Shields|Armour|Speed|Agility", "Osłony|Pancerz|Prędkość|Zwrotność"},
     {Text::ShopHint, "Pick an item to buy, or one from the hold below to sell.", "Wybierz towar, który chcesz kupić, albo rzecz z magazynu na dole, żeby ją sprzedać."},
+    {Text::NoSlot, "No slot for this", "Brak gniazda"},
 };
 
 static_assert(std::size(kEntries) == static_cast<size_t>(Text::Count));

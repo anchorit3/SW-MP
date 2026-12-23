@@ -204,6 +204,31 @@ void SwappedModulesReturnToTheStock() {
     assert(!fleet::MountFromStock(holdings, 1, slot, 2));
 }
 
+void ModulesFindASuitableSlot() {
+    fleet::Holdings holdings{MakeStarterFleet(kDefaultBudgetCredits), {}};
+    fleet::StripUnit(holdings, fleet::kBaseUnit);
+    holdings.stock.clear();
+    fleet::AddToStock(holdings.stock, fleet::Field::Turret, 1, 4);
+    fleet::AddToStock(holdings.stock, fleet::Field::Turret, 2);
+    fleet::AddToStock(holdings.stock, fleet::Field::Hull, 1);
+    for (int turret = 0; turret < 4; ++turret) assert(fleet::FitFromStock(holdings, fleet::kBaseUnit, fleet::Field::Turret, 1));
+    for (const uint8_t turret : holdings.fleet.base.turrets) assert(turret == 1);
+    assert(fleet::FitFromStock(holdings, fleet::kBaseUnit, fleet::Field::Turret, 2));
+    assert(holdings.fleet.base.turrets[0] == 2);
+    assert(fleet::CountInStock(holdings.stock, fleet::Field::Turret, 1) == 1);
+    assert(!fleet::FitFromStock(holdings, 1, fleet::Field::Turret, 1));
+    assert(fleet::CountInStock(holdings.stock, fleet::Field::Turret, 1) == 1);
+    assert(!fleet::FitFromStock(holdings, fleet::kBaseUnit, fleet::Field::Hull, 1));
+    assert(fleet::FitFromStock(holdings, 2, fleet::Field::Hull, 1));
+
+    const uint32_t cost = fleet::TotalCost(holdings);
+    assert(fleet::SwapSlots(holdings.fleet, fleet::kBaseUnit, {fleet::Field::Turret, 0}, fleet::kBaseUnit, {fleet::Field::Turret, 3}));
+    assert(holdings.fleet.base.turrets[0] == 1 && holdings.fleet.base.turrets[3] == 2);
+    assert(fleet::TotalCost(holdings) == cost);
+    assert(!fleet::SwapSlots(holdings.fleet, fleet::kBaseUnit, {fleet::Field::Turret, 0}, 1, {fleet::Field::Turret, 0}));
+    assert(!fleet::SwapSlots(holdings.fleet, fleet::kBaseUnit, {fleet::Field::Turret, 0}, fleet::kBaseUnit, {fleet::Field::BaseSystem, 0}));
+}
+
 void SwappedShipsLoseNothing() {
     size_t hulls = 0;
     GetHullCatalog(hulls);
@@ -232,6 +257,7 @@ int main() {
     EveryShopItemHasAnImageAndStacksInTheStock();
     SwappedModulesReturnToTheStock();
     SwappedShipsLoseNothing();
+    ModulesFindASuitableSlot();
     ProfileSurvivesRoundTrip();
     InvalidValuesKeepDefaults();
     EveryUnitFitsTheEditor();

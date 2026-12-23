@@ -5,6 +5,11 @@
 
 namespace swmp::gui {
 
+struct Point {
+    int x = 0;
+    int y = 0;
+};
+
 using ClickHandler = void(__cdecl*)(void* ownerScreen);
 
 bool LoadTextures(const char* path);
@@ -21,7 +26,9 @@ void SetPanelColor(void* panel, uint32_t argb);
 void SetTextColor(void* textWidget, uint32_t argb);
 void SetFrame(void* panel, const char* textureName);
 void SetPosition(void* widget, int left, int top);
-bool IsMouseInside(void* widget, const uint32_t* mouseMessage);
+Point CursorOf(const uint32_t* mouseMessage);
+bool Contains(void* widget, Point point);
+Point PositionWithin(void* widget, void* ancestor);
 
 int   ItemCount(void* menu);
 void* ItemAt(void* menu, int index);

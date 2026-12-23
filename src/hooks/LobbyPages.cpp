@@ -475,7 +475,7 @@ void UpdateLobby() {
     ShowFields(session);
     switch (g_page) {
     case Page::Team: UpdateTeamPage(own); break;
-    case Page::Base: UpdateBasePage(own, session); break;
+    case Page::Base: UpdateBasePage(session); break;
     case Page::News: ShowNewsPage(session); break;
     default:         ShowLobbyPage(session, own); break;
     }
@@ -483,10 +483,12 @@ void UpdateLobby() {
 }
 
 void OnLobbyMouse(void* widget, const uint32_t* message) {
-    if (!message || message[0] != kMouseMessage || g_view.focus == kNoField || widget != g_view.edits[g_view.focus]) return;
+    if (!message || message[0] != kMouseMessage) return;
+    if (g_page == Page::Base) MoveCursorOnBasePage(gui::CursorOf(message));
+    if (g_view.focus == kNoField || widget != g_view.edits[g_view.focus]) return;
     if (!(GetAsyncKeyState(VK_LBUTTON) & 0x8000)) return;
     for (int i = 0; i < kFieldCount; ++i) {
-        if (i != g_view.focus && IsActiveField(i) && gui::IsMouseInside(g_view.panels[i], message)) {
+        if (i != g_view.focus && IsActiveField(i) && gui::Contains(g_view.panels[i], gui::CursorOf(message))) {
             FocusField(i);
             return;
         }

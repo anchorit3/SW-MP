@@ -44,6 +44,7 @@ public:
     void SetCount(uint32_t count);
     void Hide();
     void MoveTo(int left, int top);
+    void* Widget() const;
 
 private:
     void ShowFrame(fleet::Field field, bool selected);
@@ -91,6 +92,7 @@ public:
     void Bind(void* window, const std::string& prefix, const std::array<gui::ClickHandler, 9>& handlers);
     void Show(const PlayerFleetConfig& config, size_t unit, fleet::Row target);
     void SetVisible(bool visible);
+    void* SlotWidget(size_t place) const;
     static fleet::Row RowAt(const PlayerFleetConfig& config, size_t unit, size_t place);
 
 private:

@@ -64,6 +64,7 @@ constexpr size_t kTextFont           = 0x1A8;
 constexpr size_t kTextFontColor      = 0x24;
 constexpr size_t kTextSegments       = 0x190;
 constexpr size_t kSegmentColor       = 0x40;
+constexpr size_t kParent             = 0x58;
 constexpr size_t kLeft               = 0x128;
 constexpr size_t kTop                = 0x12C;
 
@@ -266,15 +267,35 @@ void SetPosition(void* widget, int left, int top) {
     }
 }
 
-bool IsMouseInside(void* widget, const uint32_t* mouseMessage) {
-    if (!widget) return false;
+Point CursorOf(const uint32_t* mouseMessage) {
     __try {
         alignas(16) int point[4] = {};
         Native<void*(__thiscall*)(void*, uint32_t)>(kPointFromMessage)(point, mouseMessage[kMouseMessagePoint]);
-        return Method<int(__thiscall*)(void*, int, int)>(widget, kSlotIsInside)(widget, point[0], point[1]) != 0;
+        return {point[0], point[1]};
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return {};
+    }
+}
+
+bool Contains(void* widget, Point point) {
+    if (!widget) return false;
+    __try {
+        return Method<int(__thiscall*)(void*, int, int)>(widget, kSlotIsInside)(widget, point.x, point.y) != 0;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
     }
+}
+
+Point PositionWithin(void* widget, void* ancestor) {
+    Point position;
+    __try {
+        for (void* current = widget; current && current != ancestor; current = Field<void*>(current, kParent)) {
+            position.x += Field<int32_t>(current, kLeft);
+            position.y += Field<int32_t>(current, kTop);
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+    return position;
 }
 
 int ItemCount(void* menu) {

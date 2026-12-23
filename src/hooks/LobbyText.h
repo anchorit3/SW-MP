@@ -12,7 +12,7 @@ enum class Text {
     NextReady, PartnerLeft, NextFixBudget, NextWaitPartner, NextWaitHost, NextStart, VersionMismatch, News,
     ChatHint, ChatOffline, MissionCoop, MissionDuel, MissionChosen, BudgetStory, Mothership, EmptyHint,
     AddPilot, RemovePilot, PickPilot, PickCommander, Commander, Pilot, Variant, Hull, Turret, System, BigGun,
-    SmallGun, Rocket, BigGuns, SmallGuns, Rockets, Systems, HullStats, ShopHint,
+    SmallGun, Rocket, BigGuns, SmallGuns, Rockets, Systems, HullStats, ShopHint, NoSlot,
     Count,
 };
 

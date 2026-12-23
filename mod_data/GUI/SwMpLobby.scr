@@ -884,10 +884,26 @@ left=0
 top=0
 width=800
 height=600
-child=3
+child=4
 object1=pBaseLeft
 object2=pBaseRight
 object3=pStrip2
+object4=pDragTile
+
+[pDragTile]
+class=GUIPanel
+left=0
+top=0
+width=82
+height=82
+child=7
+object1=pTileFon
+object2=pTileSel
+object3=pTileImage
+object4=pTileFrame
+object5=pTilePrice
+object6=pTileCount
+object7=pTileButton
 
 [pStrip2]
 class=GUIPanel
@@ -897,7 +913,7 @@ width=800
 height=120
 texture=inventory_panel
 stretch=1
-child=20
+child=21
 object1=pGearPageLeft
 object2=pGearPageRight
 object3=pFilter0
@@ -910,14 +926,15 @@ object9=pFilter3
 object10=pFilter3On
 object11=pFilter4
 object12=pFilter4On
-object13=pGear0
-object14=pGear1
-object15=pGear2
-object16=pGear3
-object17=pGear4
-object18=pGear5
-object19=pGear6
-object20=pGear7
+object13=pNotice
+object14=pGear0
+object15=pGear1
+object16=pGear2
+object17=pGear3
+object18=pGear4
+object19=pGear5
+object20=pGear6
+object21=pGear7
 
 [pGear7]
 class=GUIPanel
@@ -1038,6 +1055,18 @@ object4=pTileFrame
 object5=pTilePrice
 object6=pTileCount
 object7=pTileButton
+
+[pNotice]
+class=GUIText
+caption=...
+fontsize=10
+left=630
+top=4
+width=160
+height=20
+aligment=ALH_CENTER ALV_TOP
+fontname=int01
+fontcolor=Yellow
 
 [pFilter4On]
 class=GUIButton

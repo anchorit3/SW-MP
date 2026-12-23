@@ -85,6 +85,9 @@ bool TakeFromStock(Stock& stock, Field field, size_t index);
 
 bool MountFromStock(Holdings& holdings, size_t unit, Row row, size_t index);
 void Unmount(Holdings& holdings, size_t unit, Row row);
+bool FitFromStock(Holdings& holdings, size_t unit, Field field, size_t index);
+bool SwapSlots(PlayerFleetConfig& fleet, size_t unit, Row row, size_t otherUnit, Row otherRow);
+size_t SuitableSlot(const PlayerFleetConfig& fleet, size_t unit, Field field);
 bool PlaceHullFromStock(Holdings& holdings, size_t unit, size_t hullIndex);
 void HirePilot(Holdings& holdings, size_t unit, size_t pilotIndex);
 void ToggleUnit(Holdings& holdings, size_t unit);

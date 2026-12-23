@@ -263,7 +263,9 @@ my $base = panel("pPageBase", box(0, 0, 800, 600),
                (button("pFilter$i", "$props;color=IntFonPas;gray_color=IntFonPas"),
                 button("pFilter${i}On", "$props;color=IntFonAct;gray_color=IntFonAct;enabled=0")) }
             [0, "IntBlue"], [1, "White"], [2, "Yellow"], [3, "IntGreen"], [4, "IntBlue"]),
-        (map { item_tile("pGear$_", 51 + 88 * $_, 32) } 0 .. 7)));
+        text("pNotice", box(630, 4, 160, 20) . ";$mid;fontname=int01;fontcolor=Yellow"),
+        (map { item_tile("pGear$_", 51 + 88 * $_, 32) } 0 .. 7)),
+    slot_tile("pDragTile"));
 
 sub mission_card {
     my ($i, $t) = @_;

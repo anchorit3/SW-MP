@@ -1,9 +1,12 @@
+#include "DragTracker.h"
 #include "LobbyModel.h"
 #include "LobbyPages.h"
 #include "LobbyText.h"
 #include "LobbyTiles.h"
 
 #include "../game/ItemArt.h"
+
+#include <Windows.h>
 
 #include <algorithm>
 #include <array>
@@ -19,10 +22,12 @@ constexpr size_t kRosterTiles = 18;
 constexpr size_t kFilters = 5;
 constexpr size_t kSheetSlots = 9;
 constexpr size_t kNothing = static_cast<size_t>(-1);
+constexpr uint32_t kNoticeMs = 2500;
 constexpr size_t kLongestStory = 215;
 constexpr size_t kLongestDescription = 270;
 
 struct HangarTile {
+    void*           widget = nullptr;
     gui::Visibility selection;
     gui::Picture    ship;
     gui::Picture    pilot;
@@ -45,6 +50,12 @@ struct TeamView {
 };
 
 struct BaseView {
+    void*           page = nullptr;
+    void*           mothershipWidget = nullptr;
+    void*           sheetWidget = nullptr;
+    void*           strip = nullptr;
+    ItemTile        dragged;
+    gui::TextSlot   notice;
     gui::Visibility mothershipSelection;
     gui::Picture    mothership;
     std::array<gui::Picture, kMaxPilotSlots> miniPilots;
@@ -95,13 +106,26 @@ struct Selection {
     }
 };
 
-Selection g_selection;
+Selection   g_selection;
+uint32_t    g_selectedAt = 0;
+uint32_t    g_noticeUntil = 0;
+DragTracker g_drag;
+Selection   g_dragged;
+gui::Point  g_dragStart;
 
 template <typename Edit>
 void EditHoldings(Edit edit) {
     fleet::Holdings holdings = CurrentHoldings();
     edit(holdings);
     ApplyHoldings(holdings);
+}
+
+bool SelectOrDetectDoubleClick(const Selection& picked) {
+    const bool again = g_selection.IsItem(picked.kind, picked.field, picked.index) && g_selection.slot == picked.slot;
+    const bool isDouble = again && GetTickCount() - g_selectedAt <= GetDoubleClickTime();
+    g_selection = again ? Selection{} : picked;
+    g_selectedAt = GetTickCount();
+    return isDouble;
 }
 
 void ClearSelection() {
@@ -138,8 +162,34 @@ void SelectSlot(const PlayerFleetConfig& config, fleet::Row row) {
         SelectCategory(fleet::CategoryOf(row.field));
         return;
     }
-    const bool again = g_selection.kind == Picked::Mounted && g_selection.field == row.field && g_selection.slot == row.slot;
-    g_selection = again ? Selection{} : Selection{Picked::Mounted, row.field, mounted, row.slot};
+    if (!SelectOrDetectDoubleClick({Picked::Mounted, row.field, mounted, row.slot})) return;
+    EditHoldings([&](fleet::Holdings& holdings) { fleet::Unmount(holdings, g_unit, row); });
+}
+
+void ShowUnitSheet(size_t unit) {
+    g_unit = unit;
+    g_baseShowsShip = true;
+    ClearSelection();
+}
+
+void FitStored(size_t unit, const Selection& item) {
+    fleet::Holdings holdings = CurrentHoldings();
+    if (fleet::FitFromStock(holdings, unit, item.field, item.index)) {
+        ApplyHoldings(holdings);
+    } else {
+        g_noticeUntil = GetTickCount() + kNoticeMs;
+    }
+    ShowUnitSheet(unit);
+}
+
+void MoveMounted(size_t unit, const Selection& item, fleet::Row target) {
+    fleet::Holdings holdings = CurrentHoldings();
+    if (fleet::SwapSlots(holdings.fleet, g_unit, {item.field, item.slot}, unit, target)) {
+        ApplyHoldings(holdings);
+    } else {
+        g_noticeUntil = GetTickCount() + kNoticeMs;
+    }
+    ShowUnitSheet(unit);
 }
 
 template <size_t Unit>
@@ -149,6 +199,7 @@ void __cdecl OnUnit(void*) {
 
 template <size_t Unit>
 void __cdecl OnHangar(void*) {
+    if (g_drag.BlocksClicks()) return;
     const Selection carried = g_selection;
     SelectUnit(Unit);
     g_baseShowsShip = true;
@@ -165,6 +216,7 @@ void __cdecl OnRoster(void*) {
 
 template <size_t Place>
 void __cdecl OnBaseSlot(void*) {
+    if (g_drag.BlocksClicks()) return;
     const PlayerFleetConfig config = MpSession::GetLocalFleetConfig();
     const fleet::Row row = ShipSheetView::RowAt(config, g_unit, Place);
     if (row.slot == fleet::kNoSlot) return;
@@ -197,6 +249,7 @@ void __cdecl OnShopItem(void*) {
 
 template <size_t Index>
 void __cdecl OnStock(void*) {
+    if (g_drag.BlocksClicks()) return;
     if (g_selection.kind == Picked::Mounted) {
         EditHoldings([](fleet::Holdings& holdings) { fleet::Unmount(holdings, g_unit, MountedTarget()); });
         ClearSelection();
@@ -209,8 +262,8 @@ void __cdecl OnStock(void*) {
         return;
     }
     const fleet::StockItem& item = stock[index];
-    const bool again = g_selection.IsItem(Picked::Stored, item.field, item.index);
-    g_selection = again ? Selection{} : Selection{Picked::Stored, item.field, item.index};
+    const Selection picked{Picked::Stored, item.field, item.index};
+    if (SelectOrDetectDoubleClick(picked)) FitStored(g_unit, picked);
 }
 
 template <size_t Index>
@@ -318,6 +371,7 @@ template <size_t Index>
 void BindHangar(void* page) {
     const std::string suffix = std::to_string(Index);
     void* tile = gui::FindWidget(page, ("pHangar" + suffix).c_str());
+    g_base.hangars[Index].widget = tile;
     void* selection = gui::FindWidget(tile, "pHangarSel");
     gui::SetPanelColor(selection, kColorSelected);
     g_base.hangars[Index].selection.Bind(selection);
@@ -347,6 +401,102 @@ void BindStock(void* page, std::index_sequence<I...>) {
 template <size_t... I>
 void BindFilters(void* page, std::index_sequence<I...>) {
     (g_base.filters[I].Bind(page, "pFilter" + std::to_string(I), &OnFilter<I>), ...);
+}
+
+void* HangarWidget(size_t unit) {
+    return unit == fleet::kBaseUnit ? g_base.mothershipWidget : g_base.hangars[unit - 1].widget;
+}
+
+size_t SlotUnderCursor() {
+    if (!g_baseShowsShip) return kNothing;
+    const PlayerFleetConfig config = MpSession::GetLocalFleetConfig();
+    for (size_t place = 0; fleet::IsUnitActive(config, g_unit) && place < kSheetSlots; ++place) {
+        if (ShipSheetView::RowAt(config, g_unit, place).slot == fleet::kNoSlot) continue;
+        if (gui::Contains(g_base.sheet.SlotWidget(place), g_drag.Cursor())) return place;
+    }
+    return kNothing;
+}
+
+void PickUp() {
+    g_dragged = Selection{};
+    const size_t place = SlotUnderCursor();
+    if (place != kNothing) {
+        const PlayerFleetConfig config = MpSession::GetLocalFleetConfig();
+        const fleet::Row row = ShipSheetView::RowAt(config, g_unit, place);
+        const size_t mounted = fleet::ReadRow(config, g_unit, row).index;
+        if (mounted == 0) return;
+        g_dragged = {Picked::Mounted, row.field, mounted, row.slot};
+        g_dragStart = gui::PositionWithin(g_base.sheet.SlotWidget(place), g_base.page);
+        return;
+    }
+    const fleet::Stock stock = VisibleStock();
+    for (size_t i = 0; i < kStockTiles; ++i) {
+        const size_t index = g_stockPage * kStockTiles + i;
+        if (index >= stock.size()) return;
+        if (!gui::Contains(g_base.stock[i].Widget(), g_drag.Cursor())) continue;
+        g_dragged = {Picked::Stored, stock[index].field, stock[index].index};
+        g_dragStart = gui::PositionWithin(g_base.stock[i].Widget(), g_base.page);
+        return;
+    }
+}
+
+void DropOnUnit(size_t unit, const Selection& item) {
+    if (item.kind == Picked::Stored) {
+        FitStored(unit, item);
+    } else if (unit != g_unit) {
+        const PlayerFleetConfig config = MpSession::GetLocalFleetConfig();
+        MoveMounted(unit, item, {item.field, fleet::SuitableSlot(config, unit, item.field)});
+    }
+}
+
+void DropOnSlot(size_t place, const Selection& item) {
+    const fleet::Row row = ShipSheetView::RowAt(MpSession::GetLocalFleetConfig(), g_unit, place);
+    if (item.kind == Picked::Mounted) {
+        MoveMounted(g_unit, item, row);
+    } else if (item.field == row.field) {
+        EditHoldings([&](fleet::Holdings& holdings) { fleet::MountFromStock(holdings, g_unit, row, item.index); });
+    } else {
+        FitStored(g_unit, item);
+    }
+}
+
+void Drop() {
+    const Selection item = std::exchange(g_dragged, Selection{});
+    ClearSelection();
+    const gui::Point cursor = g_drag.Cursor();
+    if (gui::Contains(g_base.strip, cursor)) {
+        if (item.kind == Picked::Mounted) {
+            EditHoldings([&](fleet::Holdings& holdings) { fleet::Unmount(holdings, g_unit, {item.field, item.slot}); });
+        }
+        return;
+    }
+    for (size_t unit = 0; unit < fleet::kUnitCount; ++unit) {
+        if (gui::Contains(HangarWidget(unit), cursor)) {
+            DropOnUnit(unit, item);
+            return;
+        }
+    }
+    const size_t place = SlotUnderCursor();
+    if (place != kNothing) {
+        DropOnSlot(place, item);
+    } else if (g_baseShowsShip && gui::Contains(g_base.sheetWidget, cursor)) {
+        DropOnUnit(g_unit, item);
+    }
+}
+
+void UpdateDrag() {
+    const DragTracker::Step step = g_drag.Poll();
+    if (step == DragTracker::Step::Pressed) PickUp();
+    if (step == DragTracker::Step::Started) g_selection = g_dragged;
+    if (step == DragTracker::Step::Dropped && g_dragged.kind != Picked::Nothing) Drop();
+    const bool carrying = step == DragTracker::Step::Started || step == DragTracker::Step::Moving;
+    if (!carrying || g_dragged.kind == Picked::Nothing) {
+        g_base.dragged.Hide();
+        return;
+    }
+    const gui::Point offset = g_drag.Offset();
+    g_base.dragged.MoveTo(g_dragStart.x + offset.x, g_dragStart.y + offset.y);
+    g_base.dragged.ShowItem(g_dragged.field, fleet::DescribeItem(g_dragged.field, g_dragged.index), false, kColorStd, false);
 }
 
 std::string AboutPilot(const PlayerFleetConfig& config) {
@@ -508,6 +658,16 @@ void UpdateTeamPage(const PlayerFleetConfig& config) {
 void BindBasePage(void* window) {
     void* page = gui::FindWidget(window, "pPageBase");
     g_base = BaseView{};
+    g_base.page = page;
+    g_base.mothershipWidget = gui::FindWidget(page, "pMothership");
+    g_base.sheetWidget = gui::FindWidget(page, "pBaseSheet");
+    g_base.strip = gui::FindWidget(page, "pStrip2");
+    g_base.notice.Bind(gui::FindWidget(page, "pNotice"));
+    void* dragged = gui::FindWidget(page, "pDragTile");
+    g_base.dragged.Bind(dragged, nullptr);
+    gui::SetVisible(gui::FindWidget(dragged, "pTileButton"), false);
+    g_dragged = Selection{};
+    g_drag.Forget();
     void* selection = gui::FindWidget(page, "pMothershipSel");
     gui::SetPanelColor(selection, kColorSelected);
     g_base.mothershipSelection.Bind(selection);
@@ -554,7 +714,14 @@ void BindBasePage(void* window) {
     for (size_t i = 0; i < kFilters; ++i) g_base.filters[i].SetCaption(LocalizedOr(kFilterKeys[i], kFilterNames[i]));
 }
 
-void UpdateBasePage(const PlayerFleetConfig& config, const SessionSnapshot& session) {
+void MoveCursorOnBasePage(gui::Point cursor) {
+    g_drag.MoveCursor(cursor);
+}
+
+void UpdateBasePage(const SessionSnapshot& session) {
+    UpdateDrag();
+    const PlayerFleetConfig config = MpSession::GetLocalFleetConfig();
+    g_base.notice.Set(static_cast<int32_t>(g_noticeUntil - GetTickCount()) > 0 ? Tr(Text::NoSlot) : "");
     ShowUnitPicture(g_base.mothership, config, fleet::kBaseUnit);
     g_base.mothershipSelection.Set(g_unit == fleet::kBaseUnit);
     for (size_t i = 0; i < kMaxPilotSlots; ++i) {

@@ -94,6 +94,7 @@ add_library(sw_mp SHARED
     src/hooks/LobbyScreen.cpp
     src/hooks/LobbyText.cpp
     src/hooks/LobbyTiles.cpp
+    src/hooks/DragTracker.cpp
     src/hooks/MpHooks.cpp
     src/ui/LobbyWindow.cpp
     src/ui/HangarWindow.cpp

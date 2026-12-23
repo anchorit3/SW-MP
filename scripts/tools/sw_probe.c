@@ -140,6 +140,31 @@ static void TypeText(const char* text) {
 static void RunCommand(char* line) {
     int a = 0, b = 0;
     line[strcspn(line, "\r\n")] = 0;
+    if (sscanf(line, "down %d %d", &a, &b) == 2) {
+        g_x = a;
+        g_y = b;
+        Sleep(120);
+        g_button = 1;
+        Sleep(120);
+        return;
+    }
+    if (sscanf(line, "double %d %d", &a, &b) == 2) {
+        g_x = a;
+        g_y = b;
+        Sleep(120);
+        for (int press = 0; press < 2; ++press) {
+            g_button = 1;
+            Sleep(60);
+            g_button = 0;
+            Sleep(60);
+        }
+        return;
+    }
+    if (!strcmp(line, "up")) {
+        g_button = 0;
+        Sleep(120);
+        return;
+    }
     if (sscanf(line, "move %d %d", &a, &b) == 2 || sscanf(line, "click %d %d", &a, &b) == 2) {
         g_x = a;
         g_y = b;

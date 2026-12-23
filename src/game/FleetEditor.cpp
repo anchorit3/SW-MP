@@ -130,6 +130,11 @@ Stock::iterator FindInStock(Stock& stock, Field field, size_t index) {
                         [&](const StockItem& item) { return item.field == field && item.index == index; });
 }
 
+bool HasSlot(const PlayerFleetConfig& fleet, size_t unit, Row row) {
+    const auto rows = ModuleRows(fleet, unit);
+    return std::any_of(rows.begin(), rows.end(), [&](const Row& other) { return other.field == row.field && other.slot == row.slot; });
+}
+
 void TakeHullOrBuyIt(Holdings& holdings, size_t unit) {
     PilotSlotLoadout& pilot = Pilot(holdings.fleet, unit);
     StripPilotModules(pilot);
@@ -333,10 +338,7 @@ bool TakeFromStock(Stock& stock, Field field, size_t index) {
 }
 
 bool MountFromStock(Holdings& holdings, size_t unit, Row row, size_t index) {
-    const auto rows = ModuleRows(holdings.fleet, unit);
-    const bool exists = std::any_of(rows.begin(), rows.end(),
-                                    [&](const Row& other) { return other.field == row.field && other.slot == row.slot; });
-    if (!exists || !TakeFromStock(holdings.stock, row.field, index)) return false;
+    if (!HasSlot(holdings.fleet, unit, row) || !TakeFromStock(holdings.stock, row.field, index)) return false;
     Unmount(holdings, unit, row);
     Assign(holdings.fleet, unit, row, index);
     return true;
@@ -346,6 +348,29 @@ void Unmount(Holdings& holdings, size_t unit, Row row) {
     if (!IsModuleField(row.field) || !IsUnitActive(holdings.fleet, unit)) return;
     AddToStock(holdings.stock, row.field, ReadRow(holdings.fleet, unit, row).index);
     Assign(holdings.fleet, unit, row, 0);
+}
+
+size_t SuitableSlot(const PlayerFleetConfig& fleet, size_t unit, Field field) {
+    size_t firstMatching = kNoSlot;
+    for (const Row row : ModuleRows(fleet, unit)) {
+        if (row.field != field) continue;
+        if (ReadRow(fleet, unit, row).index == 0) return row.slot;
+        if (firstMatching == kNoSlot) firstMatching = row.slot;
+    }
+    return firstMatching;
+}
+
+bool FitFromStock(Holdings& holdings, size_t unit, Field field, size_t index) {
+    if (field == Field::Hull) return PlaceHullFromStock(holdings, unit, index);
+    return MountFromStock(holdings, unit, {field, SuitableSlot(holdings.fleet, unit, field)}, index);
+}
+
+bool SwapSlots(PlayerFleetConfig& fleet, size_t unit, Row row, size_t otherUnit, Row otherRow) {
+    if (row.field != otherRow.field || !HasSlot(fleet, unit, row) || !HasSlot(fleet, otherUnit, otherRow)) return false;
+    const size_t index = ReadRow(fleet, unit, row).index;
+    Assign(fleet, unit, row, ReadRow(fleet, otherUnit, otherRow).index);
+    Assign(fleet, otherUnit, otherRow, index);
+    return true;
 }
 
 bool PlaceHullFromStock(Holdings& holdings, size_t unit, size_t hullIndex) {

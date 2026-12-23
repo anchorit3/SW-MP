@@ -1,5 +1,7 @@
 #pragma once
 
+#include "GuiKit.h"
+
 #include "../net/MpSession.h"
 
 #include <cstdint>
@@ -17,6 +19,7 @@ void OnLobbyMouse(void* widget, const uint32_t* message);
 void BindTeamPage(void* window);
 void UpdateTeamPage(const PlayerFleetConfig& config);
 void BindBasePage(void* window);
-void UpdateBasePage(const PlayerFleetConfig& config, const SessionSnapshot& session);
+void MoveCursorOnBasePage(gui::Point cursor);
+void UpdateBasePage(const SessionSnapshot& session);
 
 }
