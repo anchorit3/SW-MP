@@ -253,9 +253,12 @@ if(NOT MINGW)
     add_executable(test_coop_campaign_save
         tests/test_coop_campaign_save.cpp
         src/game/ContractCatalog.cpp
+        src/game/ContractMail.cpp
         src/game/CoopCampaignSave.cpp
         src/game/FleetProfile.cpp
         src/game/HangarCatalog.cpp
+        src/game/IntermissionTrade.cpp
+        src/game/MercenaryPool.cpp
     )
     target_include_directories(test_coop_campaign_save PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/src"

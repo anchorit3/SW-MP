@@ -276,6 +276,18 @@ void TestLoansAndSettlement() {
     assert(fmSum.returnedCount == 1 && fmSum.lostCount == 1);
     assert(FindCount(fm1.portStorage, "LC2", false) == 1);
     assert(fm2.pilots[0].mountedModules.empty());
+
+    // Prevent re-loaning actively borrowed units (back to owner or exceeding unencumbered stock)
+    swmp::FleetProfile rl1{};
+    swmp::FleetProfile rl2{};
+    swmp::LoanLedger rlLedger{};
+    rl1.portStorage.push_back({"eagle_pl0", 1, true});
+    rl2.portStorage.push_back({"eagle_pl0", 1, true});
+    assert(swmp::LoanItemForNextMission(rlLedger, 1, rl1, 2, rl2, "eagle_pl0", true, 1) == 1);
+    assert(FindCount(rl2.portStorage, "eagle_pl0", true) == 2);
+    assert(swmp::LoanItemForNextMission(rlLedger, 2, rl2, 1, rl1, "eagle_pl0", true, 2) == 0);
+    assert(swmp::LoanItemForNextMission(rlLedger, 2, rl2, 1, rl1, "eagle_pl0", true, 1) == 2);
+    assert(swmp::LoanItemForNextMission(rlLedger, 2, rl2, 1, rl1, "eagle_pl0", true, 1) == 0);
 }
 
 void TestSharedFund() {

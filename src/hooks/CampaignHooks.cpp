@@ -761,6 +761,9 @@ void OnCampaignPilotPermadeath(uint8_t ownerTeam, const char* pilotId) {
                     p.dead = true;
                     changed = true;
                 }
+                if (MarkMercenaryDead(g_activeSave.mercenaryPool, p.pilotId)) {
+                    changed = true;
+                }
                 break;
             }
         }
@@ -787,8 +790,10 @@ void RestoreKnownXmlHulls(FleetProfile& fp) {
             auto it = g_spawnedHullByPilotId.find(ToLowerAscii(pilotId));
             if (it != g_spawnedHullByPilotId.end()) {
                 hull = it->second;
+            } else if (isMs) {
+                hull = "mothership";
             } else {
-                hull = isMs ? "mothership" : "excalibur_pl0";
+                hull.clear();
             }
         }
     };
@@ -932,7 +937,12 @@ void SpawnActiveContractEntities() {
         int fIdx = 0;
         for (const auto& p : fleet.pilots) {
             if (p.isMothershipPilot || p.dead || p.pilotId.empty()) continue;
-            const std::string hull = p.shipHull.empty() ? "excalibur_pl0" : p.shipHull;
+            if (p.shipHull.empty()) {
+                MP_LOG_INFO("[CAMPAIGN] Pilot '%s' has no assigned hull; skipping contract spawn (grounded)",
+                            p.pilotId.c_str());
+                continue;
+            }
+            const std::string& hull = p.shipHull;
             localHulls[ToLowerAscii(p.pilotId)] = hull;
             char fTag[32] = {};
             std::snprintf(fTag, sizeof(fTag), "MP_%u", nextId);
@@ -1111,9 +1121,10 @@ void CompleteActiveContractVictory() {
     }
 
     const bool isDebtContract = (contract->kind == ContractKind::DebtRepayment);
+    LoanResolutionSummary loanRes{};
     ApplyContractVictory(saveSnap, contract->contractId, contract->rewardCreditsTotal,
                          ok1 ? &expP1 : nullptr, (ok2 || clientCr >= 0) ? &expP2 : nullptr,
-                         isDebtContract);
+                         isDebtContract, &loanRes);
     saveSnap.lastSyncedRevision = saveSnap.revision;
 
     if (!savePath.empty()) {
@@ -1132,11 +1143,12 @@ void CompleteActiveContractVictory() {
 
     const int32_t half1 = contract->rewardCreditsTotal / 2;
     const int32_t half2 = contract->rewardCreditsTotal - half1;
-    MP_LOG_INFO("[CAMPAIGN] Contract '%s' VICTORY! Saved rev=%u (P1=%d Cr [+%d], P2=%d Cr [+%d], autoRescuedPods=%zu, debtCleared=%d)",
+    MP_LOG_INFO("[CAMPAIGN] Contract '%s' VICTORY! Saved rev=%u (P1=%d Cr [+%d], P2=%d Cr [+%d], autoRescuedPods=%zu, debtCleared=%d, loansReturned=%u, loansLost=%u)",
                 contract->contractId.c_str(), saveSnap.revision,
                 saveSnap.player1Fleet.credits, half1,
                 saveSnap.player2Fleet.credits, half2,
-                driftingPods.size(), isDebtContract ? 1 : 0);
+                driftingPods.size(), isDebtContract ? 1 : 0,
+                loanRes.returnedCount, loanRes.lostCount);
 
     if (MpSession::IsHostSyncActive()) {
         BroadcastSaveToClient(saveSnap);
@@ -1248,12 +1260,14 @@ void CompleteActiveContractDefeat(bool p1BaseDestroyed, bool p2BaseDestroyed, bo
 
     const ContractDefinition* contract = FindContractById(contractId);
     const std::string title = contract ? contract->title : contractId;
-    MP_LOG_INFO("[CAMPAIGN] Contract '%s' %s! Saved rev=%u (p1Lost=%d p2Lost=%d rebuild=%d/%d debt=%d/%d lostPods=%d)",
+    MP_LOG_INFO("[CAMPAIGN] Contract '%s' %s! Saved rev=%u (p1Lost=%d p2Lost=%d rebuild=%d/%d debt=%d/%d lostPods=%d loansReturned=%u loansLost=%u)",
                 contractId.c_str(), isRetreat ? "RETREAT" : "DEFEAT", saveSnap.revision,
                 p1BaseDestroyed ? 1 : 0, p2BaseDestroyed ? 1 : 0,
                 summary.player1RebuildCost, summary.player2RebuildCost,
                 saveSnap.player1Debt, saveSnap.player2Debt,
-                summary.lostPilotsCount);
+                summary.lostPilotsCount,
+                summary.loanResolution.returnedCount,
+                summary.loanResolution.lostCount);
 
     if (MpSession::IsHostSyncActive()) {
         BroadcastSaveToClient(saveSnap);
@@ -1801,7 +1815,8 @@ bool StartContractInternal(const std::string& contractId,
     }
 
     CoopCampaignSave save{};
-    if (!LoadCoopCampaignFromFile(savePath, save)) {
+    const CampaignSaveLoadResult loadRes = LoadCoopCampaignFromFileEx(savePath, save);
+    if (loadRes == CampaignSaveLoadResult::NotFound) {
         if (!allowCreateStarter) {
             MP_LOG_ERROR("[CAMPAIGN] Refusing to create starter save on client for '%s' (missing %ls)",
                          contract->contractId.c_str(), savePath.c_str());
@@ -1813,6 +1828,10 @@ bool StartContractInternal(const std::string& contractId,
             return false;
         }
         MP_LOG_INFO("[CAMPAIGN] Created starter campaign save at %ls", savePath.c_str());
+    } else if (loadRes != CampaignSaveLoadResult::Ok) {
+        MP_LOG_ERROR("[CAMPAIGN] Refusing to overwrite unreadable/corrupt campaign save at %ls (err=%d)",
+                     savePath.c_str(), static_cast<int>(loadRes));
+        return false;
     }
 
     const bool hasDebt = (save.player1Debt > 0 || save.player2Debt > 0);
@@ -1837,6 +1856,7 @@ bool StartContractInternal(const std::string& contractId,
     if (isHostSide && save.activeContractId != contract->contractId) {
         save.lastSyncedRevision = (std::max)(save.lastSyncedRevision, save.revision);
         save.activeContractId = contract->contractId;
+        MarkMailAccepted(save.mailInbox, contract->contractId);
         ++save.revision;
     } else if (!isHostSide) {
         save.activeContractId = contract->contractId;
@@ -1933,6 +1953,62 @@ bool RequestRetreat() {
     }
     if (!canRetreat) return false;
     CompleteActiveContractDefeat(false, false, true);
+    return true;
+}
+
+bool LoadOrCreateCampaignSave(const std::wstring& savePath, CoopCampaignSave& outSave) {
+    if (savePath.empty()) return false;
+    const CampaignSaveLoadResult res = LoadCoopCampaignFromFileEx(savePath, outSave);
+    if (res == CampaignSaveLoadResult::Ok) {
+        return true;
+    }
+    if (res != CampaignSaveLoadResult::NotFound) {
+        MP_LOG_ERROR("[CAMPAIGN] Refusing to overwrite unreadable/corrupt campaign save at %ls (err=%d)",
+                     savePath.c_str(), static_cast<int>(res));
+        return false;
+    }
+    CoopCampaignSave starter = CreateStarterCampaignSave("coop_mvp_01", "Player1", "Player2");
+    if (!SaveCoopCampaignToFile(savePath, starter)) {
+        return false;
+    }
+    outSave = std::move(starter);
+    return true;
+}
+
+bool CommitPortCampaignSave(const std::wstring& savePath,
+                            CoopCampaignSave& save,
+                            uint32_t expectedBaseRevision) {
+    if (savePath.empty()) return false;
+    if (MpSession::IsClientSyncActive()) {
+        MP_LOG_ERROR("[CAMPAIGN] Refusing CommitPortCampaignSave on client (Host owns campaign save)");
+        return false;
+    }
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        if (g_phase == ContractPhase::LoadingLevel ||
+            g_phase == ContractPhase::SpawningFleets ||
+            g_phase == ContractPhase::Active ||
+            (!g_activeIsHostSide && g_phase != ContractPhase::Idle)) {
+            return false;
+        }
+        if (!g_activeSavePath.empty() && g_activeSavePath == savePath &&
+            g_activeSave.revision > 0 && g_activeSave.revision != expectedBaseRevision) {
+            MP_LOG_ERROR("[CAMPAIGN] Refusing stale port save commit (baseRev=%u, activeRev=%u)",
+                         expectedBaseRevision, g_activeSave.revision);
+            return false;
+        }
+        save.lastSyncedRevision = (std::max)(save.lastSyncedRevision, save.revision);
+        if (!SaveCoopCampaignIfRevisionMatches(savePath, save, expectedBaseRevision)) {
+            MP_LOG_ERROR("[CAMPAIGN] Refusing port save commit due to revision mismatch or unreadable file (%ls, baseRev=%u)",
+                         savePath.c_str(), expectedBaseRevision);
+            return false;
+        }
+        g_activeSave = save;
+        g_activeSavePath = savePath;
+    }
+    if (MpSession::IsHostSyncActive()) {
+        BroadcastSaveToClient(save);
+    }
     return true;
 }
 
