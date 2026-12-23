@@ -5,7 +5,7 @@
 
 namespace swmp {
 
-constexpr uint16_t kProtocolVersion = 22;
+constexpr uint16_t kProtocolVersion = 23;
 
 enum class ArenaPreset : uint8_t {
     Fighters4v4      = 0,
@@ -79,6 +79,12 @@ enum class MsgType : uint8_t {
     MatchLeft              = 31,
     CampaignSpawnWave      = 32,
     RoundPatrolOrder       = 33,
+    ShipStanceSync         = 34,
+};
+
+enum class StanceKind : uint8_t {
+    WingRole     = 1,
+    WeaponToggle = 2,
 };
 
 enum class OrderType : uint8_t {
@@ -378,10 +384,21 @@ struct MsgRoundPatrolOrder {
     float     waypoints[kMaxPatrolWaypoints][3];
 };
 
+struct MsgShipStanceSync {
+    MsgHeader  hdr;
+    StanceKind kind;
+    uint8_t    slotIndex;
+    uint8_t    reserved[2];
+    uint32_t   shipId;
+    int32_t    value;
+};
+
 #pragma pack(pop)
 
 static_assert(sizeof(MsgRoundPatrolOrder) == sizeof(MsgHeader) + 16 + kMaxPatrolWaypoints * 12,
               "MsgRoundPatrolOrder packed layout");
+static_assert(sizeof(MsgShipStanceSync) == sizeof(MsgHeader) + 12,
+              "MsgShipStanceSync packed layout");
 
 static_assert(sizeof(MsgCampaignSpawnWave) == sizeof(MsgHeader) + sizeof(uint32_t) + 48,
               "MsgCampaignSpawnWave packed layout");

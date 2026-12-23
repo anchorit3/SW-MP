@@ -162,6 +162,12 @@ Out of **340** extracted global/method bindings:
   - Ctor: `0x004A3C60` (`__thiscall`, `ret 0x0C`: `arg1` = `{ const float* data; int32_t count; int32_t cap; }` copied via `0x004A39A0` in 12-byte `Vector3` strides into engine heap buffer at `[this+0x08]`, `arg2` -> `[this+0x18]`, `arg3` -> `[this+0x14]`)
   - Dtor: `0x004A3A10` (`__thiscall`, `ret 0`, frees `[this+0x08]` via `0x005EDED3`)
   - UI caller: `FlightAIControl::RoundPatrol` (`0x00546500`, `PushCommand` return address `0x00546579`)
+- **Combat Stances, Wing Roles & Weapon Auto-Fire Toggle**:
+  - `btHold` (`0x0051DD90`) -> `CommandStop(0)`; `btStop` (`0x0051DDE0`) -> `CommandStop(1)` (via `0x004F7990` -> `Flight::Stop` `0x0054FF60` -> `0x00546460`)
+  - `FlightMember::SetRole`: `0x00548110` (`__thiscall`, `int32_t role` in `0..3`, HUD `btAssign` return address `0x005253B1` after `0x005253AC`)
+  - `Flight::FindMemberByShip`: `0x00551BD0` (`__thiscall`, returns `FlightMember*`)
+  - `Module::GetOwnerShip`: `0x0058C870` (`__thiscall`, returns owning `Ship*`)
+  - `RocketModule`: primary vtable `0x00668670`, `Enable` (`+0x70`) `0x005B39F0` (`[this+0x9EC] = 1`), `Disable` (`+0x74`) `0x005B3A00` (`[this+0x9EC] = 0`), `IsEnabled` (`+0x78`) `0x005B3A10`, `+0x7A0 curAmmo`
 - **Projectile & Missile Spawning**:
   - `GetGameApp()`: `0x0041E080` (`void* (__cdecl*)()`), `GameApp::GetProjectileManager()`: `0x0048F690` (`void* (__thiscall*)(void*)`)
   - `EngineRefPoint` (`0x24` bytes): `+0x00 float lastSoundTime`, `+0x04 void* parentNode` (`nullptr` = world space), `+0x08 float pos[3]`, `+0x14 float quat[4]`

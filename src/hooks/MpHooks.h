@@ -61,6 +61,8 @@ public:
     static void UpdateDockedShipVitals(void* carcass, float curHP, float curShield, bool hasShield);
     static bool ExecuteRemoteOrder(void* ship, OrderType orderType, void* targetShip, const float destPos[3], uint32_t moveFlags);
     static bool ExecuteRemoteRoundPatrol(void* ship, const MsgRoundPatrolOrder& msg);
+    static bool ApplyRemoteWingRole(void* ship, int32_t role);
+    static bool ApplyRemoteWeaponToggle(void* ship, uint8_t slotIndex, bool enabled);
     static bool ReplayWeaponShot(const MsgWeaponShot& msg, void* localShooterShip);
     static bool ReplayMissileLaunch(const MsgMissileLaunch& msg, void* localOwnerShip, void* localTargetShip);
     static bool ExecuteRemoteSpecial(void* casterShip, void* targetShip, uint32_t actionType, bool isComplex, bool isClientReplay);
