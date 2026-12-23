@@ -221,6 +221,61 @@ void TestLoansAndSettlement() {
     assert(CountModule(d2.mothershipModules, "PLC1") == 1);
     assert(destroySummary.returnedLoanIds.size() == 1 && destroySummary.returnedLoanIds[0] == 1);
     assert(destroySummary.lostLoanIds.size() == 1 && destroySummary.lostLoanIds[0] == 1);
+
+    // Borrowed ship flown by a surviving pilot must return to owner (without spare -> pilot docked with empty hull)
+    swmp::FleetProfile s1{};
+    swmp::FleetProfile s2{};
+    swmp::LoanLedger sLedger{};
+    s1.portStorage.push_back({"stormcrow_pl0", 1, true});
+    const uint32_t shipLoan = swmp::LoanItemForNextMission(sLedger, 1, s1, 2, s2, "stormcrow_pl0", true, 1);
+    assert(shipLoan == 1);
+    s2.portStorage.clear();
+    swmp::FleetPilotProfile viper{};
+    viper.pilotId = "Viper";
+    viper.shipHull = "stormcrow_pl0";
+    viper.docked = false;
+    viper.dead = false;
+    s2.pilots.push_back(viper);
+    const auto shipSum = swmp::ResolveLoansAfterMission(sLedger, s1, s2, false, false);
+    assert(shipSum.returnedCount == 1 && shipSum.lostCount == 0);
+    assert(FindCount(s1.portStorage, "stormcrow_pl0", true) == 1);
+    assert(s2.pilots[0].shipHull.empty() && s2.pilots[0].docked);
+
+    // Borrowed ship flown by a surviving pilot when borrower has a spare hull in portStorage
+    swmp::FleetProfile sp1{};
+    swmp::FleetProfile sp2{};
+    swmp::LoanLedger spLedger{};
+    sp1.portStorage.push_back({"stormcrow_pl0", 1, true});
+    assert(swmp::LoanItemForNextMission(spLedger, 1, sp1, 2, sp2, "stormcrow_pl0", true, 1) == 1);
+    sp2.portStorage.clear();
+    sp2.portStorage.push_back({"excalibur_pl0", 1, true});
+    swmp::FleetPilotProfile phantom{};
+    phantom.pilotId = "Phantom";
+    phantom.shipHull = "Stormcrow_pl0";
+    sp2.pilots.push_back(phantom);
+    const auto spareSum = swmp::ResolveLoansAfterMission(spLedger, sp1, sp2, false, true);
+    assert(spareSum.returnedCount == 1 && spareSum.lostCount == 0);
+    assert(FindCount(sp1.portStorage, "stormcrow_pl0", true) == 1);
+    assert(sp2.pilots[0].shipHull == "excalibur_pl0");
+    assert(FindCount(sp2.portStorage, "excalibur_pl0", true) == 0);
+
+    // Borrower mothership destroyed: module mounted on surviving fighter is still recovered!
+    swmp::FleetProfile fm1{};
+    swmp::FleetProfile fm2{};
+    swmp::LoanLedger fmLedger{};
+    fm1.portStorage.push_back({"LC2", 2, false});
+    assert(swmp::LoanItemForNextMission(fmLedger, 1, fm1, 2, fm2, "LC2", false, 2) == 1);
+    fm2.portStorage.clear();
+    fm2.mothershipCargo.push_back({"LC2", 1, false});
+    swmp::FleetPilotProfile intactFighter{};
+    intactFighter.pilotId = "Viper";
+    intactFighter.shipHull = "excalibur_pl0";
+    intactFighter.mountedModules.push_back("LC2");
+    fm2.pilots.push_back(intactFighter);
+    const auto fmSum = swmp::ResolveLoansAfterMission(fmLedger, fm1, fm2, false, true);
+    assert(fmSum.returnedCount == 1 && fmSum.lostCount == 1);
+    assert(FindCount(fm1.portStorage, "LC2", false) == 1);
+    assert(fm2.pilots[0].mountedModules.empty());
 }
 
 void TestSharedFund() {

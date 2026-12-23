@@ -113,18 +113,65 @@ int32_t TakeFromModuleList(std::vector<std::string>& modules,
     return taken;
 }
 
-int32_t TakeFromMountedModules(FleetProfile& fleet,
-                               const std::string& itemName,
-                               int32_t maxTake) {
+bool EqualsIgnoreCase(const std::string& a, const std::string& b) {
+    if (a.size() != b.size()) return false;
+    for (size_t i = 0; i < a.size(); ++i) {
+        if (std::tolower(static_cast<unsigned char>(a[i])) !=
+            std::tolower(static_cast<unsigned char>(b[i]))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+int32_t TakeFromSurvivingFighterModules(FleetProfile& fleet,
+                                        const std::string& itemName,
+                                        int32_t maxTake) {
     if (itemName.empty() || maxTake <= 0) return 0;
     int32_t taken = 0;
     for (auto& pilot : fleet.pilots) {
         if (taken >= maxTake) break;
-        if (pilot.dead) continue;
+        if (pilot.dead || pilot.isMothershipPilot) continue;
         taken += TakeFromModuleList(pilot.mountedModules, itemName, maxTake - taken);
     }
-    if (taken < maxTake) {
-        taken += TakeFromModuleList(fleet.mothershipModules, itemName, maxTake - taken);
+    return taken;
+}
+
+bool TakeAnySpareShip(std::vector<FleetInventoryItem>& storage, std::string& outHullName) {
+    for (auto& entry : storage) {
+        if (entry.isShip && entry.count > 0 && !entry.name.empty()) {
+            outHullName = entry.name;
+            --entry.count;
+            storage.erase(
+                std::remove_if(storage.begin(), storage.end(),
+                               [](const FleetInventoryItem& e) { return e.count <= 0; }),
+                storage.end());
+            return true;
+        }
+    }
+    return false;
+}
+
+int32_t TakeBorrowedShipsFromPilots(FleetProfile& fleet,
+                                    const std::string& hullName,
+                                    int32_t maxTake,
+                                    bool allowCargoSpare) {
+    if (hullName.empty() || maxTake <= 0) return 0;
+    int32_t taken = 0;
+    for (auto& pilot : fleet.pilots) {
+        if (taken >= maxTake) break;
+        if (pilot.dead || pilot.isMothershipPilot) continue;
+        if (!EqualsIgnoreCase(pilot.shipHull, hullName)) continue;
+
+        std::string spareHull;
+        if (TakeAnySpareShip(fleet.portStorage, spareHull) ||
+            (allowCargoSpare && TakeAnySpareShip(fleet.mothershipCargo, spareHull))) {
+            pilot.shipHull = std::move(spareHull);
+        } else {
+            pilot.shipHull.clear();
+            pilot.docked = true;
+        }
+        ++taken;
     }
     return taken;
 }
@@ -421,10 +468,23 @@ LoanResolutionSummary ResolveLoansAfterMission(LoanLedger& ledger,
             remainingToTake -= fromCargo;
         }
 
+        if (!record.isShip && remainingToTake > 0) {
+            const int32_t fromFighters = TakeFromSurvivingFighterModules(borrowerFleet, record.itemName, remainingToTake);
+            recovered += fromFighters;
+            remainingToTake -= fromFighters;
+        }
+
         if (!borrowerDestroyed && !record.isShip && remainingToTake > 0) {
-            const int32_t fromMounted = TakeFromMountedModules(borrowerFleet, record.itemName, remainingToTake);
-            recovered += fromMounted;
-            remainingToTake -= fromMounted;
+            const int32_t fromBaseMods = TakeFromModuleList(borrowerFleet.mothershipModules, record.itemName, remainingToTake);
+            recovered += fromBaseMods;
+            remainingToTake -= fromBaseMods;
+        }
+
+        if (record.isShip && remainingToTake > 0) {
+            const int32_t fromPilots = TakeBorrowedShipsFromPilots(
+                borrowerFleet, record.itemName, remainingToTake, !borrowerDestroyed);
+            recovered += fromPilots;
+            remainingToTake -= fromPilots;
         }
 
         if (recovered > 0) {
