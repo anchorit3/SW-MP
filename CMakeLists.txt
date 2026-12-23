@@ -252,6 +252,7 @@ if(NOT MINGW)
         src/game/ContractCatalog.cpp
         src/game/CoopCampaignSave.cpp
         src/game/FleetProfile.cpp
+        src/game/HangarCatalog.cpp
     )
     target_include_directories(test_coop_campaign_save PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/src"
