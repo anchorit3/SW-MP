@@ -2,6 +2,7 @@
 #include "EnetTransport.h"
 #include "MatchHandoff.h"
 #include "Protocol.h"
+#include "ShipInterpolator.h"
 #include "../core/Logger.h"
 #include "../core/Version.h"
 #include "../hooks/ActivePauseController.h"
@@ -100,15 +101,12 @@ struct Action {
 };
 
 struct RemoteShipTarget {
-    float    pos[3] = { 0.0f, 0.0f, 0.0f };
-    float    quat[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
-    float    curHP = 0.0f;
-    float    curShield = 0.0f;
-    bool     hasShield = false;
-    bool     bDead = false;
-    bool     bDocked = false;
-    bool     hasTarget = false;
-    bool     snappedOnce = false;
+    ShipMotionState motion;
+    float           curHP = 0.0f;
+    float           curShield = 0.0f;
+    bool            hasShield = false;
+    bool            bDead = false;
+    bool            bDocked = false;
 };
 
 std::mutex g_stateMutex;
@@ -222,6 +220,8 @@ bool        g_matchEndIsDraw = false;
 uint64_t    g_ordersForwarded = 0;
 uint64_t    g_shotsSynced = 0;
 uint32_t    g_snapshotSeq = 0;
+uint32_t    g_lastSnapshotRecvSeq = 0;
+bool        g_hasLastSnapshotRecvSeq = false;
 ULONGLONG   g_lastEntityScanMs = 0;
 ULONGLONG   g_lastSnapshotSendMs = 0;
 ULONGLONG   g_lastInterpMs = 0;
@@ -315,6 +315,8 @@ void RefreshHookFlagsLocked() {
 
 void ResetCombatStateLocked() {
     g_remoteTargets.clear();
+    g_lastSnapshotRecvSeq = 0;
+    g_hasLastSnapshotRecvSeq = false;
     g_pendingRemoteOrders.clear();
     g_pendingRemoteRoundPatrols.clear();
     g_pendingRemoteStances.clear();
@@ -1072,6 +1074,12 @@ void HandlePacket(uint32_t peerId, const std::vector<uint8_t>& payload) {
         if (g_transport && !g_transport->IsHost() && payload.size() >= sizeof(MsgShipSnapshotHeader)) {
             MsgShipSnapshotHeader snapHdr{};
             std::memcpy(&snapHdr, payload.data(), sizeof(snapHdr));
+            if (!IsNewerSnapshotSeq(snapHdr.tickSeq, g_lastSnapshotRecvSeq, g_hasLastSnapshotRecvSeq)) {
+                break;
+            }
+            g_lastSnapshotRecvSeq = snapHdr.tickSeq;
+            g_hasLastSnapshotRecvSeq = true;
+            const uint64_t nowMs = GetTickCount64();
             const size_t availEntries = (payload.size() - sizeof(MsgShipSnapshotHeader)) / sizeof(ShipStateEntry);
             const size_t n = std::min<size_t>(snapHdr.count, availEntries);
             const auto* entries = reinterpret_cast<const ShipStateEntry*>(payload.data() + sizeof(MsgShipSnapshotHeader));
@@ -1081,14 +1089,12 @@ void HandlePacket(uint32_t peerId, const std::vector<uint8_t>& payload) {
                     continue;
                 }
                 auto& dst = g_remoteTargets[e.entityId];
-                dst.pos[0] = e.pos[0]; dst.pos[1] = e.pos[1]; dst.pos[2] = e.pos[2];
-                dst.quat[0] = e.quat[0]; dst.quat[1] = e.quat[1]; dst.quat[2] = e.quat[2]; dst.quat[3] = e.quat[3];
                 dst.curHP = e.curHP;
                 dst.curShield = e.curShield;
                 dst.bDead = (e.flags & 1u) != 0u;
                 dst.hasShield = (e.flags & 2u) != 0u;
                 dst.bDocked = (e.flags & 4u) != 0u;
-                dst.hasTarget = true;
+                PushShipSnapshot(dst.motion, e.pos, e.quat, nowMs, dst.bDead || dst.bDocked);
             }
         }
         break;
@@ -1718,11 +1724,12 @@ void LerpAndApplyRemoteShips(float dt, bool arenaOnly) {
     std::unordered_map<uint32_t, void*> entityMap;
     MpHooks::BuildEntityMap(entityMap, arenaOnly);
 
-    const float alpha = std::clamp(1.0f - std::exp(-dt * 22.0f), 0.1f, 1.0f);
+    const uint64_t nowMs = GetTickCount64();
+    const bool paused = (MpHooks::GetCurrentPauseMode() == 0);
     uint32_t matched = 0;
 
     for (auto& [id, tgt] : targetsCopy) {
-        if (!tgt.hasTarget) continue;
+        if (!tgt.motion.hasTarget) continue;
         auto it = entityMap.find(id);
         if (it == entityMap.end()) continue;
 
@@ -1739,7 +1746,8 @@ void LerpAndApplyRemoteShips(float dt, bool arenaOnly) {
                 std::lock_guard<std::mutex> lock(g_stateMutex);
                 auto git = g_remoteTargets.find(id);
                 if (git != g_remoteTargets.end()) {
-                    git->second.snappedOnce = false;
+                    git->second.motion.snappedOnce = false;
+                    git->second.motion.vel[0] = git->second.motion.vel[1] = git->second.motion.vel[2] = 0.0f;
                 }
             }
             ++matched;
@@ -1753,44 +1761,25 @@ void LerpAndApplyRemoteShips(float dt, bool arenaOnly) {
                 std::lock_guard<std::mutex> lock(g_stateMutex);
                 auto git = g_remoteTargets.find(id);
                 if (git != g_remoteTargets.end()) {
-                    git->second.snappedOnce = false;
+                    git->second.motion.snappedOnce = false;
+                    git->second.motion.vel[0] = git->second.motion.vel[1] = git->second.motion.vel[2] = 0.0f;
                 }
             }
-            tgt.snappedOnce = false;
+            tgt.motion.snappedOnce = false;
         }
 
-        float outPos[3] = { tgt.pos[0], tgt.pos[1], tgt.pos[2] };
-        float outQuat[4] = { tgt.quat[0], tgt.quat[1], tgt.quat[2], tgt.quat[3] };
+        float outPos[3] = { tgt.motion.pos[0], tgt.motion.pos[1], tgt.motion.pos[2] };
+        float outQuat[4] = { tgt.motion.quat[0], tgt.motion.quat[1], tgt.motion.quat[2], tgt.motion.quat[3] };
 
         float curPos[3] = {};
         float curQuat[4] = {};
-        if (tgt.snappedOnce && MpHooks::ReadShipTransform(carcass, curPos, curQuat)) {
-            const float dx = tgt.pos[0] - curPos[0];
-            const float dy = tgt.pos[1] - curPos[1];
-            const float dz = tgt.pos[2] - curPos[2];
-            const float distSq = dx * dx + dy * dy + dz * dz;
-            if (distSq < 150.0f * 150.0f) {
-                for (int k = 0; k < 3; ++k) {
-                    outPos[k] = curPos[k] + (tgt.pos[k] - curPos[k]) * alpha;
-                }
-                const float dot = curQuat[0] * tgt.quat[0] + curQuat[1] * tgt.quat[1] +
-                                  curQuat[2] * tgt.quat[2] + curQuat[3] * tgt.quat[3];
-                const float sign = (dot < 0.0f) ? -1.0f : 1.0f;
-                float qlenSq = 0.0f;
-                for (int k = 0; k < 4; ++k) {
-                    outQuat[k] = curQuat[k] + (tgt.quat[k] * sign - curQuat[k]) * alpha;
-                    qlenSq += outQuat[k] * outQuat[k];
-                }
-                if (qlenSq > 1e-8f) {
-                    const float invLen = 1.0f / std::sqrt(qlenSq);
-                    for (int k = 0; k < 4; ++k) outQuat[k] *= invLen;
-                }
-            }
+        if (tgt.motion.snappedOnce && MpHooks::ReadShipTransform(carcass, curPos, curQuat)) {
+            SampleShipTransform(tgt.motion, curPos, curQuat, dt, nowMs, paused, outPos, outQuat);
         } else {
             std::lock_guard<std::mutex> lock(g_stateMutex);
             auto git = g_remoteTargets.find(id);
             if (git != g_remoteTargets.end()) {
-                git->second.snappedOnce = true;
+                git->second.motion.snappedOnce = true;
             }
         }
 
@@ -3654,6 +3643,8 @@ void MpSession::ResetEntityTrackingForNewLevel() {
     g_destroyedNetIds.clear();
     g_hostSeenAliveIds.clear();
     g_remoteTargets.clear();
+    g_lastSnapshotRecvSeq = 0;
+    g_hasLastSnapshotRecvSeq = false;
     g_pendingClientKills.clear();
     g_pendingRemoteRoundPatrols.clear();
     g_pendingRemoteStances.clear();

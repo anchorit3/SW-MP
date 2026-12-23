@@ -103,7 +103,6 @@ constexpr uintptr_t kAddrFlightAddPilot       = 0x00553370; // int   __thiscall 
 constexpr uintptr_t kAddrFlightRemovePilot    = 0x00552DA0; // int   __thiscall Flight::RemovePilot(void* pilot)
 constexpr uintptr_t kAddrFlightSetLeaderPilot = 0x00553250; // void  __thiscall Flight::SetLeaderPilot(void* pilot)
 constexpr uintptr_t kAddrFlightAutoPickLeader = 0x00553540; // void  __thiscall Flight::AutoPickLeader()
-constexpr uintptr_t kAddrFlightSetFormation   = 0x00550010; // int   __thiscall Flight::SetFormation(const char* name)
 constexpr uintptr_t kAddrFlightIsVisible            = 0x00550380; // int   __thiscall Flight::IsVisible()
 constexpr uintptr_t kAddrFlightGetCount             = 0x005507D0; // int   __thiscall Flight::GetCount()
 constexpr uintptr_t kAddrGroupCreateFlight          = 0x005559C0; // void* __thiscall Group::CreateFlight(const char* name)
@@ -197,7 +196,6 @@ using FnFlightAddPilot       = int   (__thiscall*)(void* flight, void* pilot);
 using FnFlightRemovePilot    = int   (__thiscall*)(void* flight, void* pilot);
 using FnFlightSetLeaderPilot = void  (__thiscall*)(void* flight, void* pilot);
 using FnFlightAutoPickLeader = void  (__thiscall*)(void* flight);
-using FnFlightSetFormation   = int   (__thiscall*)(void* flight, const char* name);
 using FnFlightIsVisible           = int   (__thiscall*)(void* flight);
 using FnFlightGetCount            = int   (__thiscall*)(void* flight);
 using FnGroupCreateFlight         = void* (__thiscall*)(void* group, const char* name);
@@ -3287,7 +3285,6 @@ bool ApplyRemoteFlightGroupSEH(const uint32_t* memberNetIds, size_t memberCount)
         auto fnGetLeaderShip  = reinterpret_cast<FnFlightGetLeaderShip>(kAddrFlightGetLeaderShip);
         auto fnRemovePilot    = reinterpret_cast<FnFlightRemovePilot>(kAddrFlightRemovePilot);
         auto fnAutoPickLeader = reinterpret_cast<FnFlightAutoPickLeader>(kAddrFlightAutoPickLeader);
-        auto fnSetFormation   = reinterpret_cast<FnFlightSetFormation>(kAddrFlightSetFormation);
         auto fnCreateFlight   = reinterpret_cast<FnGroupCreateFlight>(kAddrGroupCreateFlight);
         auto fnShipGetPilot   = reinterpret_cast<FnShipGetPilot>(kAddrShipGetPilot);
 
@@ -3388,9 +3385,6 @@ bool ApplyRemoteFlightGroupSEH(const uint32_t* memberNetIds, size_t memberCount)
 
         if (fnGetLeaderShip(targetFlight) != ships[0]) {
             g_origFlightSetLeaderPilot(targetFlight, pilots[0]);
-        }
-        if (!canReuse) {
-            fnSetFormation(targetFlight, "shipFormation");
         }
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) {

@@ -306,3 +306,9 @@ Out of **340** extracted global/method bindings:
   - `TractorBeam::Update @ 0x004CD040` passes picked-up `ModuleContainer` via `Inventory::AddModuleContainer @ 0x0059DBB0` -> `ModuleContainer::DetachModule @ 0x0059FFA0` -> `Inventory::AddItem @ 0x0059D980` -> type `0x2A` **`Inventory::AddRescuePod @ 0x0059D720`** (`int __thiscall (void* inv, void* rescuePodMod)`).
   - Inside `Inventory::AddRescuePod @ 0x0059D720`: local `"Player"` pilots are detached, module destroyed (`0x0048EB70` on `mod + 0x1C`), restored via `Pilot::SetState(pilot, 1) @ 0x004E57A0` and `pilot->GetFlight(0x004E6030)->GetGroup(0x00551CF0)->Notify(0x00548110(pilot, 4))`. Non-`"Player"` pilots (including Partner `"MP_Ally_Team"`) fall into prisoner cargo branch `0x0059D820`, so Host hook intercepts `"MP_Ally_Team"` pods before vanilla.
   - `ModuleContainer` (`vtable = 0x00665890`) inherits `Carcass::ApplyDamage @ 0x00592FE0` (`curHP` at `+0xD0`, calling `Carcass::Die @ 0x00597000` when `curHP <= 0`).
+
+---
+
+## Flight Helpers Note
+
+- **`0x00550010`** is `Flight::IsVisibleForSide(const char* sideName)` (NOT `Flight::SetFormation`). The mistaken `kAddrFlightSetFormation` call in `ApplyRemoteFlightGroupSEH` was removed in PR #23.

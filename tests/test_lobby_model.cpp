@@ -3,6 +3,7 @@
 #include "game/LobbyProfile.h"
 #include "net/LocalAddress.h"
 #include "net/Protocol.h"
+#include "net/ShipInterpolator.h"
 
 #include <Windows.h>
 
@@ -327,10 +328,54 @@ void ProtocolPortalAndPatrolLayout() {
     assert(sizeof(MsgPilotPerkSync) == sizeof(MsgHeader) + 56);
 }
 
+void ShipInterpolatorSmoothsAndBounds() {
+    assert(IsNewerSnapshotSeq(1u, 0u, false));
+    assert(IsNewerSnapshotSeq(10u, 9u, true));
+    assert(!IsNewerSnapshotSeq(9u, 9u, true));
+    assert(!IsNewerSnapshotSeq(8u, 9u, true));
+    assert(IsNewerSnapshotSeq(2u, 0xFFFFFFFEu, true));
+    assert(!IsNewerSnapshotSeq(0xFFFFFFFEu, 2u, true));
+
+    ShipMotionState st{};
+    const float qId[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
+    const float p0[3] = { 0.0f, 0.0f, 0.0f };
+    const float p1[3] = { 5.0f, 0.0f, 0.0f };
+    PushShipSnapshot(st, p0, qId, 1000u, false);
+    st.snappedOnce = true;
+    PushShipSnapshot(st, p1, qId, 1050u, false);
+    assert(st.vel[0] > 99.0f && st.vel[0] < 101.0f);
+
+    float outPos[3] = {};
+    float outQuat[4] = {};
+    const float cur[3] = { 5.0f, 0.0f, 0.0f };
+    SampleShipTransform(st, cur, qId, 0.05f, 1075u, false, outPos, outQuat);
+    assert(outPos[0] > 5.0f && outPos[0] < 7.6f);
+
+    SampleShipTransform(st, cur, qId, 1.0f, 2050u, false, outPos, outQuat);
+    assert(outPos[0] > 16.5f && outPos[0] < 17.5f);
+
+    SampleShipTransform(st, cur, qId, 1.0f, 1100u, true, outPos, outQuat);
+    assert(std::fabs(outPos[0] - 5.0f) < 0.01f);
+
+    const float pFar[3] = { 500.0f, 0.0f, 0.0f };
+    PushShipSnapshot(st, pFar, qId, 1100u, false);
+    assert(st.vel[0] == 0.0f && st.vel[1] == 0.0f && st.vel[2] == 0.0f);
+    SampleShipTransform(st, cur, qId, 0.05f, 1120u, false, outPos, outQuat);
+    assert(std::fabs(outPos[0] - 500.0f) < 0.01f);
+
+    const float qAnti[4] = { 0.0f, 0.0f, 0.0f, -1.0f };
+    SlerpQuat(qId, qAnti, 0.5f, outQuat);
+    const float qLen = std::sqrt(outQuat[0] * outQuat[0] + outQuat[1] * outQuat[1] +
+                                 outQuat[2] * outQuat[2] + outQuat[3] * outQuat[3]);
+    assert(std::fabs(qLen - 1.0f) < 1e-4f);
+    assert(std::fabs(std::fabs(outQuat[3]) - 1.0f) < 1e-4f);
+}
+
 }
 
 int main() {
     ProtocolPortalAndPatrolLayout();
+    ShipInterpolatorSmoothsAndBounds();
     EveryHullHasASheetWithAllItsSlots();
     EveryShopItemHasAnImageAndStacksInTheStock();
     SwappedModulesReturnToTheStock();

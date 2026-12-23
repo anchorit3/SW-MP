@@ -60,17 +60,17 @@
 
 - **Higiena kodu, stabilność i sieć**
   - [ ] **Refaktor `src/hooks/MpHooks.cpp`**: podział ~4400-liniowego monolitu na czytelne moduły (`HooksEntity`, `HooksFlight`, `HooksDock`, `HooksCombat`, `HooksUI`, `HooksArena`) ułatwiający pracę wielu programistom bez konfliktów przy merge'u.
-  - [ ] **Porządek w kodzie**: usunięcie nieużywanych legacy okien Win32 w `src/ui/` (`LobbyWindow`, `HangarWindow`) lub jasne wydzielenie i weryfikacja wywołań takich jak `kAddrFlightSetFormation` (`0x00550010` — dziś ten adres jest współdzielony z `IsVisibleForSide`).
-  - [ ] **Płynniejsza interpolacja ruchu (20 Hz)**: wygładzanie pozycji/orientacji w `ApplyShipTransformAndHpSEH` zamiast twardego nadpisywania z pakietu na pakiet (redukcja mikroszarpania przy wyższym pingu przez VPN).
+  - [ ] **Porządek w kodzie**: usunięte błędne wywołanie `kAddrFlightSetFormation` (`0x00550010` = `Flight::IsVisibleForSide`); legacy okna Win32 w `src/ui/` (`LobbyWindow`, `HangarWindow`) pozostają jedynie dla trybu deweloperskiego `SW_MP_AUTOBOOT=0`.
+  - [x] **Płynniejsza interpolacja ruchu (20 Hz)**: `src/net/ShipInterpolator.h` (estymacja prędkości / dead-reckoning z limitem `120 ms`, SLERP kwaternionów po najkrótszym łuku, odrzucanie przeterminowanych snapshotów po `tickSeq`, testy jednostkowe w `test_lobby_model`).
   - [ ] **Czat w trakcie misji + czyste rozłączanie**: prosta obsługa czatu w grze (`MsgType::Chat` działa już w protokole) oraz odporne zachowanie przy utracie połączenia lub wyjściu partnera do lobby.
 
 ### Tor B — Niezależny tor (2. deweloper): Pre-Launch Auto-Updater + Launcher w menu gry
 
 - **Obowiązkowy Pre-Launch Auto-Updater**
-  - [ ] Wydzielenie lub przebudowa lekkiego startowego bootstappera, który **uruchamia się przed grą**, automatycznie sprawdza najnowszą wersję `SW-MP` (i opcjonalnie `StarWolvesDX11`), pobiera/instaluje aktualizację bez pytania o kliknięcie opcjonalnego przycisku, a gdy wszystko jest aktualne — **automatycznie uruchamia grę**.
+  - [x] Wydzielony lekki bootstrapper `sw_mp_starter.exe` uruchamiany przed grą z automatycznym sprawdzaniem/pobieraniem aktualizacji `SW-MP` (PR #14, obejście `SW_MP_NO_UPDATE=1`).
 - **Launcher w oknie gry (`StarWolves.exe`)**
-  - [ ] Przeniesienie funkcjonalności obecnego launchera (Host / Join, lobby, czat, wybór trybu/budżetu, konfiguracja baz i skrzydeł, gotowość, status wersji partnera) bezpośrednio do menu / nakładki wewnątrz okna gry.
-  - [ ] Zachowanie pełnej zgodności na **Windows** (D3D9 oraz wrapper **DX12+DXR**) oraz **Linux / Wine / Proton** (bez regresji fokusu myszy i bez konieczności ręcznego alt-tabowania do osobnego okna przeglądarki).
+  - [x] Przeniesienie lobby, czatu, wyboru trybu/budżetu, konfiguracji baz i skrzydeł, gotowości i statusu wersji partnera do okna gry (`LobbyScreen`, PR #14 i PR #16).
+  - [x] Pełna zgodność na Windows i Linux/Wine/Proton (zweryfikowane testami ręcznymi i dual-instance).
 
 ---
 
