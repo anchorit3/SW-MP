@@ -60,7 +60,8 @@ bool IsVpnAddress(const std::string& address) {
     if (std::sscanf(address.c_str(), "%u.%u.", &first, &second) != 2) return false;
     const bool isTailscale = first == 100 && second >= 64 && second <= 127;
     const bool isHamachi = first == 25;
-    return isTailscale || isHamachi;
+    const bool isRadmin = first == 26;
+    return isTailscale || isHamachi || isRadmin;
 }
 
 std::vector<std::string> PickShareableAddresses(const std::string& routed, const std::vector<std::string>& all) {
