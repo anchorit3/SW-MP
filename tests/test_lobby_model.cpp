@@ -412,6 +412,8 @@ void ChatFormatAndDisconnectState() {
 void ShopAndHangarSyncLogic() {
     assert(kProtocolVersion == 27);
     assert(static_cast<uint8_t>(MsgType::StationStockDelta) == 38);
+    assert(static_cast<uint8_t>(MsgType::CampaignSaveSyncAck) == 39);
+    assert(sizeof(MsgCampaignSaveSyncAck) == sizeof(MsgHeader) + 16);
     assert(sizeof(MsgShipLoadoutSync) == sizeof(MsgHeader) + 4 + 1 + 1 + 2 + 32 + 32 + kMaxSyncedModulesPerShip * 32);
     assert(sizeof(MsgStationStockDelta) == sizeof(MsgHeader) + 1 + 3 + kMaxStationStockDeltas * sizeof(StationStockDeltaEntry));
 

@@ -87,6 +87,9 @@ bool LoadCoopCampaignFromFile(const std::wstring& path, CoopCampaignSave& outSav
 /// Returns true if contractId is already listed in completedContracts.
 bool HasCompletedContract(const CoopCampaignSave& save, const std::string& contractId);
 
+bool AreSameCampaignIdentity(const CoopCampaignSave& a, const CoopCampaignSave& b);
+std::string GenerateUniqueCampaignId(const std::string& p1Name, const std::string& p2Name);
+
 struct DriftingPodRecord {
     uint8_t ownerTeam = 1;
     std::string pilotId;

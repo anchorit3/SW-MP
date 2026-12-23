@@ -3,7 +3,9 @@
 
 #include <windows.h>
 #include <algorithm>
+#include <atomic>
 #include <cctype>
+#include <cstdio>
 #include <fstream>
 #include <locale>
 #include <sstream>
@@ -1140,6 +1142,29 @@ uint32_t AutoDistributeCampaignLoot(CoopCampaignSave& save) {
         ++save.revision;
     }
     return count;
+}
+
+bool AreSameCampaignIdentity(const CoopCampaignSave& a, const CoopCampaignSave& b) {
+    const std::string idA = Trim(a.campaignId);
+    const std::string idB = Trim(b.campaignId);
+    const std::string pkA = Trim(a.pairKey);
+    const std::string pkB = Trim(b.pairKey);
+    if (idA.empty() || idB.empty() || pkA.empty() || pkB.empty()) {
+        return false;
+    }
+    return EqualsIgnoreCase(idA, idB) && EqualsIgnoreCase(pkA, pkB);
+}
+
+std::string GenerateUniqueCampaignId(const std::string& p1Name, const std::string& p2Name) {
+    static std::atomic<uint32_t> s_seq{0};
+    const uint32_t seq = s_seq.fetch_add(1u, std::memory_order_relaxed) + 1u;
+    const uint64_t ticks = static_cast<uint64_t>(GetTickCount64());
+    const uint64_t pid = static_cast<uint64_t>(GetCurrentProcessId());
+    const uint64_t nameHash = Fnv1a64(BuildCanonicalPairKey(p1Name, p2Name));
+    const uint64_t mixed = nameHash ^ (ticks << 17) ^ (pid << 33) ^ static_cast<uint64_t>(seq);
+    char buf[32] = {};
+    std::snprintf(buf, sizeof(buf), "coop_%016llx", static_cast<unsigned long long>(mixed));
+    return std::string(buf);
 }
 
 } // namespace swmp

@@ -265,6 +265,10 @@ int __fastcall Hook_SetState(void* ecx, void*, int32_t state) {
     }
     if (state == kStateMainMenu && !g_autoBootEnabled &&
         (g_emptyArenaMapLoaded.load(std::memory_order_acquire) || CampaignHooks::IsInContractLevel())) {
+        if (CampaignHooks::IsContractActive() && MpSession::IsConnectedAtomic() &&
+            MpSession::IsHostSyncActive()) {
+            CampaignHooks::RequestRetreat();
+        }
         CampaignHooks::OnReturnedToMainMenu();
         MpSession::LeaveMatch();
         lobby::ReopenAfterMatch();

@@ -58,6 +58,7 @@ enum class PendingOp : uint8_t {
     SendRescuePodDestroyed,
     SendCampaignSaveHeader,
     SendCampaignSaveChunk,
+    SendCampaignSaveSyncAck,
     SendCampaignLaunchContract,
     SendCampaignContractResult,
     SendCampaignSpawnWave,
@@ -92,6 +93,7 @@ struct Action {
     MsgRescuePodDestroyed podDestroyedMsg{};
     MsgCampaignSaveHeader campaignSaveHeaderMsg{};
     MsgCampaignSaveChunk campaignSaveChunkMsg{};
+    MsgCampaignSaveSyncAck campaignSaveSyncAckMsg{};
     MsgCampaignLaunchContract campaignLaunchMsg{};
     MsgCampaignContractResult campaignResultMsg{};
     MsgCampaignSpawnWave campaignWaveMsg{};
@@ -274,6 +276,8 @@ bool              g_pendingHudPartnerLeft = false;
 std::string       g_pendingHudDisconnectedName;
 bool              g_pendingCampaignDisconnected = false;
 bool              g_pendingCampaignConnectSync = false;
+bool              g_pendingCampaignPartnerRetreat = false;
+CampaignSyncStatus g_campaignSyncStatus = CampaignSyncStatus::NotSynced;
 std::string       g_selectedContractId;
 std::string       g_pendingCampaignHostLaunchId;
 std::atomic<bool> g_matchAborted{false};
@@ -985,6 +989,12 @@ void ProcessAction(const Action& act) {
         }
         break;
 
+    case PendingOp::SendCampaignSaveSyncAck:
+        if (g_transport->IsConnected()) {
+            g_transport->Broadcast(EnetTransport::kChanReliable, &act.campaignSaveSyncAckMsg, sizeof(act.campaignSaveSyncAckMsg), true);
+        }
+        break;
+
     case PendingOp::SendCampaignLaunchContract:
         if (g_transport->IsConnected()) {
             g_transport->Broadcast(EnetTransport::kChanReliable, &act.campaignLaunchMsg, sizeof(act.campaignLaunchMsg), true);
@@ -1654,6 +1664,17 @@ void HandlePacket(uint32_t peerId, const std::vector<uint8_t>& payload) {
         }
         break;
 
+    case MsgType::CampaignSaveSyncAck:
+        if (g_transport && g_transport->IsHost() && payload.size() >= sizeof(MsgCampaignSaveSyncAck)) {
+            MsgCampaignSaveSyncAck msg{};
+            std::memcpy(&msg, payload.data(), sizeof(msg));
+            g_campaignSyncStatus = msg.status;
+            ++g_hangarRevision;
+            MP_LOG_INFO("[CAMPAIGN] Client save sync ACK status=%u rev=%u",
+                        static_cast<unsigned>(msg.status), msg.clientRevision);
+        }
+        break;
+
     case MsgType::CampaignLaunchContract:
         if (g_transport && !g_transport->IsHost() && payload.size() >= sizeof(MsgCampaignLaunchContract)) {
             MsgCampaignLaunchContract msg{};
@@ -1687,6 +1708,8 @@ void HandlePacket(uint32_t peerId, const std::vector<uint8_t>& payload) {
         if (g_arenaVictoryLogged) {
             EndMatchLocked();
             g_matchAborted.store(true, std::memory_order_release);
+        } else if (g_transport && g_transport->IsHost() && IsCampaignPreset(g_arenaPreset)) {
+            g_pendingCampaignPartnerRetreat = true;
         } else {
             AbortMatchLocked(false);
             g_pendingHudPartnerLeft = true;
@@ -1743,7 +1766,10 @@ void PumpNetworkOnce() {
             BroadcastFleetConfigLocked();
             if (g_transport->IsHost()) {
                 BroadcastHangarBudgetLocked();
-                g_pendingCampaignConnectSync = true;
+                if (IsCampaignPreset(g_customMode)) {
+                    g_campaignSyncStatus = CampaignSyncStatus::NotSynced;
+                    g_pendingCampaignConnectSync = true;
+                }
             }
             if (g_localMapReady) {
                 BroadcastMatchReadyLocked();
@@ -1777,6 +1803,9 @@ void PumpNetworkOnce() {
             g_remotePlayerName.clear();
             g_remoteVersion.clear();
             g_protocolMismatch = false;
+            g_campaignSyncStatus = CampaignSyncStatus::NotSynced;
+            g_pendingCampaignConnectSync = false;
+            g_pendingCampaignPartnerRetreat = false;
             g_chat.clear();
             ++g_hangarRevision;
             RefreshHookFlagsLocked();
@@ -2109,9 +2138,16 @@ void MpSession::RequestSetBudget(uint32_t budgetCredits, ArenaPreset customMode)
     }
     const uint32_t clampedBudget = std::clamp(budgetCredits, kMinBudgetCredits, kMaxBudgetCredits);
     const ArenaPreset mode = ClampCustomMode(customMode);
-    const bool changed = (clampedBudget != g_budgetCredits) || (mode != g_customMode);
+    const bool modeChanged = (mode != g_customMode);
+    const bool changed = (clampedBudget != g_budgetCredits) || modeChanged;
     g_budgetCredits = clampedBudget;
     g_customMode = mode;
+    if (modeChanged) {
+        g_campaignSyncStatus = CampaignSyncStatus::NotSynced;
+        if (IsCampaignPreset(mode) && g_transport && g_transport->IsConnected() && g_transport->IsHost()) {
+            g_pendingCampaignConnectSync = true;
+        }
+    }
 
     bool localReadyCleared = false;
     if (!IsCampaignPreset(g_customMode) && ComputeFleetCost(g_localFleet) > g_budgetCredits && g_localReady) {
@@ -2163,6 +2199,11 @@ void MpSession::RequestLaunchCampaignContract(const std::string& contractId) {
         return;
     }
     if (!g_localReady || !g_remoteReady || contractId.empty()) {
+        return;
+    }
+    if (g_campaignSyncStatus != CampaignSyncStatus::Synced) {
+        MP_LOG_ERROR("[CAMPAIGN] Refusing to launch '%s': campaign save not synced (status=%u)",
+                     contractId.c_str(), static_cast<unsigned>(g_campaignSyncStatus));
         return;
     }
     g_selectedContractId = contractId;
@@ -2442,6 +2483,7 @@ void MpSession::TickOnGameThread() {
     std::string hudDisconnectedName;
     bool campaignDisconnected = false;
     bool campaignConnectSync = false;
+    bool campaignPartnerRetreat = false;
     std::string campaignHostLaunchId;
     uint32_t customBudget = kDefaultBudgetCredits;
     int32_t creditDelta = 0;
@@ -2451,6 +2493,10 @@ void MpSession::TickOnGameThread() {
         if (g_pendingCampaignConnectSync) {
             campaignConnectSync = true;
             g_pendingCampaignConnectSync = false;
+        }
+        if (g_pendingCampaignPartnerRetreat) {
+            campaignPartnerRetreat = true;
+            g_pendingCampaignPartnerRetreat = false;
         }
         if (!g_pendingCampaignHostLaunchId.empty()) {
             campaignHostLaunchId = std::move(g_pendingCampaignHostLaunchId);
@@ -2829,6 +2875,18 @@ void MpSession::TickOnGameThread() {
 
     if (campaignConnectSync) {
         CampaignHooks::SyncSaveToConnectedClient();
+    }
+    if (campaignPartnerRetreat) {
+        if (CampaignHooks::IsContractActive()) {
+            CampaignHooks::RequestRetreat();
+        }
+        std::lock_guard<std::mutex> lock(g_stateMutex);
+        if (g_arenaMode) {
+            EndMatchLocked();
+            g_partnerLeftMatch = true;
+            g_matchAborted.store(true, std::memory_order_release);
+            g_pendingHudPartnerLeft = true;
+        }
     }
     if (!campaignHostLaunchId.empty()) {
         CampaignHooks::StartContract(campaignHostLaunchId, CampaignHooks::GetDefaultCampaignSavePath(), true);
@@ -3876,11 +3934,33 @@ void MpSession::OnHostRescuePodDestroyed(uint32_t podNetId, const char* pilotId)
 void MpSession::SendCampaignSaveHeader(const MsgCampaignSaveHeader& msg) {
     std::lock_guard<std::mutex> lock(g_stateMutex);
     if (!g_transport || !g_transport->IsConnected() || !g_transport->IsHost()) return;
+    g_campaignSyncStatus = CampaignSyncStatus::NotSynced;
+    ++g_hangarRevision;
     Action act{};
     act.op = PendingOp::SendCampaignSaveHeader;
     act.campaignSaveHeaderMsg = msg;
     act.campaignSaveHeaderMsg.hdr = { MsgType::CampaignSaveHeader, 0, kProtocolVersion };
     g_pendingActions.push_back(act);
+}
+
+void MpSession::SendCampaignSaveSyncAck(CampaignSyncStatus status, uint32_t clientRevision, uint64_t clientHash) {
+    std::lock_guard<std::mutex> lock(g_stateMutex);
+    if (!g_transport || !g_transport->IsConnected() || g_transport->IsHost()) return;
+    Action act{};
+    act.op = PendingOp::SendCampaignSaveSyncAck;
+    act.campaignSaveSyncAckMsg.hdr = { MsgType::CampaignSaveSyncAck, 0, kProtocolVersion };
+    act.campaignSaveSyncAckMsg.status = status;
+    act.campaignSaveSyncAckMsg.clientRevision = clientRevision;
+    act.campaignSaveSyncAckMsg.clientHash = clientHash;
+    g_pendingActions.push_back(act);
+}
+
+void MpSession::SetLocalCampaignSyncStatus(CampaignSyncStatus status) {
+    std::lock_guard<std::mutex> lock(g_stateMutex);
+    if (g_campaignSyncStatus != status) {
+        g_campaignSyncStatus = status;
+        ++g_hangarRevision;
+    }
 }
 
 void MpSession::SendCampaignSaveBlob(uint32_t revision, const std::string& serializedSave) {
@@ -3982,9 +4062,12 @@ void MpSession::ResetEntityTrackingForNewLevel() {
 void MpSession::LeaveMatch() {
     std::lock_guard<std::mutex> lock(g_stateMutex);
     if (!g_arenaMode) return;
+    const bool alreadyEnded = g_arenaVictoryLogged;
     EndMatchLocked();
-    g_pendingActions.push_back({ PendingOp::SendMatchLeft });
-    MP_LOG_INFO("[MATCH] You left the match");
+    if (!alreadyEnded) {
+        g_pendingActions.push_back({ PendingOp::SendMatchLeft });
+        MP_LOG_INFO("[MATCH] You left the match");
+    }
 }
 
 bool MpSession::ConsumeMatchAborted() {
@@ -4035,6 +4118,7 @@ SessionSnapshot MpSession::GetSnapshot() {
         snap.hasRemoteFleet     = g_hasRemoteFleet;
         snap.customMode         = g_customMode;
         snap.selectedContractId = g_selectedContractId;
+        snap.campaignSyncStatus = g_campaignSyncStatus;
         snap.remotePlayerName   = g_remotePlayerName;
         snap.remoteVersion      = g_remoteVersion;
         snap.protocolMismatch   = g_protocolMismatch;

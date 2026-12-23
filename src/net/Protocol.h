@@ -92,6 +92,16 @@ enum class MsgType : uint8_t {
     PilotXpSync            = 36,
     PilotPerkSync          = 37,
     StationStockDelta      = 38,
+    CampaignSaveSyncAck    = 39,
+};
+
+enum class CampaignSyncStatus : uint8_t {
+    NotSynced         = 0,
+    Synced            = 1,
+    ClientNewer       = 2,
+    Conflict          = 3,
+    DifferentCampaign = 4,
+    Error             = 5,
 };
 
 enum class StanceKind : uint8_t {
@@ -406,6 +416,14 @@ struct MsgCampaignSpawnWave {
     char      contractId[48];
 };
 
+struct MsgCampaignSaveSyncAck {
+    MsgHeader          hdr;
+    CampaignSyncStatus status;
+    uint8_t            reserved[3];
+    uint32_t           clientRevision;
+    uint64_t           clientHash;
+};
+
 constexpr uint8_t kMaxPatrolWaypoints = 16;
 
 struct MsgRoundPatrolOrder {
@@ -482,6 +500,8 @@ static_assert(sizeof(MsgPilotPerkSync) == sizeof(MsgHeader) + 56,
 
 static_assert(sizeof(MsgCampaignSpawnWave) == sizeof(MsgHeader) + sizeof(uint32_t) + 48,
               "MsgCampaignSpawnWave packed layout");
+static_assert(sizeof(MsgCampaignSaveSyncAck) == sizeof(MsgHeader) + 16,
+              "MsgCampaignSaveSyncAck packed layout");
 
 static_assert(sizeof(MsgLaunchCustom) < 1024, "MsgLaunchCustom should stay compact");
 

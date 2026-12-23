@@ -35,6 +35,7 @@ std::wstring GetDefaultCampaignSavePath();
 LobbyCampaignSummary GetLobbyCampaignSummary();
 void SyncSaveToConnectedClient();
 bool IsInContractLevel();
+bool IsContractActive();
 void OnReturnedToMainMenu();
 
 /// Loads (or creates) a pair campaign save and launches the specified contract level.

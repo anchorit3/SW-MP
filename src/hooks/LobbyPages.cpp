@@ -132,7 +132,13 @@ bool IsCompatible(const SessionSnapshot& session) {
 }
 
 bool CanStart(const SessionSnapshot& session) {
-    return IsCompatible(session) && session.isHost && session.localReady && session.remoteReady;
+    if (!IsCompatible(session) || !session.isHost || !session.localReady || !session.remoteReady) {
+        return false;
+    }
+    if (IsCampaignPreset(session.customMode) && session.campaignSyncStatus != CampaignSyncStatus::Synced) {
+        return false;
+    }
+    return true;
 }
 
 void __cdecl OnHost(void*) {
@@ -305,6 +311,15 @@ std::string NextStep(const SessionSnapshot& session) {
         default:                                   return Tr(Text::HintEdit);
         }
     }
+    if (IsCampaignPreset(session.customMode) && session.campaignSyncStatus != CampaignSyncStatus::Synced) {
+        switch (session.campaignSyncStatus) {
+        case CampaignSyncStatus::DifferentCampaign: return Tr(Text::CampaignDifferentSave);
+        case CampaignSyncStatus::ClientNewer:       return Tr(Text::CampaignClientNewer);
+        case CampaignSyncStatus::Conflict:          return Tr(Text::CampaignConflict);
+        case CampaignSyncStatus::Error:             return Tr(Text::CampaignSyncError);
+        default:                                    return Tr(Text::CampaignSyncing);
+        }
+    }
     if (!session.localReady) return Tr(session.partnerLeftMatch ? Text::PartnerLeft : Text::NextReady);
     if (!session.remoteReady) return Tr(Text::NextWaitPartner);
     return Tr(session.isHost ? Text::NextStart : Text::NextWaitHost);
@@ -329,7 +344,10 @@ void ShowNavigation(const SessionSnapshot& session) {
         return;
     }
     g_view.next.SetCaption(Tr(CanStart(session) ? Text::Start : session.localReady ? Text::Cancel : Text::Ready));
-    g_view.next.SetEnabled(IsCompatible(session) && (session.localReady || !IsOverBudget(session)));
+    const bool campaignBlocked = IsCampaignPreset(session.customMode) &&
+                                 session.campaignSyncStatus != CampaignSyncStatus::Synced &&
+                                 !session.localReady;
+    g_view.next.SetEnabled(IsCompatible(session) && !campaignBlocked && (session.localReady || !IsOverBudget(session)));
 }
 
 void ShowRecentChat(const SessionSnapshot& session) {
@@ -523,7 +541,7 @@ void BindNewsPage(void* window) {
     static constexpr gui::ClickHandler kMissionHandlers[kMissions] = {&OnMission<0>, &OnMission<1>, &OnMission<2>};
     static constexpr Text kTitles[kMissions] = {Text::ModeCoop, Text::ModeDuel, Text::ModeCampaign};
     static constexpr Text kStories[kMissions] = {Text::MissionCoop, Text::MissionDuel, Text::MissionCampaign};
-    static constexpr const char* kImages[kMissions] = {"hatchet_pirate", "Hammerhead_pirate", "Mothership"};
+    static constexpr const char* kImages[kMissions] = {"hatchet_pirate", "Hammerhead_pirate", "mothership_icon"};
     for (size_t i = 0; i < kChatLines; ++i) {
         g_view.chat[i].Bind(gui::FindWidget(window, ("pChatLine" + std::to_string(i)).c_str()));
     }
