@@ -27,7 +27,9 @@ bool StartContract(const std::string& contractId, const std::wstring& savePath, 
 bool RequestRetreat();
 
 bool LoadOrCreateCampaignSave(const std::wstring& savePath, CoopCampaignSave& outSave);
-bool CommitPortCampaignSave(const std::wstring& savePath, CoopCampaignSave& save);
+bool CommitPortCampaignSave(const std::wstring& savePath,
+                            CoopCampaignSave& save,
+                            uint32_t expectedBaseRevision);
 
 /// Network callbacks invoked by MpSession on the game main thread.
 void OnRemoteCampaignSaveHeader(const MsgCampaignSaveHeader& hdr);

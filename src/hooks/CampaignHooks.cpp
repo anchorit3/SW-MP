@@ -1815,7 +1815,8 @@ bool StartContractInternal(const std::string& contractId,
     }
 
     CoopCampaignSave save{};
-    if (!LoadCoopCampaignFromFile(savePath, save)) {
+    const CampaignSaveLoadResult loadRes = LoadCoopCampaignFromFileEx(savePath, save);
+    if (loadRes == CampaignSaveLoadResult::NotFound) {
         if (!allowCreateStarter) {
             MP_LOG_ERROR("[CAMPAIGN] Refusing to create starter save on client for '%s' (missing %ls)",
                          contract->contractId.c_str(), savePath.c_str());
@@ -1827,6 +1828,10 @@ bool StartContractInternal(const std::string& contractId,
             return false;
         }
         MP_LOG_INFO("[CAMPAIGN] Created starter campaign save at %ls", savePath.c_str());
+    } else if (loadRes != CampaignSaveLoadResult::Ok) {
+        MP_LOG_ERROR("[CAMPAIGN] Refusing to overwrite unreadable/corrupt campaign save at %ls (err=%d)",
+                     savePath.c_str(), static_cast<int>(loadRes));
+        return false;
     }
 
     const bool hasDebt = (save.player1Debt > 0 || save.player2Debt > 0);
@@ -1953,8 +1958,14 @@ bool RequestRetreat() {
 
 bool LoadOrCreateCampaignSave(const std::wstring& savePath, CoopCampaignSave& outSave) {
     if (savePath.empty()) return false;
-    if (LoadCoopCampaignFromFile(savePath, outSave)) {
+    const CampaignSaveLoadResult res = LoadCoopCampaignFromFileEx(savePath, outSave);
+    if (res == CampaignSaveLoadResult::Ok) {
         return true;
+    }
+    if (res != CampaignSaveLoadResult::NotFound) {
+        MP_LOG_ERROR("[CAMPAIGN] Refusing to overwrite unreadable/corrupt campaign save at %ls (err=%d)",
+                     savePath.c_str(), static_cast<int>(res));
+        return false;
     }
     CoopCampaignSave starter = CreateStarterCampaignSave("coop_mvp_01", "Player1", "Player2");
     if (!SaveCoopCampaignToFile(savePath, starter)) {
@@ -1964,22 +1975,34 @@ bool LoadOrCreateCampaignSave(const std::wstring& savePath, CoopCampaignSave& ou
     return true;
 }
 
-bool CommitPortCampaignSave(const std::wstring& savePath, CoopCampaignSave& save) {
+bool CommitPortCampaignSave(const std::wstring& savePath,
+                            CoopCampaignSave& save,
+                            uint32_t expectedBaseRevision) {
     if (savePath.empty()) return false;
-    {
-        std::lock_guard<std::mutex> lock(g_mutex);
-        if (g_phase == ContractPhase::LoadingLevel ||
-            g_phase == ContractPhase::SpawningFleets ||
-            g_phase == ContractPhase::Active) {
-            return false;
-        }
-    }
-    save.lastSyncedRevision = save.revision;
-    if (!SaveCoopCampaignToFile(savePath, save)) {
+    if (MpSession::IsClientSyncActive()) {
+        MP_LOG_ERROR("[CAMPAIGN] Refusing CommitPortCampaignSave on client (Host owns campaign save)");
         return false;
     }
     {
         std::lock_guard<std::mutex> lock(g_mutex);
+        if (g_phase == ContractPhase::LoadingLevel ||
+            g_phase == ContractPhase::SpawningFleets ||
+            g_phase == ContractPhase::Active ||
+            (!g_activeIsHostSide && g_phase != ContractPhase::Idle)) {
+            return false;
+        }
+        if (!g_activeSavePath.empty() && g_activeSavePath == savePath &&
+            g_activeSave.revision > 0 && g_activeSave.revision != expectedBaseRevision) {
+            MP_LOG_ERROR("[CAMPAIGN] Refusing stale port save commit (baseRev=%u, activeRev=%u)",
+                         expectedBaseRevision, g_activeSave.revision);
+            return false;
+        }
+        save.lastSyncedRevision = (std::max)(save.lastSyncedRevision, save.revision);
+        if (!SaveCoopCampaignIfRevisionMatches(savePath, save, expectedBaseRevision)) {
+            MP_LOG_ERROR("[CAMPAIGN] Refusing port save commit due to revision mismatch or unreadable file (%ls, baseRev=%u)",
+                         savePath.c_str(), expectedBaseRevision);
+            return false;
+        }
         g_activeSave = save;
         g_activeSavePath = savePath;
     }

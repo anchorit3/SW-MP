@@ -464,6 +464,100 @@ int main() {
         assert(count04 == 1);
     }
 
+    // 12. PR #11 review regression tests: truncated v2, LoadEx, loan guards/return, CAS save
+    {
+        swmp::CoopCampaignSave v2 = swmp::CreateStarterCampaignSave("pr11_fixes", "P1", "P2");
+        v2.player1Fleet.credits = 50000;
+        v2.player2Fleet.credits = 50000;
+        assert(swmp::HireCampaignMercenary(v2, "merc_vesper", 1, ""));
+        const std::string fullV2 = swmp::SerializeCoopCampaignSave(v2);
+
+        const size_t mercPos = fullV2.find("<<<BEGIN_MERCENARY_POOL>>>");
+        assert(mercPos != std::string::npos);
+        swmp::CoopCampaignSave truncated{};
+        assert(!swmp::DeserializeCoopCampaignSave(fullV2.substr(0, mercPos), truncated));
+
+        const size_t loansPos = fullV2.find("<<<BEGIN_LOAN_LEDGER>>>");
+        assert(loansPos != std::string::npos);
+        assert(!swmp::DeserializeCoopCampaignSave(fullV2.substr(0, loansPos), truncated));
+
+        const std::wstring missingPath = L"test_nonexistent_pr11_save.save";
+        _wremove(missingPath.c_str());
+        assert(swmp::LoadCoopCampaignFromFileEx(missingPath, truncated) == swmp::CampaignSaveLoadResult::NotFound);
+
+        const std::wstring corruptPath = L"test_corrupt_pr11_save.save";
+        {
+            FILE* f = _wfopen(corruptPath.c_str(), L"wb");
+            assert(f != nullptr);
+            const char* junk = "[Campaign]\nschema=99\nrevision=1\n";
+            fwrite(junk, 1, strlen(junk), f);
+            fclose(f);
+        }
+        assert(swmp::LoadCoopCampaignFromFileEx(corruptPath, truncated) == swmp::CampaignSaveLoadResult::ParseError);
+        assert(!swmp::SaveCoopCampaignIfRevisionMatches(corruptPath, v2, 1));
+        assert(swmp::LoadCoopCampaignFromFileEx(corruptPath, truncated) == swmp::CampaignSaveLoadResult::ParseError);
+        _wremove(corruptPath.c_str());
+
+        const std::wstring casPath = L"test_cas_pr11_save.save";
+        _wremove(casPath.c_str());
+        swmp::CoopCampaignSave cas = swmp::CreateStarterCampaignSave("cas_test", "P1", "P2");
+        assert(swmp::SaveCoopCampaignIfRevisionMatches(casPath, cas, 0));
+        assert(swmp::LoadCoopCampaignFromFileEx(casPath, truncated) == swmp::CampaignSaveLoadResult::Ok);
+        assert(truncated.revision == 1);
+
+        swmp::CoopCampaignSave missionRev2 = cas;
+        missionRev2.revision = 2;
+        assert(swmp::SaveCoopCampaignToFile(casPath, missionRev2));
+
+        swmp::CoopCampaignSave stalePort = cas;
+        stalePort.revision = 2;
+        assert(!swmp::SaveCoopCampaignIfRevisionMatches(casPath, stalePort, 1));
+        assert(swmp::LoadCoopCampaignFromFileEx(casPath, truncated) == swmp::CampaignSaveLoadResult::Ok);
+        assert(truncated.revision == 2);
+
+        swmp::CoopCampaignSave freshPort = missionRev2;
+        freshPort.revision = 3;
+        assert(swmp::SaveCoopCampaignIfRevisionMatches(casPath, freshPort, 2));
+        assert(swmp::LoadCoopCampaignFromFileEx(casPath, truncated) == swmp::CampaignSaveLoadResult::Ok);
+        assert(truncated.revision == 3);
+        _wremove(casPath.c_str());
+
+        swmp::CoopCampaignSave ls = swmp::CreateStarterCampaignSave("loan_guards", "P1", "P2");
+        ls.player1Fleet.portStorage = { { "eagle_pl0", 1, true }, { "ac2", 3, false } };
+        ls.player2Fleet.portStorage.clear();
+
+        assert(swmp::LoanCampaignItem(ls, 1, 2, "eagle_pl0", true, 1) > 0);
+        const uint32_t revBeforeReLoan = ls.revision;
+        assert(swmp::LoanCampaignItem(ls, 2, 1, "eagle_pl0", true, 1) == 0);
+        assert(ls.revision == revBeforeReLoan);
+
+        swmp::LoanResolutionSummary vic1{};
+        swmp::ApplyContractVictory(ls, "coop_contract_01", 0, nullptr, nullptr, false, &vic1);
+        assert(vic1.returnedCount == 1 && vic1.lostCount == 0);
+        assert(ls.player1Fleet.portStorage.size() == 2);
+
+        ls.loanLedger.records.clear();
+        assert(swmp::LoanCampaignItem(ls, 1, 2, "eagle_pl0", true, 1) > 0);
+        assert(swmp::TransferCampaignItem(ls, 2, 1, "eagle_pl0", true, 1, true));
+        assert(!ls.loanLedger.records.back().active);
+        swmp::LoanResolutionSummary vic2{};
+        swmp::ApplyContractVictory(ls, "coop_contract_01", 0, nullptr, nullptr, false, &vic2);
+        assert(vic2.returnedCount == 0 && vic2.lostCount == 0);
+
+        ls.loanLedger.records.clear();
+        assert(swmp::LoanCampaignItem(ls, 1, 2, "ac2", false, 3) > 0);
+        assert(swmp::TransferCampaignItem(ls, 2, 1, "ac2", false, 1, true));
+        assert(ls.loanLedger.records.back().active && ls.loanLedger.records.back().count == 2);
+        swmp::LoanResolutionSummary vic3{};
+        swmp::ApplyContractVictory(ls, "coop_contract_01", 0, nullptr, nullptr, false, &vic3);
+        assert(vic3.returnedCount == 2 && vic3.lostCount == 0);
+        int32_t p1Ac2 = 0;
+        for (const auto& it : ls.player1Fleet.portStorage) {
+            if (!it.isShip && it.name == "ac2") p1Ac2 += it.count;
+        }
+        assert(p1Ac2 == 3);
+    }
+
     _wremove(tmpPath.c_str());
     std::printf("[PASS] test_coop_campaign_save: all assertions passed (%zu bytes serialized)\n", serialized.size());
     return 0;

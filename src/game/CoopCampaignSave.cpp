@@ -527,7 +527,9 @@ bool DeserializeCoopCampaignSave(const std::string& text, CoopCampaignSave& outS
     if (!DeserializeFleetProfile(fleet1Text, tmp.player1Fleet)) return false;
     if (!DeserializeFleetProfile(fleet2Text, tmp.player2Fleet)) return false;
 
-    if (HasAnyBlockTag(text, kBeginMercPool, kEndMercPool)) {
+    const bool requireV2Blocks = (tmp.schemaVersion >= 2u);
+
+    if (requireV2Blocks || HasAnyBlockTag(text, kBeginMercPool, kEndMercPool)) {
         bool foundMerc = false;
         const std::string mercText = ExtractBlock(text, kBeginMercPool, kEndMercPool, foundMerc);
         if (!foundMerc || !DeserializeMercenaryPool(mercText, tmp.mercenaryPool)) return false;
@@ -535,7 +537,7 @@ bool DeserializeCoopCampaignSave(const std::string& text, CoopCampaignSave& outS
         tmp.mercenaryPool = CreateDefaultMercenaryPool();
     }
 
-    if (HasAnyBlockTag(text, kBeginLoans, kEndLoans)) {
+    if (requireV2Blocks || HasAnyBlockTag(text, kBeginLoans, kEndLoans)) {
         bool foundLoans = false;
         const std::string loansText = ExtractBlock(text, kBeginLoans, kEndLoans, foundLoans);
         if (!foundLoans || !DeserializeLoanLedger(loansText, tmp.loanLedger)) return false;
@@ -543,7 +545,7 @@ bool DeserializeCoopCampaignSave(const std::string& text, CoopCampaignSave& outS
         tmp.loanLedger = LoanLedger{};
     }
 
-    if (HasAnyBlockTag(text, kBeginMail, kEndMail)) {
+    if (requireV2Blocks || HasAnyBlockTag(text, kBeginMail, kEndMail)) {
         bool foundMail = false;
         const std::string mailText = ExtractBlock(text, kBeginMail, kEndMail, foundMail);
         if (!foundMail || !DeserializeContractMailState(mailText, tmp.mailInbox)) return false;
@@ -606,13 +608,54 @@ bool SaveCoopCampaignToFile(const std::wstring& path, const CoopCampaignSave& sa
     return true;
 }
 
-bool LoadCoopCampaignFromFile(const std::wstring& path, CoopCampaignSave& outSave) {
-    if (path.empty()) return false;
+bool SaveCoopCampaignIfRevisionMatches(const std::wstring& path,
+                                       const CoopCampaignSave& save,
+                                       uint32_t expectedDiskRevision) {
+    if (path.empty() || save.revision == 0) return false;
+    if (expectedDiskRevision > 0 && save.revision < expectedDiskRevision) return false;
+
+    CoopCampaignSave onDisk{};
+    const CampaignSaveLoadResult res = LoadCoopCampaignFromFileEx(path, onDisk);
+    if (res == CampaignSaveLoadResult::Ok) {
+        if (expectedDiskRevision == 0 || onDisk.revision != expectedDiskRevision) {
+            return false;
+        }
+    } else if (res == CampaignSaveLoadResult::NotFound) {
+        if (expectedDiskRevision != 0) {
+            return false;
+        }
+    } else {
+        return false;
+    }
+
+    return SaveCoopCampaignToFile(path, save);
+}
+
+CampaignSaveLoadResult LoadCoopCampaignFromFileEx(const std::wstring& path, CoopCampaignSave& outSave) {
+    if (path.empty()) return CampaignSaveLoadResult::IoError;
+    const DWORD attrs = GetFileAttributesW(path.c_str());
+    if (attrs == INVALID_FILE_ATTRIBUTES) {
+        const DWORD err = GetLastError();
+        if (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND) {
+            return CampaignSaveLoadResult::NotFound;
+        }
+        return CampaignSaveLoadResult::IoError;
+    }
+    if ((attrs & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+        return CampaignSaveLoadResult::IoError;
+    }
     std::ifstream ifs(path, std::ios::binary);
-    if (!ifs.is_open()) return false;
+    if (!ifs.is_open()) return CampaignSaveLoadResult::IoError;
     std::ostringstream oss;
     oss << ifs.rdbuf();
-    return DeserializeCoopCampaignSave(oss.str(), outSave);
+    if (ifs.bad()) return CampaignSaveLoadResult::IoError;
+    return DeserializeCoopCampaignSave(oss.str(), outSave)
+        ? CampaignSaveLoadResult::Ok
+        : CampaignSaveLoadResult::ParseError;
+}
+
+bool LoadCoopCampaignFromFile(const std::wstring& path, CoopCampaignSave& outSave) {
+    return LoadCoopCampaignFromFileEx(path, outSave) == CampaignSaveLoadResult::Ok;
 }
 
 bool HasCompletedContract(const CoopCampaignSave& save, const std::string& contractId) {
@@ -933,6 +976,20 @@ bool TransferCampaignItem(CoopCampaignSave& save,
     if (!fromFleet || !toFleet) return false;
     if (!TransferItemBetweenPlayers(*fromFleet, *toFleet, itemName, isShip, count, fromPortStorage)) {
         return false;
+    }
+    int32_t remaining = count;
+    for (auto& rec : save.loanLedger.records) {
+        if (remaining <= 0) break;
+        if (rec.active && rec.ownerPlayer == toPlayer && rec.borrowerPlayer == fromPlayer &&
+            rec.isShip == isShip && EqualsIgnoreCase(rec.itemName, itemName)) {
+            if (rec.count <= remaining) {
+                remaining -= rec.count;
+                rec.active = false;
+            } else {
+                rec.count -= remaining;
+                remaining = 0;
+            }
+        }
     }
     ++fromFleet->revision;
     ++toFleet->revision;

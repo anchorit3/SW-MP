@@ -400,6 +400,20 @@ uint32_t LoanItemForNextMission(LoanLedger& ledger,
     if (!IsValidPlayer(ownerPlayer) || !IsValidPlayer(borrowerPlayer) || ownerPlayer == borrowerPlayer) {
         return 0;
     }
+    if (count <= 0 || itemName.empty()) {
+        return 0;
+    }
+    const int64_t inPort = CountAvailableInStorage(ownerFleet.portStorage, itemName, isShip);
+    int64_t activelyBorrowed = 0;
+    for (const auto& rec : ledger.records) {
+        if (rec.active && rec.borrowerPlayer == ownerPlayer &&
+            rec.isShip == isShip && EqualsIgnoreCase(rec.itemName, itemName) && rec.count > 0) {
+            activelyBorrowed += rec.count;
+        }
+    }
+    if (inPort - activelyBorrowed < static_cast<int64_t>(count)) {
+        return 0;
+    }
     if (ledger.nextLoanId == 0) {
         ledger.nextLoanId = 1;
     }

@@ -63,8 +63,21 @@ CampaignSyncDecision ResolveCampaignSaveSync(uint32_t localRev,
                                              uint32_t remoteLastSynced,
                                              uint64_t remoteHash);
 
+enum class CampaignSaveLoadResult : uint8_t {
+    Ok = 0,
+    NotFound = 1,
+    IoError = 2,
+    ParseError = 3,
+};
+
 /// Atomically writes a serialized CoopCampaignSave to disk (<path>.tmp -> MoveFileExW).
 bool SaveCoopCampaignToFile(const std::wstring& path, const CoopCampaignSave& save);
+
+bool SaveCoopCampaignIfRevisionMatches(const std::wstring& path,
+                                       const CoopCampaignSave& save,
+                                       uint32_t expectedDiskRevision);
+
+CampaignSaveLoadResult LoadCoopCampaignFromFileEx(const std::wstring& path, CoopCampaignSave& outSave);
 
 /// Reads and parses a CoopCampaignSave from disk.
 bool LoadCoopCampaignFromFile(const std::wstring& path, CoopCampaignSave& outSave);
