@@ -5,7 +5,7 @@
 # Usage:
 #   scripts/run_linux.sh
 #
-# Overrides: STEAM_ROOT, GAME_DIR, PROTON_DIR, APPID, PROTON_LOG
+# Overrides: STEAM_ROOT, GAME_DIR, COMPATDATA, PROTON_DIR, APPID, PROTON_LOG
 
 set -euo pipefail
 
@@ -65,7 +65,7 @@ if [[ -z "$PROTON" ]]; then
 fi
 
 # --- Steam prefix (shared with the game's Steam entry) ----------------------
-COMPATDATA="$STEAM_DIR/steamapps/compatdata/$APPID"
+COMPATDATA="${COMPATDATA:-$STEAM_DIR/steamapps/compatdata/$APPID}"
 PFX="$COMPATDATA/pfx"
 mkdir -p "$COMPATDATA"
 

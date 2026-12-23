@@ -14,7 +14,7 @@ Star Wolves (2004) 2-player multiplayer mod: `sw_mp.dll` (x86, injected into the
 
 - `scripts/build_dll_linux.sh [--deploy]`: `sw_mp.dll` with clang-cl + xwin (SDK 10.0.22621 in `~/.cache/xwin`, toolchain `scripts/toolchain-clang-cl.cmake`). MinGW clang cannot compile the MSVC `__try/__except` code.
 - `scripts/build_linux.sh`: `sw_mp_starter.exe` with MinGW GCC, deploys it and `mod_data/` to the game folder.
-- `scripts/run_linux.sh`: runs the starter in the game's Proton prefix (App ID 46270). Two-instance test: run it twice, about 25 s apart. Starting the game from Steam does not load the mod.
+- `scripts/run_linux.sh`: runs the starter in the game's Proton prefix (App ID 46270). Two windows for testing the lobby by hand: `scripts/run_two_lobby.sh` (`--build`, `--stop`), on separate copies of the game. Starting the game from Steam does not load the mod.
 - Windows: `scripts\build.bat`, `scripts\deploy.bat`.
 - `sw_dx11.ini` needs `Backend=DX11` and `BorderlessWindowed=0`, otherwise the game freezes on focus. The renderer is the sibling repo `../StarWolvesDX11`, read-only unless asked.
 - `run_linux.sh` puts 32-bit libpulse/alsa/udev on `LD_LIBRARY_PATH`; without them the game crashes on a null sound object.
