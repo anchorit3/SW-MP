@@ -312,3 +312,15 @@ Out of **340** extracted global/method bindings:
 ## Flight Helpers Note
 
 - **`0x00550010`** is `Flight::IsVisibleForSide(const char* sideName)` (NOT `Flight::SetFormation`). The mistaken `kAddrFlightSetFormation` call in `ApplyRemoteFlightGroupSEH` was removed in PR #23.
+
+---
+
+## Screen Stack, `GameWindow2` & In-Game Log
+
+- **`GetInterfaceManager`**: `0x00461170` (returns `g_Root->+0x04`; asserts if `g_Root` or `g_Root+0x04` is null, so callers in hooks read `g_Root+0x04` directly with null checks).
+- **`InterfaceManager::OutputToScreenLog(const char* textCp1250, float duration)`**: **`0x004F0D30`** (`__thiscall`, `this = InterfaceManager*`). Calls `ScreenList::FindById(0x0F)` at `this + 0x8C`; safely returns if `GameWindow2` is not active.
+- **`ScreenList::FindById(int32_t id)`**: **`0x00478D50`** (`__thiscall`, `this = InterfaceManager + 0x8C`).
+- **`GameWindow2::OutputToScreenLog(const char* textCp1250, float duration)`**: **`0x0051EA70`** (`__thiscall`, `this = GameWindow2*`). Dispatches to `[this + 0x50]` (`GUIScreenLog`) and logs into player game log (`txtGameLog` / `pGameLog`).
+- **`GameWindow2`**: screen ID **`0x0F`**, vtable **`0x0065A060`**, ctor **`0x0051E320`**.
+  - Base screen vtable (`0x0064C3F8`) slot **`+0x30`** (slot 12) controls whether pushing a screen hides/pauses the underlying screen (`0x005939F0` returns `1`); slot **`+0x34`** (slot 13) controls whether popping re-opens the underlying screen (`GameWindow2::SetVisible(1)` increments pause refcount via `0x0048FCF0`). Both are overridden to return `0` on `MissionChatWindow` (`0x1D`) so the in-mission chat overlay stays non-blocking and never triggers pause refcount drift.
+

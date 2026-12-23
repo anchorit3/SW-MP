@@ -32,6 +32,7 @@ constexpr DWORD     kSw1SizeOfImage  = 0x00312000;
 constexpr uintptr_t kAddrGlobalRoot     = 0x006DA200;
 constexpr uintptr_t kAddrLuaState       = 0x006D9AD4;
 constexpr uintptr_t kAddrSetPause       = 0x0048FC00; // WorldManager::SetPause(int mode)
+constexpr uintptr_t kAddrOutputToScreenLog = 0x004F0D30; // InterfaceManager::OutputToScreenLog(const char* text, float duration)
 constexpr uintptr_t kAddrStartLevel     = 0x00490090; // WorldManager::StartLevel(const char* level, int flag)
 constexpr uintptr_t kAddrMainTick       = 0x00490270; // GameApp::MainTick()
 constexpr uintptr_t kAddrPushScreen     = 0x004791B0; // UIScreenStack::PushScreen(int screenId, int flag)
@@ -1884,6 +1885,14 @@ int __fastcall Hook_SetState(void* ecx, void*, int32_t state) {
         state = kStateMainMenu;
     }
     if (state == kStateMainMenu) {
+        lobby::CloseMissionChatIfOpen();
+        g_baseHangarOpen.store(false, std::memory_order_release);
+        g_dockedAtShopStation.store(false, std::memory_order_release);
+        g_dockPromptActive.store(false, std::memory_order_release);
+        g_dockPromptSuppressedUntilExit.store(false, std::memory_order_release);
+        g_activeBaseWindow2 = nullptr;
+        g_matchEndDialogShown.store(false, std::memory_order_release);
+        g_pendingDockAction.store(0, std::memory_order_release);
         MpHooks::RestorePauseHudLabels();
     }
     if (state == kStateMainMenu && !g_autoBootEnabled && g_emptyArenaMapLoaded.load(std::memory_order_acquire)) {
@@ -1912,6 +1921,7 @@ int __fastcall Hook_MainTick(void* ecx, void*) {
     const bool matchClosed = g_returnToLobbyRequested.exchange(false, std::memory_order_acq_rel);
     if ((matchAborted || matchClosed) && !g_autoBootEnabled &&
         g_emptyArenaMapLoaded.load(std::memory_order_acquire)) {
+        lobby::CloseMissionChatIfOpen();
         if (void* worldManager = ResolveWorldManager()) {
             Hook_SetState(static_cast<uint8_t*>(worldManager) + 0x11C, nullptr, kStateMainMenu);
         }
@@ -3564,6 +3574,34 @@ bool MpHooks::ApplyRemotePause(int32_t mode, const char* actorName) {
     g_origSetPause(wm, mode);
     g_applyingRemotePause = false;
     return true;
+}
+
+static void OutputToScreenLogSEH(const char* cp1250, float durationSec) {
+    if (!cp1250 || !cp1250[0]) return;
+    __try {
+        void* root = *reinterpret_cast<void* const*>(kAddrGlobalRoot);
+        if (!root) return;
+        void* iface = *reinterpret_cast<void* const*>(static_cast<const uint8_t*>(root) + 4);
+        if (!iface) return;
+        using FnOutputToScreenLog = void(__thiscall*)(void*, const char*, float);
+        reinterpret_cast<FnOutputToScreenLog>(kAddrOutputToScreenLog)(iface, cp1250, durationSec);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+}
+
+void MpHooks::ShowInGameMessage(const std::string& utf8Text, float durationSec) {
+    if (utf8Text.empty()) return;
+    std::string clean = utf8Text;
+    std::replace(clean.begin(), clean.end(), '|', '/');
+    const size_t first = clean.find_first_not_of(" \t\r\n");
+    if (first == std::string::npos) return;
+    const size_t last = clean.find_last_not_of(" \t\r\n");
+    clean = clean.substr(first, last - first + 1);
+    if (clean.empty()) return;
+    const std::string cp1250 = Utf8ToCp1250(clean);
+    if (!cp1250.empty()) {
+        OutputToScreenLogSEH(cp1250.c_str(), durationSec);
+    }
 }
 
 void MpHooks::RestorePauseHudLabels() {

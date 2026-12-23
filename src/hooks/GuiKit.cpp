@@ -363,6 +363,20 @@ void CloseTopScreen() {
     }
 }
 
+int32_t TopScreenId() {
+    __try {
+        void* stack = ScreenStack();
+        if (!stack) return -1;
+        void* topNode = Field<void*>(stack, 0x04);
+        if (!topNode) return -1;
+        void* screen = *static_cast<void**>(topNode);
+        if (!screen) return -1;
+        return Field<int32_t>(screen, 0x24);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return -1;
+    }
+}
+
 std::string Localize(const std::string& key) {
     std::string upper = key;
     std::transform(upper.begin(), upper.end(), upper.begin(),
