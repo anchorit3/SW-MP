@@ -1153,7 +1153,8 @@ void HandlePacket(uint32_t peerId, const std::vector<uint8_t>& payload) {
             MsgPilotPerkSync pk{};
             std::memcpy(&pk, payload.data(), sizeof(pk));
             pk.perkName[sizeof(pk.perkName) - 1] = '\0';
-            if (pk.perkName[0] != '\0' && (pk.isActive == 0u || pk.isActive == 1u)) {
+            if (pk.perkName[0] != '\0' && (pk.isActive == 0u || pk.isActive == 1u) &&
+                (pk.isUnlearn == 0u || pk.isUnlearn == 1u)) {
                 if (g_transport->IsHost()) {
                     if (!g_arenaMode || IsFleet2NetId(pk.shipId)) {
                         g_pendingRemotePilotPerks.push_back(pk);
@@ -2881,20 +2882,37 @@ void MpSession::TickOnGameThread() {
         for (const auto& pk : pendingPilotPerks) {
             auto shipIt = entityMap.find(pk.shipId);
             if (shipIt == entityMap.end()) continue;
-            if (FleetTransfer::GrantShipPilotPerk(shipIt->second, pk.perkName, pk.isActive != 0u)) {
+            bool ok = false;
+            if (pk.isUnlearn != 0u) {
+                ok = FleetTransfer::UnlearnShipPilotPerk(shipIt->second, pk.perkName, isHost ? -1 : 0);
+            } else if (isHost) {
+                ok = FleetTransfer::LearnShipPilotPerk(shipIt->second, pk.perkName);
+            } else {
+                ok = FleetTransfer::GrantShipPilotPerk(shipIt->second, pk.perkName, pk.isActive != 0u);
+            }
+            if (ok) {
                 SeenPilotPerks& seen = g_seenPilotPerks[pk.shipId];
-                if (pk.isActive != 0u) {
-                    seen.active.insert(pk.perkName);
+                auto& targetSet = (pk.isActive != 0u) ? seen.active : seen.passive;
+                if (pk.isUnlearn != 0u) {
+                    targetSet.erase(pk.perkName);
                 } else {
-                    seen.passive.insert(pk.perkName);
+                    targetSet.insert(pk.perkName);
                 }
-                MP_LOG_INFO("[PILOT] %s applied %s perk '%s' to ship #%u",
+                MP_LOG_INFO("[PILOT] %s %s %s perk '%s' on ship #%u",
                             isHost ? "Host" : "Client",
+                            pk.isUnlearn ? "unlearned" : "applied",
                             pk.isActive ? "active" : "passive",
                             pk.perkName, pk.shipId);
-                if (isHost && pk.isActive != 0u) {
-                    g_lastCombatHudSyncMs.store(0, std::memory_order_release);
+                if (isHost) {
+                    g_lastPilotProgressSyncMs = 0;
+                    if (pk.isActive != 0u) {
+                        g_lastCombatHudSyncMs.store(0, std::memory_order_release);
+                    }
                 }
+            } else if (isHost) {
+                MP_LOG_INFO("[PILOT] Host rejected %s perk '%s' on ship #%u",
+                            pk.isUnlearn ? "unlearn" : "learn",
+                            pk.perkName, pk.shipId);
             }
         }
     }
@@ -2936,6 +2954,38 @@ void MpSession::TickOnGameThread() {
                         for (const auto& a : activePerks) seen.active.insert(a);
                         seen.initialized = true;
                     } else {
+                        std::unordered_set<std::string> curPassive(passivePerks.begin(), passivePerks.end());
+                        std::unordered_set<std::string> curActive(activePerks.begin(), activePerks.end());
+                        for (auto it = seen.passive.begin(); it != seen.passive.end(); ) {
+                            if (curPassive.find(*it) == curPassive.end()) {
+                                Action act{};
+                                act.op = PendingOp::SendPilotPerk;
+                                act.pilotPerkMsg.hdr = { MsgType::PilotPerkSync, 0, kProtocolVersion };
+                                act.pilotPerkMsg.shipId = shipId;
+                                act.pilotPerkMsg.isActive = 0u;
+                                act.pilotPerkMsg.isUnlearn = 1u;
+                                CopyStr(act.pilotPerkMsg.perkName, sizeof(act.pilotPerkMsg.perkName), *it);
+                                pilotActs.push_back(act);
+                                it = seen.passive.erase(it);
+                            } else {
+                                ++it;
+                            }
+                        }
+                        for (auto it = seen.active.begin(); it != seen.active.end(); ) {
+                            if (curActive.find(*it) == curActive.end()) {
+                                Action act{};
+                                act.op = PendingOp::SendPilotPerk;
+                                act.pilotPerkMsg.hdr = { MsgType::PilotPerkSync, 0, kProtocolVersion };
+                                act.pilotPerkMsg.shipId = shipId;
+                                act.pilotPerkMsg.isActive = 1u;
+                                act.pilotPerkMsg.isUnlearn = 1u;
+                                CopyStr(act.pilotPerkMsg.perkName, sizeof(act.pilotPerkMsg.perkName), *it);
+                                pilotActs.push_back(act);
+                                it = seen.active.erase(it);
+                            } else {
+                                ++it;
+                            }
+                        }
                         for (const auto& p : passivePerks) {
                             if (seen.passive.insert(p).second) {
                                 Action act{};
@@ -2943,6 +2993,7 @@ void MpSession::TickOnGameThread() {
                                 act.pilotPerkMsg.hdr = { MsgType::PilotPerkSync, 0, kProtocolVersion };
                                 act.pilotPerkMsg.shipId = shipId;
                                 act.pilotPerkMsg.isActive = 0u;
+                                act.pilotPerkMsg.isUnlearn = 0u;
                                 CopyStr(act.pilotPerkMsg.perkName, sizeof(act.pilotPerkMsg.perkName), p);
                                 pilotActs.push_back(act);
                             }
@@ -2954,6 +3005,7 @@ void MpSession::TickOnGameThread() {
                                 act.pilotPerkMsg.hdr = { MsgType::PilotPerkSync, 0, kProtocolVersion };
                                 act.pilotPerkMsg.shipId = shipId;
                                 act.pilotPerkMsg.isActive = 1u;
+                                act.pilotPerkMsg.isUnlearn = 0u;
                                 CopyStr(act.pilotPerkMsg.perkName, sizeof(act.pilotPerkMsg.perkName), a);
                                 pilotActs.push_back(act);
                             }

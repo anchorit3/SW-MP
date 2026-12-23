@@ -431,7 +431,8 @@ struct MsgPilotPerkSync {
     MsgHeader hdr;
     uint32_t  shipId;
     uint8_t   isActive;
-    uint8_t   reserved[3];
+    uint8_t   isUnlearn;
+    uint8_t   reserved[2];
     char      perkName[48];
 };
 
