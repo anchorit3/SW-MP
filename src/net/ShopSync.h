@@ -80,6 +80,36 @@ inline std::vector<StationStockDelta> ComputeStationStockDelta(
     return deltas;
 }
 
+inline void ApplyDeltaToStockSnapshot(std::vector<StationStockItem>& snapshot,
+                                      const std::vector<StationStockDelta>& appliedDeltas) {
+    if (appliedDeltas.empty()) return;
+    using Key = std::pair<bool, std::string>;
+    struct Agg {
+        std::string displayName;
+        int32_t     count = 0;
+    };
+    std::map<Key, Agg> agg;
+    for (const auto& item : snapshot) {
+        if (item.name.empty() || item.unitCount <= 0) continue;
+        auto& entry = agg[{ item.isShip, ShopLowerKey(item.name) }];
+        if (entry.displayName.empty()) entry.displayName = item.name;
+        entry.count += item.unitCount;
+    }
+    for (const auto& d : appliedDeltas) {
+        if (d.name.empty() || d.countDelta == 0) continue;
+        auto& entry = agg[{ d.isShip, ShopLowerKey(d.name) }];
+        if (entry.displayName.empty()) entry.displayName = d.name;
+        entry.count = (std::max)(0, entry.count + d.countDelta);
+    }
+    snapshot.clear();
+    snapshot.reserve(agg.size());
+    for (const auto& [key, entry] : agg) {
+        if (entry.count > 0) {
+            snapshot.push_back({ entry.displayName, entry.count, key.first });
+        }
+    }
+}
+
 inline std::vector<HangarReconcileAction> ReconcileHangarNetIds(
     uint32_t baseNetId,
     const std::vector<HangarShipRecord>& ships,

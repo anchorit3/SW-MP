@@ -185,7 +185,6 @@ std::vector<std::string> g_rxSaveChunks;
 std::vector<bool> g_rxSaveHave;
 std::atomic<bool> g_pendingSendLocalLoadouts{false};
 std::atomic<bool> g_pendingSendShopStockDeltas{false};
-std::unordered_set<uint32_t> g_lastSentLocalActiveFighters;
 int32_t g_pendingGameCreditDelta = 0;
 std::unordered_set<uint32_t> g_hostSeenAliveIds;
 std::unordered_set<uint32_t> g_destroyedNetIds;
@@ -364,7 +363,6 @@ void ResetCombatStateLocked() {
     EscapePodHooks::ResetState();
     g_pendingSendLocalLoadouts.store(false, std::memory_order_release);
     g_pendingSendShopStockDeltas.store(false, std::memory_order_release);
-    g_lastSentLocalActiveFighters.clear();
     g_pendingGameCreditDelta = 0;
     MpHooks::ResetDockingStationState();
     g_hostSeenAliveIds.clear();
@@ -3169,11 +3167,9 @@ void MpSession::TickOnGameThread() {
             MpHooks::ReconcileLocalHangarShips(isHost);
             const uint32_t baseNet = isHost ? 1001u : 2001u;
             std::unordered_set<uint32_t> activeNow;
-            std::unordered_set<uint32_t> prevActive;
             std::unordered_set<uint32_t> destroyedCopy;
             {
                 std::lock_guard<std::mutex> lock(g_stateMutex);
-                prevActive = g_lastSentLocalActiveFighters;
                 destroyedCopy = g_destroyedNetIds;
             }
             std::vector<Action> loadoutActs;
@@ -3183,9 +3179,7 @@ void MpSession::TickOnGameThread() {
                 bool isDocked = false;
                 std::vector<std::string> mods;
                 if (!MpHooks::CollectShipLoadout(netId, hull, pilotId, isDocked, mods)) {
-                    if (netId > baseNet &&
-                        prevActive.find(netId) != prevActive.end() &&
-                        destroyedCopy.find(netId) == destroyedCopy.end()) {
+                    if (netId > baseNet && destroyedCopy.find(netId) == destroyedCopy.end()) {
                         Action remAct{};
                         remAct.op = PendingOp::SendShipLoadout;
                         remAct.loadoutMsg.hdr = { MsgType::ShipLoadoutSync, 0, kProtocolVersion };
@@ -3214,7 +3208,11 @@ void MpSession::TickOnGameThread() {
             }
             {
                 std::lock_guard<std::mutex> lock(g_stateMutex);
-                g_lastSentLocalActiveFighters = std::move(activeNow);
+                for (uint32_t netId : activeNow) {
+                    g_destroyedNetIds.erase(netId);
+                    g_lastSentCombatHud.erase(netId);
+                    g_lastSentPilotXp.erase(netId);
+                }
                 for (const auto& act : loadoutActs) {
                     g_pendingActions.push_back(act);
                 }

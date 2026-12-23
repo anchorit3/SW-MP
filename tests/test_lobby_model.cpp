@@ -426,6 +426,15 @@ void ShopAndHangarSyncLogic() {
     assert(deltas[1].name == "PC1" && deltas[1].countDelta == 1 && !deltas[1].isShip);
     assert(deltas[2].name == "Excalibur_pl0" && deltas[2].countDelta == -1 && deltas[2].isShip);
 
+    std::vector<StationStockItem> rebased = before;
+    ApplyDeltaToStockSnapshot(rebased, { { "hc1", -1, false }, { "CG1", -1, false }, { "Excalibur_pl0", -2, true } });
+    const auto afterConcurrent = ComputeStationStockDelta(rebased, {
+        { "CG1", 4, false },
+        { "SRM1", 12, false },
+    });
+    assert(afterConcurrent.size() == 1);
+    assert(afterConcurrent[0].name == "CG1" && afterConcurrent[0].countDelta == -1 && !afterConcurrent[0].isShip);
+
     std::unordered_map<std::string, uint32_t> pilotToNetId = {
         { "ace", 1002u },
         { "corsair", 1003u },
