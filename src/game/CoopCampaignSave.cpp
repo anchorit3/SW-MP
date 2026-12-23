@@ -220,15 +220,6 @@ void MergeExportedFleet(FleetProfile& dst, const FleetProfile& src, int32_t rewa
 }
 
 void MergeSurvivingPilotsOnly(FleetProfile& dst, const FleetProfile& src) {
-    if (IsValidXmlHullName(src.mothershipHull)) {
-        dst.mothershipHull = src.mothershipHull;
-    }
-    if (!src.mothershipModules.empty()) {
-        dst.mothershipModules = src.mothershipModules;
-    }
-    if (src.credits >= 0 && src.credits < dst.credits) {
-        dst.credits = src.credits;
-    }
     for (const auto& sp : src.pilots) {
         if (sp.pilotId.empty()) continue;
         for (auto& dp : dst.pilots) {
@@ -236,13 +227,9 @@ void MergeSurvivingPilotsOnly(FleetProfile& dst, const FleetProfile& src) {
             if (dp.dead) break;
             dp.docked = sp.docked;
             dp.isMothershipPilot = sp.isMothershipPilot || dp.isMothershipPilot;
-            if (IsValidXmlHullName(sp.shipHull)) {
-                dp.shipHull = sp.shipHull;
-            }
             if (sp.experience > dp.experience) {
                 dp.experience = sp.experience;
             }
-            dp.mountedModules = sp.mountedModules;
             for (const auto& pk : sp.passivePerks) {
                 bool has = false;
                 for (const auto& existing : dp.passivePerks) {
@@ -274,14 +261,18 @@ bool TryFindModuleCatalogCost(const ModuleSpec* table, size_t count, const std::
 
 int64_t LookupModuleCostForRebuild(const std::string& xmlName) {
     if (xmlName.empty()) return 0;
-    size_t n = 0;
+    auto scan = [&](const ModuleSpec* (*getter)(size_t&), int64_t& outCost) -> bool {
+        size_t count = 0;
+        const ModuleSpec* table = getter(count);
+        return TryFindModuleCatalogCost(table, count, xmlName, outCost);
+    };
     int64_t cost = 0;
-    if (TryFindModuleCatalogCost(GetTurretCatalog(n), n, xmlName, cost)) return cost;
-    if (TryFindModuleCatalogCost(GetBaseSystemCatalog(n), n, xmlName, cost)) return cost;
-    if (TryFindModuleCatalogCost(GetBigGunCatalog(n), n, xmlName, cost)) return cost;
-    if (TryFindModuleCatalogCost(GetSmallGunCatalog(n), n, xmlName, cost)) return cost;
-    if (TryFindModuleCatalogCost(GetRocketCatalog(n), n, xmlName, cost)) return cost;
-    if (TryFindModuleCatalogCost(GetFighterSystemCatalog(n), n, xmlName, cost)) return cost;
+    if (scan(&GetTurretCatalog, cost)) return cost;
+    if (scan(&GetBaseSystemCatalog, cost)) return cost;
+    if (scan(&GetBigGunCatalog, cost)) return cost;
+    if (scan(&GetSmallGunCatalog, cost)) return cost;
+    if (scan(&GetRocketCatalog, cost)) return cost;
+    if (scan(&GetFighterSystemCatalog, cost)) return cost;
     return 10000;
 }
 

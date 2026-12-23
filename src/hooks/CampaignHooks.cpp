@@ -1191,6 +1191,27 @@ void CompleteActiveContractDefeat(bool p1BaseDestroyed, bool p2BaseDestroyed, bo
     for (const auto& pod : livePods) {
         input.driftingPods.push_back(DriftingPodRecord{ pod.ownerTeam, pod.pilotId });
     }
+    auto addDyingFightersAsLostPods = [&](const FleetProfile& fleet, uint8_t team) {
+        for (const auto& p : fleet.pilots) {
+            if (p.dead || p.isMothershipPilot || p.pilotId.empty()) continue;
+            bool alreadyListed = false;
+            for (const auto& rec : input.driftingPods) {
+                if (rec.ownerTeam == team && EqualsIgnoreCase(rec.pilotId.c_str(), p.pilotId.c_str())) {
+                    alreadyListed = true;
+                    break;
+                }
+            }
+            if (alreadyListed) continue;
+            void* ship = FindShipAndPilotByIdSEH(p.pilotId.c_str(), nullptr);
+            if (ship && !IsCarcassAliveAndNotDyingSEH(ship)) {
+                input.driftingPods.push_back(DriftingPodRecord{ team, p.pilotId });
+                MP_LOG_INFO("[CAMPAIGN] Pilot '%s' (team %u) fighter dying on defeat -> counted as lost pod",
+                            p.pilotId.c_str(), static_cast<unsigned>(team));
+            }
+        }
+    };
+    addDyingFightersAsLostPods(saveSnap.player1Fleet, 1u);
+    addDyingFightersAsLostPods(saveSnap.player2Fleet, 2u);
 
     void* ms1 = FindCarcassByExactNameSEH("MP_1001");
     void* ms2 = FindCarcassByExactNameSEH("MP_2001");
@@ -1551,6 +1572,14 @@ void Tick() {
     switch (g_stage) {
     case Stage::WaitInitialBoot:
         if (MpHooks::IsEmptyArenaMapLoaded() && MpHooks::IsArenaReadyForSpawn()) {
+            if (StartContract("coop_contract_debt", g_savePath, true)) {
+                Fail("Contract availability check failed: coop_contract_debt allowed with zero debt");
+                return;
+            }
+            if (StartContract("coop_contract_02", g_savePath, true)) {
+                Fail("Contract availability check failed: coop_contract_02 allowed without prerequisite");
+                return;
+            }
             if (!StartContract("coop_contract_01", g_savePath, true)) {
                 Fail("Failed to launch coop_contract_01");
                 return;
@@ -1630,7 +1659,7 @@ void Tick() {
                 saved.player2Fleet.mothershipCargo.size() != 1 ||
                 saved.player2Fleet.portStorage.size() != 1 ||
                 !ace || !ace->dead || !cor || cor->dead ||
-                saved.player1Fleet.credits != 0 || saved.player1Debt <= 0 || saved.player2Debt != 0) {
+                saved.player1Fleet.credits != 0 || saved.player1Debt != 17660 || saved.player2Debt != 0) {
                 MP_LOG_ERROR("[STEP4-E2E] Defeat save check failed: p1Cr=%d p1Debt=%d p2Debt=%d p1Cargo=%zu p1Port=%zu p2Cargo=%zu p2Port=%zu aceDead=%d corDead=%d",
                              saved.player1Fleet.credits, saved.player1Debt, saved.player2Debt,
                              saved.player1Fleet.mothershipCargo.size(), saved.player1Fleet.portStorage.size(),
@@ -1786,10 +1815,22 @@ bool StartContractInternal(const std::string& contractId,
         MP_LOG_INFO("[CAMPAIGN] Created starter campaign save at %ls", savePath.c_str());
     }
 
-    if (isHostSide && (save.player1Debt > 0 || save.player2Debt > 0) &&
-        contract->kind != ContractKind::DebtRepayment) {
-        MP_LOG_ERROR("[CAMPAIGN] Cannot start '%s': active debt (P1=%d, P2=%d) requires 'coop_contract_debt'",
-                     contract->contractId.c_str(), save.player1Debt, save.player2Debt);
+    const bool hasDebt = (save.player1Debt > 0 || save.player2Debt > 0);
+    if (isHostSide && !IsContractAvailable(*contract, hasDebt, save.completedContracts)) {
+        if (hasDebt) {
+            MP_LOG_ERROR("[CAMPAIGN] Cannot start '%s': active debt (P1=%d, P2=%d) requires 'coop_contract_debt'",
+                         contract->contractId.c_str(), save.player1Debt, save.player2Debt);
+        } else if (contract->kind == ContractKind::DebtRepayment) {
+            MP_LOG_ERROR("[CAMPAIGN] Cannot start '%s': no active debt",
+                         contract->contractId.c_str());
+        } else if (!contract->prerequisiteContractId.empty() &&
+                   !HasCompletedContract(save, contract->prerequisiteContractId)) {
+            MP_LOG_ERROR("[CAMPAIGN] Cannot start '%s': missing prerequisite '%s'",
+                         contract->contractId.c_str(), contract->prerequisiteContractId.c_str());
+        } else {
+            MP_LOG_ERROR("[CAMPAIGN] Cannot start '%s': contract already completed and not repeatable",
+                         contract->contractId.c_str());
+        }
         return false;
     }
 
@@ -2020,12 +2061,14 @@ void Tick() {
         !Step4DefeatTest::IsEnabled() &&
         !MpSession::IsClientSyncActive() &&
         IsGameWindowFocused()) {
-        static bool s_prevF5 = false, s_prevF6 = false, s_prevF7 = false, s_prevF8 = false;
+        static bool s_prevF5 = false, s_prevF6 = false, s_prevF7 = false, s_prevF8 = false, s_prevF9 = false, s_prevF10 = false;
         const bool ctrl = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
         const bool f5 = ctrl && ((GetAsyncKeyState(VK_F5) & 0x8000) != 0);
         const bool f6 = ctrl && ((GetAsyncKeyState(VK_F6) & 0x8000) != 0);
         const bool f7 = ctrl && ((GetAsyncKeyState(VK_F7) & 0x8000) != 0);
         const bool f8 = ctrl && ((GetAsyncKeyState(VK_F8) & 0x8000) != 0);
+        const bool f9 = ctrl && ((GetAsyncKeyState(VK_F9) & 0x8000) != 0);
+        const bool f10 = ctrl && ((GetAsyncKeyState(VK_F10) & 0x8000) != 0);
 
         ContractPhase curPhase;
         {
@@ -2034,11 +2077,22 @@ void Tick() {
         }
         const bool canLaunch = (curPhase == ContractPhase::Idle || curPhase == ContractPhase::Completed);
 
+        auto launchContractOrDebt = [](const char* preferredContractId) {
+            const std::wstring savePath = GetDefaultCampaignSavePath();
+            CoopCampaignSave cur{};
+            if (LoadCoopCampaignFromFile(savePath, cur) && (cur.player1Debt > 0 || cur.player2Debt > 0)) {
+                MP_LOG_INFO("[CAMPAIGN] Active debt detected on hotkey -> launching 'coop_contract_debt'");
+                StartContract("coop_contract_debt", savePath, true);
+                return;
+            }
+            StartContract(preferredContractId, savePath, true);
+        };
+
         if (f5 && !s_prevF5 && canLaunch) {
-            StartContract("coop_contract_01", GetDefaultCampaignSavePath(), true);
+            launchContractOrDebt("coop_contract_01");
         }
         if (f6 && !s_prevF6 && canLaunch) {
-            StartContract("coop_contract_02", GetDefaultCampaignSavePath(), true);
+            launchContractOrDebt("coop_contract_02");
         }
         if (f7 && !s_prevF7 && curPhase == ContractPhase::Active) {
             void* ms1 = FindCarcassByExactNameSEH("MP_1001");
@@ -2065,10 +2119,18 @@ void Tick() {
         if (f8 && !s_prevF8 && curPhase == ContractPhase::Active) {
             RequestRetreat();
         }
+        if (f9 && !s_prevF9 && canLaunch) {
+            StartContract("coop_contract_recovery", GetDefaultCampaignSavePath(), true);
+        }
+        if (f10 && !s_prevF10 && canLaunch) {
+            StartContract("coop_contract_debt", GetDefaultCampaignSavePath(), true);
+        }
         s_prevF5 = f5;
         s_prevF6 = f6;
         s_prevF7 = f7;
         s_prevF8 = f8;
+        s_prevF9 = f9;
+        s_prevF10 = f10;
     }
 }
 

@@ -156,9 +156,13 @@ int main() {
     defSave.player2Fleet.portStorage = { { "ecm1", 1, false } };
 
     const int32_t baseRebuild = swmp::ComputeMothershipRebuildCost(defSave.player1Fleet);
+    assert(baseRebuild == 22660);
     swmp::FleetProfile richerMs = defSave.player1Fleet;
     richerMs.mothershipModules.push_back("turret_bg2");
-    assert(swmp::ComputeMothershipRebuildCost(richerMs) > baseRebuild);
+    assert(swmp::ComputeMothershipRebuildCost(richerMs) == 23020);
+    swmp::FleetProfile unknownMs;
+    unknownMs.mothershipModules = { "unknown_mod_xyz" };
+    assert(swmp::ComputeMothershipRebuildCost(unknownMs) == 23500);
 
     swmp::FleetProfile lootedP1 = defSave.player1Fleet;
     lootedP1.mothershipCargo.push_back({ "plasma1", 3, false });
@@ -171,15 +175,15 @@ int main() {
     defIn.driftingPods.push_back({ 1u, "Ace" });
 
     const auto defSum = swmp::ApplyContractDefeat(defSave, defIn, &lootedP1, nullptr);
-    assert(defSum.player1RebuildCost == baseRebuild);
+    assert(defSum.player1RebuildCost == 22660);
     assert(defSum.player1PaidCredits == 5000);
-    assert(defSum.player1AddedDebt == baseRebuild - 5000);
+    assert(defSum.player1AddedDebt == 17660);
     assert(defSum.player2RebuildCost == 0 && defSum.player2AddedDebt == 0);
     assert(defSum.lostPilotsCount == 1);
     assert(!swmp::HasCompletedContract(defSave, "coop_contract_01"));
     assert(defSave.activeContractId.empty());
     assert(defSave.player1Fleet.credits == 0);
-    assert(defSave.player1Debt == baseRebuild - 5000);
+    assert(defSave.player1Debt == 17660);
     assert(defSave.player2Debt == 0);
     assert(defSave.player1Fleet.mothershipCargo.empty());
     assert(defSave.player1Fleet.portStorage.size() == 1 && defSave.player1Fleet.portStorage[0].name == "lc2");
@@ -210,6 +214,62 @@ int main() {
     for (const auto& p : defSave.player1Fleet.pilots) {
         if (p.pilotId == "Corsair") assert(!p.dead);
         if (p.pilotId == "Ace") assert(p.dead);
+    }
+
+    // 8. Defeat/retreat module conservation (both cargo->fighter and fighter->cargo) + XP/perk retention
+    {
+        swmp::CoopCampaignSave s = swmp::CreateStarterCampaignSave("mod_cons_c2f", "P1", "P2");
+        s.player1Fleet.mothershipCargo = { { "ac2", 1, false } };
+        for (auto& p : s.player1Fleet.pilots) {
+            if (p.pilotId == "Ace") p.mountedModules.clear();
+        }
+        swmp::FleetProfile exp = s.player1Fleet;
+        exp.mothershipCargo.clear();
+        for (auto& p : exp.pilots) {
+            if (p.pilotId == "Ace") {
+                p.mountedModules = { "ac2" };
+                p.experience = 420.0f;
+                p.passivePerks = { "Hard_to_Kill" };
+                p.activePerks = { "boost_1" };
+            }
+        }
+        swmp::ContractDefeatInput in{};
+        in.contractId = "coop_contract_01";
+        in.isRetreat = true;
+        swmp::ApplyContractDefeat(s, in, &exp, nullptr);
+        assert(s.player1Fleet.mothershipCargo.size() == 1 &&
+               s.player1Fleet.mothershipCargo[0].name == "ac2" &&
+               s.player1Fleet.mothershipCargo[0].count == 1);
+        for (const auto& p : s.player1Fleet.pilots) {
+            if (p.pilotId == "Ace") {
+                assert(p.mountedModules.empty());
+                assert(std::fabs(p.experience - 420.0f) < 0.01f);
+                assert(p.passivePerks.size() == 1 && p.passivePerks[0] == "Hard_to_Kill");
+                assert(p.activePerks.size() == 1 && p.activePerks[0] == "boost_1");
+            }
+        }
+    }
+    {
+        swmp::CoopCampaignSave s = swmp::CreateStarterCampaignSave("mod_cons_f2c", "P1", "P2");
+        s.player1Fleet.mothershipCargo.clear();
+        for (auto& p : s.player1Fleet.pilots) {
+            if (p.pilotId == "Ace") p.mountedModules = { "ac2" };
+        }
+        swmp::FleetProfile exp = s.player1Fleet;
+        exp.mothershipCargo = { { "ac2", 1, false } };
+        for (auto& p : exp.pilots) {
+            if (p.pilotId == "Ace") p.mountedModules.clear();
+        }
+        swmp::ContractDefeatInput in{};
+        in.contractId = "coop_contract_01";
+        in.isRetreat = true;
+        swmp::ApplyContractDefeat(s, in, &exp, nullptr);
+        assert(s.player1Fleet.mothershipCargo.empty());
+        for (const auto& p : s.player1Fleet.pilots) {
+            if (p.pilotId == "Ace") {
+                assert(p.mountedModules.size() == 1 && p.mountedModules[0] == "ac2");
+            }
+        }
     }
 
     _wremove(tmpPath.c_str());
