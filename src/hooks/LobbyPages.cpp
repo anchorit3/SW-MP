@@ -471,7 +471,6 @@ void BindLobby(void* window) {
     DetectLanguage();
     LoadProfileOnce();
     g_view = LobbyView{};
-    g_page = Page::Lobby;
     BindFields(window);
     BindNavigation(window);
     BindLobbyPage(window);

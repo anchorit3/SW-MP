@@ -3083,6 +3083,14 @@ void MpSession::SendCampaignClientCredits(int32_t credits) {
     g_pendingActions.push_back(act);
 }
 
+void MpSession::ResetEntityTrackingForNewLevel() {
+    std::lock_guard<std::mutex> lock(g_stateMutex);
+    g_destroyedNetIds.clear();
+    g_hostSeenAliveIds.clear();
+    g_remoteTargets.clear();
+    g_pendingClientKills.clear();
+}
+
 void MpSession::LeaveMatch() {
     std::lock_guard<std::mutex> lock(g_stateMutex);
     if (!g_arenaMode) return;

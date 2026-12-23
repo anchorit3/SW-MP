@@ -117,6 +117,7 @@ public:
     static void SendCampaignContractResult(bool victory, uint32_t newRevision, int32_t rewardEach, const char* contractId);
     static void SendCampaignSpawnWave(const char* contractId, uint32_t waveIndex);
     static void SendCampaignClientCredits(int32_t credits);
+    static void ResetEntityTrackingForNewLevel();
 
     static SessionSnapshot GetSnapshot();
 };

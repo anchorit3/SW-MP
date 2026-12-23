@@ -1344,8 +1344,8 @@ bool SpawnReinforcementWave(const ContractDefinition& contract, size_t waveIdx, 
             MP_LOG_ERROR("[CAMPAIGN] Reinforcement wave enemy '%s' missing after spawn", tag);
             if (isHostSide) {
                 AbortActiveContract("reinforcement wave enemy failed to spawn");
+                return false;
             }
-            return false;
         }
     }
 
@@ -2430,6 +2430,7 @@ bool StartContractInternal(const std::string& contractId,
         AbortActiveContract("LoadNamedLevelSEH failed");
         return false;
     }
+    MpSession::ResetEntityTrackingForNewLevel();
 
     if (isHostSide && MpSession::IsHostSyncActive()) {
         MpSession::SendCampaignLaunchContract(contract->contractId.c_str(),
