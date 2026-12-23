@@ -296,12 +296,14 @@ void SquadPaintCoversTheWholeTeam() {
 }
 
 void OnlyUsefulAddressesAreShown() {
-    const std::vector<std::string> all = {"192.168.230.1", "172.17.224.1", "127.0.0.1", "192.168.1.63", "100.101.5.6", "25.3.4.5"};
-    const std::vector<std::string> expected = {"192.168.1.63", "100.101.5.6", "25.3.4.5"};
+    const std::vector<std::string> all = {"192.168.230.1", "172.17.224.1", "127.0.0.1", "192.168.1.63", "100.101.5.6", "25.3.4.5", "26.10.20.30"};
+    const std::vector<std::string> expected = {"192.168.1.63", "100.101.5.6", "25.3.4.5", "26.10.20.30"};
     assert(PickShareableAddresses("192.168.1.63", all) == expected);
     assert((PickShareableAddresses("", {"127.0.0.1", "10.0.0.2"}) == std::vector<std::string>{"10.0.0.2"}));
     assert(PickShareableAddresses("", {}).empty());
     assert(!IsVpnAddress("100.63.0.1"));
+    assert(IsVpnAddress("26.10.20.30"));
+    assert(!IsVpnAddress("27.0.0.1"));
 }
 
 }
