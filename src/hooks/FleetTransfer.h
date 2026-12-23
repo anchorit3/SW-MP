@@ -15,6 +15,8 @@ bool ExportSideFleet(const char* sideName, void* mothershipOverride, FleetProfil
 /// Applies modules, passive perks, active perks, and XP (last) onto a live pilot+ship.
 bool ApplyPilotProfileToLiveShip(void* pilot, void* ship, const FleetPilotProfile& profile);
 
+bool ApplyModulesToLiveShip(void* ship, const std::vector<std::string>& modules);
+
 /// Reads live XP, passive perks, and active special perks from a live Pilot*.
 bool ReadLivePilotState(void* pilot, float& outXp,
                         std::vector<std::string>& outPassive,

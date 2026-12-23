@@ -9,6 +9,7 @@
 namespace swmp {
 
 constexpr uint32_t kLoanLedgerSchemaVersion = 1;
+constexpr uint32_t kLootTableSchemaVersion = 1;
 
 /// One salvageable item entry placed onto the post-mission shared loot table.
 struct LootEntry {
@@ -43,6 +44,15 @@ struct LoanLedger {
     std::vector<LoanRecord> records;
 };
 
+struct ReturnedLoanItem {
+    uint8_t borrowerPlayer = 0;
+    uint8_t ownerPlayer = 0;
+    std::string itemName;
+    bool isShip = false;
+    int32_t recoveredFromPortStorage = 0;
+    int32_t recoveredFromMissionState = 0;
+};
+
 /// Aggregated result of settling active loans after a mission ends.
 struct LoanResolutionSummary {
     uint32_t returnedCount = 0;
@@ -50,6 +60,7 @@ struct LoanResolutionSummary {
     int32_t totalLostReplacementValue = 0;
     std::vector<uint32_t> returnedLoanIds;
     std::vector<uint32_t> lostLoanIds;
+    std::vector<ReturnedLoanItem> returnedItems;
 };
 
 /// Initializes the shared loot table for a new intermission draft.
@@ -107,5 +118,22 @@ std::string SerializeLoanLedger(const LoanLedger& ledger);
 
 /// Strictly parses a serialized LoanLedger INI document. Leaves outLedger unchanged on failure.
 bool DeserializeLoanLedger(const std::string& text, LoanLedger& outLedger);
+
+std::string SerializeLootTable(const LootTableState& state);
+
+bool DeserializeLootTable(const std::string& text, LootTableState& outState);
+
+std::vector<LootEntry> ExtractMissionSalvageDelta(
+    const std::vector<FleetInventoryItem>& preP1Cargo,
+    std::vector<FleetInventoryItem>& inOutPostP1Cargo,
+    const std::vector<FleetInventoryItem>& preP2Cargo,
+    std::vector<FleetInventoryItem>& inOutPostP2Cargo);
+
+std::vector<LootEntry> ExtractMissionSalvageDelta(
+    const FleetProfile& preP1Fleet,
+    FleetProfile& inOutPostP1Fleet,
+    const FleetProfile& preP2Fleet,
+    FleetProfile& inOutPostP2Fleet,
+    const LoanResolutionSummary* resolvedLoans = nullptr);
 
 } // namespace swmp

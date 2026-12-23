@@ -1,5 +1,6 @@
 #pragma once
 
+#include "../game/CoopCampaignSave.h"
 #include "../net/Protocol.h"
 #include <cstdint>
 #include <string>
@@ -24,6 +25,11 @@ std::wstring GetDefaultCampaignSavePath();
 bool StartContract(const std::string& contractId, const std::wstring& savePath, bool isHostSide = true);
 
 bool RequestRetreat();
+
+bool LoadOrCreateCampaignSave(const std::wstring& savePath, CoopCampaignSave& outSave);
+bool CommitPortCampaignSave(const std::wstring& savePath,
+                            CoopCampaignSave& save,
+                            uint32_t expectedBaseRevision);
 
 /// Network callbacks invoked by MpSession on the game main thread.
 void OnRemoteCampaignSaveHeader(const MsgCampaignSaveHeader& hdr);

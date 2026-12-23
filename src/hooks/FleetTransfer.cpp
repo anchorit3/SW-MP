@@ -489,7 +489,7 @@ int CollectShipModulesSEH(void* ship, char outNames[][64], int maxOut) {
     return total;
 }
 
-bool ApplyShipModulesSEH(void* ship, const char* const* modNames, int modCount) {
+bool ApplyShipModulesSEH(void* ship, const char* const* modNames, int modCount, uint8_t* outStatus) {
     if (!ship) return false;
     __try {
         auto* bytes = reinterpret_cast<uint8_t*>(ship);
@@ -536,8 +536,13 @@ bool ApplyShipModulesSEH(void* ship, const char* const* modNames, int modCount) 
         for (int i = 0; i < modCount; ++i) {
             if (!modNames[i] || modNames[i][0] == '\0') continue;
             void* mod = fnCreateMod(factory, modNames[i]);
-            if (mod) {
-                fnMount(ship, mod, 0, 1);
+            if (!mod) {
+                if (outStatus && i < 64) outStatus[i] = 1;
+            } else {
+                const int rc = fnMount(ship, mod, 0, 1);
+                if (rc == 0 && outStatus && i < 64) {
+                    outStatus[i] = 2;
+                }
             }
         }
         return true;
@@ -886,7 +891,17 @@ bool ApplyShipModulesVec(void* ship, const std::vector<std::string>& mods) {
     for (const auto& m : mods) {
         ptrs.push_back(m.c_str());
     }
-    return ApplyShipModulesSEH(ship, ptrs.empty() ? nullptr : ptrs.data(), static_cast<int>(ptrs.size()));
+    uint8_t status[64] = {};
+    const bool ok = ApplyShipModulesSEH(
+        ship, ptrs.empty() ? nullptr : ptrs.data(), static_cast<int>(ptrs.size()), status);
+    for (size_t i = 0; i < mods.size() && i < 64; ++i) {
+        if (status[i] == 1) {
+            MP_LOG_ERROR("[FLEET] Failed to create module '%s' for ship %p", mods[i].c_str(), ship);
+        } else if (status[i] == 2) {
+            MP_LOG_ERROR("[FLEET] Failed to mount module '%s' onto ship %p", mods[i].c_str(), ship);
+        }
+    }
+    return ok;
 }
 
 void ShowScreenMessage(const char* msg) {
@@ -1341,6 +1356,11 @@ bool ApplyPilotProfileToLiveShip(void* pilot, void* ship, const FleetPilotProfil
     }
     WritePilotExperienceSEH(pilot, profile.experience);
     return true;
+}
+
+bool ApplyModulesToLiveShip(void* ship, const std::vector<std::string>& modules) {
+    if (!ship) return false;
+    return ApplyShipModulesVec(ship, modules);
 }
 
 bool ExportSideFleet(const char* sideName, void* mothershipOverride, FleetProfile& outProfile) {
