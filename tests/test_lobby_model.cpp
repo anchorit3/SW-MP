@@ -308,15 +308,19 @@ void OnlyUsefulAddressesAreShown() {
 }
 
 void ProtocolPortalAndPatrolLayout() {
-    assert(kProtocolVersion == 23);
+    assert(kProtocolVersion == 24);
     assert(static_cast<uint8_t>(OrderType::ComeToPortal) == 8);
     assert(static_cast<uint8_t>(MsgType::RoundPatrolOrder) == 33);
     assert(static_cast<uint8_t>(MsgType::ShipStanceSync) == 34);
+    assert(static_cast<uint8_t>(MsgType::ShipCombatHudSync) == 35);
     assert(static_cast<uint8_t>(StanceKind::WingRole) == 1);
     assert(static_cast<uint8_t>(StanceKind::WeaponToggle) == 2);
     assert(kMaxPatrolWaypoints == 16);
+    assert(kMaxSyncedRocketSlots == 6);
+    assert(kMaxSyncedSpecials == 8);
     assert(sizeof(MsgRoundPatrolOrder) == sizeof(MsgHeader) + 16 + kMaxPatrolWaypoints * 12);
     assert(sizeof(MsgShipStanceSync) == sizeof(MsgHeader) + 12);
+    assert(sizeof(MsgShipCombatHudSync) == sizeof(MsgHeader) + 8 + kMaxSyncedRocketSlots * 4 + kMaxSyncedSpecials * 12);
 }
 
 }

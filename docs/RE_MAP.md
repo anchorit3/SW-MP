@@ -167,7 +167,15 @@ Out of **340** extracted global/method bindings:
   - `FlightMember::SetRole`: `0x00548110` (`__thiscall`, `int32_t role` in `0..3`, HUD `btAssign` return address `0x005253B1` after `0x005253AC`)
   - `Flight::FindMemberByShip`: `0x00551BD0` (`__thiscall`, returns `FlightMember*`)
   - `Module::GetOwnerShip`: `0x0058C870` (`__thiscall`, returns owning `Ship*`)
-  - `RocketModule`: primary vtable `0x00668670`, `Enable` (`+0x70`) `0x005B39F0` (`[this+0x9EC] = 1`), `Disable` (`+0x74`) `0x005B3A00` (`[this+0x9EC] = 0`), `IsEnabled` (`+0x78`) `0x005B3A10`, `+0x7A0 curAmmo`
+  - Rocket launcher vtables (base ctor `0x005B4700`, all share `Enable` `0x005B39F0` at `+0x70`, `Disable` `0x005B3A00` at `+0x74`, `IsEnabled` `0x005B3A10` at `+0x78`, `+0x9EC enabled`, `+0x7A0 curAmmo` HUD read at `0x00526BAA`, clamp setter `0x005B51EA`):
+    - `HomingRocket`: `0x006681F0`
+    - `MIRVModule`: `0x00668320`
+    - `RocketModule` (base): `0x00668470`
+    - `SimpleRocket`: `0x00668670`
+- **Special Actions (`Pilot + 0x6A0` map)**:
+  - `SpecialAction::ConsumeCharge`: `0x005BA3D0` (decrements `+0xC0 charges`)
+  - `SpecialAction::StartCooldown`: `0x005BA3F0` (writes `+0xCC cooldown` via `vtbl+0x50`)
+  - `SpecialAction::TickCooldown`: `0x005BA400` (subtracts `dt` from `+0xCC cooldown`, clamps to `0.0f`)
 - **Projectile & Missile Spawning**:
   - `GetGameApp()`: `0x0041E080` (`void* (__cdecl*)()`), `GameApp::GetProjectileManager()`: `0x0048F690` (`void* (__thiscall*)(void*)`)
   - `EngineRefPoint` (`0x24` bytes): `+0x00 float lastSoundTime`, `+0x04 void* parentNode` (`nullptr` = world space), `+0x08 float pos[3]`, `+0x14 float quat[4]`
