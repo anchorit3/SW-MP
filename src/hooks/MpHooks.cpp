@@ -342,6 +342,9 @@ std::atomic<bool> g_dockPromptSuppressedUntilExit{false};
 std::atomic<int>  g_pendingDockAction{0};
 ULONGLONG g_lastDockCheckMs = 0;
 bool g_lobbyMenuLocPatched = false;
+bool g_origPauseLocCached = false;
+bool g_pauseLocAttributed = false;
+std::string g_origPauseLoc[3];
 bool g_autoBootEnabled = true;
 bool g_introSkipped = false;
 bool g_pendingAutoLoadArena = false;
@@ -916,7 +919,7 @@ bool TryExtractOrderSEH(void* cmdQueuePlus4C0, const void* cmd, bool arenaOnly,
 
 bool IsFlightLeaderSEH(void* ship) {
     __try {
-        if (!ship) return false;
+        if (!ship || !IsShipCarcassSEH(reinterpret_cast<uintptr_t>(ship))) return false;
         auto fnGetFlight = reinterpret_cast<FnShipGetFlight>(kAddrShipGetFlight);
         auto fnGetLeader = reinterpret_cast<FnFlightGetLeaderShip>(kAddrFlightGetLeaderShip);
         void* flight = fnGetFlight(ship);
@@ -1018,14 +1021,110 @@ float ReadCurHpSEH(void* carcass) {
     }
 }
 
+constexpr const char* kPauseLocKeys[3] = {
+    "#UI_HINTGAMEPAUSED",
+    "#UI_HINTGAME2X",
+    "#UI_HINTGAME4X",
+};
+
+bool PatchLocMapEntrySEH(const char* upperKey, const char* textCp1250);
+
+bool ReadLocMapEntrySEH(const char* upperKey, char* outBuf, size_t outBufSize) {
+    if (!outBuf || outBufSize == 0) return false;
+    outBuf[0] = '\0';
+    __try {
+        auto fnGetLoc = reinterpret_cast<FnGetLocManager>(kAddrGetLocManager);
+        void* locMgr = fnGetLoc ? fnGetLoc() : nullptr;
+        if (!locMgr) return false;
+
+        auto fnStrCtor  = reinterpret_cast<FnEngineStrCtor>(kAddrEngineStrCtor);
+        auto fnStrDtor  = reinterpret_cast<FnEngineStrDtor>(kAddrEngineStrDtor);
+        auto fnKeyCtor  = reinterpret_cast<FnLocKeyCtor>(kAddrLocKeyCtor);
+        auto fnKeyDtor  = reinterpret_cast<FnLocKeyDtor>(kAddrLocKeyDtor);
+        auto fnMapFind  = reinterpret_cast<FnLocMapFind>(kAddrLocMapFind);
+
+        alignas(8) uint8_t keyStrBuf[0x24] = {};
+        void* internKey = nullptr;
+        fnStrCtor(keyStrBuf, upperKey);
+        fnKeyCtor(&internKey, keyStrBuf);
+
+        void* mapPtr = reinterpret_cast<uint8_t*>(locMgr) + 0x34;
+        void* endNode = *reinterpret_cast<void**>(reinterpret_cast<uint8_t*>(locMgr) + 0x3C);
+        void* iter = nullptr;
+        fnMapFind(mapPtr, &iter, &internKey);
+
+        fnKeyDtor(&internKey);
+        fnStrDtor(keyStrBuf);
+
+        if (!iter || iter == endNode) {
+            return false;
+        }
+
+        const char* val = *reinterpret_cast<const char* const*>(reinterpret_cast<const uint8_t*>(iter) + 0x0C + 0x1C);
+        if (!val || !val[0]) {
+            return false;
+        }
+        std::strncpy(outBuf, val, outBufSize - 1);
+        outBuf[outBufSize - 1] = '\0';
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        outBuf[0] = '\0';
+        return false;
+    }
+}
+
+bool CacheOriginalPauseHudLabels() {
+    if (g_origPauseLocCached) return true;
+    char buf[256] = {};
+    if (!ReadLocMapEntrySEH(kPauseLocKeys[0], buf, sizeof(buf))) {
+        return false;
+    }
+    g_origPauseLoc[0] = buf;
+    for (size_t i = 1; i < 3; ++i) {
+        if (ReadLocMapEntrySEH(kPauseLocKeys[i], buf, sizeof(buf))) {
+            g_origPauseLoc[i] = buf;
+        }
+    }
+    g_origPauseLocCached = true;
+    return true;
+}
+
+void UpdatePauseHudAttribution(const char* actorUtf8) {
+    if (!actorUtf8 || !actorUtf8[0]) return;
+    if (!CacheOriginalPauseHudLabels()) return;
+    const std::string actorCp = Utf8ToCp1250(actorUtf8);
+    for (size_t i = 0; i < 3; ++i) {
+        if (g_origPauseLoc[i].empty()) continue;
+        const std::string updated = g_origPauseLoc[i] + " (" + actorCp + ")";
+        PatchLocMapEntrySEH(kPauseLocKeys[i], updated.c_str());
+    }
+    g_pauseLocAttributed = true;
+}
+
 void __fastcall Hook_SetPause(void* ecx, void*, int32_t mode) {
     g_worldMgr = ecx;
-    const int32_t prevMode = g_currentPauseMode.exchange(mode, std::memory_order_acq_rel);
-    g_origSetPause(ecx, mode);
-
-    if (!g_applyingRemotePause && mode != prevMode) {
-        MpSession::OnLocalPauseChanged(mode);
+    if (g_applyingRemotePause) {
+        g_currentPauseMode.store(mode, std::memory_order_release);
+        g_origSetPause(ecx, mode);
+        return;
     }
+    if (mode == g_currentPauseMode.load(std::memory_order_acquire)) {
+        g_origSetPause(ecx, mode);
+        return;
+    }
+
+    int32_t targetMode = mode;
+    std::string actor;
+    if (!MpSession::OnLocalPauseRequested(mode, targetMode, actor)) {
+        return;
+    }
+    if (!actor.empty()) {
+        UpdatePauseHudAttribution(actor.c_str());
+    } else {
+        MpHooks::RestorePauseHudLabels();
+    }
+    g_currentPauseMode.store(targetMode, std::memory_order_release);
+    g_origSetPause(ecx, targetMode);
 }
 
 void EnforceArenaNoCampaignUiFlagSEH() {
@@ -1344,6 +1443,9 @@ int __fastcall Hook_SetState(void* ecx, void*, int32_t state) {
         g_introSkipped = true;
         MP_LOG_INFO("[BOOT] Skipping intro videos -> MainMenu");
         state = kStateMainMenu;
+    }
+    if (state == kStateMainMenu) {
+        MpHooks::RestorePauseHudLabels();
     }
     if (state == kStateMainMenu && !g_autoBootEnabled && g_emptyArenaMapLoaded.load(std::memory_order_acquire)) {
         MpSession::LeaveMatch();
@@ -2874,7 +2976,7 @@ bool MpHooks::IsInstalled() {
     return g_installed;
 }
 
-bool MpHooks::ApplyRemotePause(int32_t mode) {
+bool MpHooks::ApplyRemotePause(int32_t mode, const char* actorName) {
     if (!g_installed || !g_origSetPause || mode < 0 || mode > 3) {
         return false;
     }
@@ -2884,11 +2986,24 @@ bool MpHooks::ApplyRemotePause(int32_t mode) {
         return false;
     }
 
+    if (actorName && actorName[0]) {
+        UpdatePauseHudAttribution(actorName);
+    }
     g_applyingRemotePause = true;
     g_currentPauseMode.store(mode, std::memory_order_release);
     g_origSetPause(wm, mode);
     g_applyingRemotePause = false;
     return true;
+}
+
+void MpHooks::RestorePauseHudLabels() {
+    if (!g_pauseLocAttributed || !g_origPauseLocCached) return;
+    for (size_t i = 0; i < 3; ++i) {
+        if (!g_origPauseLoc[i].empty()) {
+            PatchLocMapEntrySEH(kPauseLocKeys[i], g_origPauseLoc[i].c_str());
+        }
+    }
+    g_pauseLocAttributed = false;
 }
 
 int32_t MpHooks::GetCurrentPauseMode() {
