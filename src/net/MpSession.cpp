@@ -273,6 +273,9 @@ std::deque<std::string> g_pendingScreenMessages;
 bool              g_pendingHudPartnerLeft = false;
 std::string       g_pendingHudDisconnectedName;
 bool              g_pendingCampaignDisconnected = false;
+bool              g_pendingCampaignConnectSync = false;
+std::string       g_selectedContractId;
+std::string       g_pendingCampaignHostLaunchId;
 std::atomic<bool> g_matchAborted{false};
 uint64_t          g_hangarRevision = 1;
 bool              g_hasPendingCustomSpawn = false;
@@ -560,6 +563,7 @@ void BroadcastHangarBudgetLocked() {
     msg.hdr = { MsgType::HangarBudget, 0, kProtocolVersion };
     msg.budgetCredits = g_budgetCredits;
     msg.selectedCustomMode = g_customMode;
+    CopyStr(msg.selectedContractId, sizeof(msg.selectedContractId), g_selectedContractId);
     g_transport->Broadcast(EnetTransport::kChanReliable, &msg, sizeof(msg), true);
 }
 
@@ -612,9 +616,9 @@ void FormatFightBannerLocked() {
 }
 
 ArenaPreset ClampCustomMode(ArenaPreset p) {
-    return (p == ArenaPreset::DuelCustomHangar)
-        ? ArenaPreset::DuelCustomHangar
-        : ArenaPreset::CoopCustomHangar;
+    if (p == ArenaPreset::DuelCustomHangar) return ArenaPreset::DuelCustomHangar;
+    if (p == ArenaPreset::CoopCampaign) return ArenaPreset::CoopCampaign;
+    return ArenaPreset::CoopCustomHangar;
 }
 
 void ProcessAction(const Action& act) {
@@ -1351,10 +1355,12 @@ void HandlePacket(uint32_t peerId, const std::vector<uint8_t>& payload) {
         if (g_transport && !g_transport->IsHost() && payload.size() >= sizeof(MsgHangarBudget)) {
             MsgHangarBudget msg{};
             std::memcpy(&msg, payload.data(), sizeof(msg));
+            msg.selectedContractId[sizeof(msg.selectedContractId) - 1] = '\0';
             const uint32_t oldBudget = g_budgetCredits;
             g_budgetCredits = std::clamp(msg.budgetCredits, kMinBudgetCredits, kMaxBudgetCredits);
             g_customMode = ClampCustomMode(msg.selectedCustomMode);
-            if (ComputeFleetCost(g_localFleet) > g_budgetCredits && g_localReady) {
+            g_selectedContractId = msg.selectedContractId;
+            if (!IsCampaignPreset(g_customMode) && ComputeFleetCost(g_localFleet) > g_budgetCredits && g_localReady) {
                 g_localReady = false;
                 g_pendingActions.push_back({ PendingOp::SendFleetConfig });
             }
@@ -1678,8 +1684,13 @@ void HandlePacket(uint32_t peerId, const std::vector<uint8_t>& payload) {
 
     case MsgType::MatchLeft:
         MP_LOG_INFO("[MATCH] Partner left the match");
-        AbortMatchLocked(false);
-        g_pendingHudPartnerLeft = true;
+        if (g_arenaVictoryLogged) {
+            EndMatchLocked();
+            g_matchAborted.store(true, std::memory_order_release);
+        } else {
+            AbortMatchLocked(false);
+            g_pendingHudPartnerLeft = true;
+        }
         break;
 
     case MsgType::CampaignClientCredits:
@@ -1732,6 +1743,7 @@ void PumpNetworkOnce() {
             BroadcastFleetConfigLocked();
             if (g_transport->IsHost()) {
                 BroadcastHangarBudgetLocked();
+                g_pendingCampaignConnectSync = true;
             }
             if (g_localMapReady) {
                 BroadcastMatchReadyLocked();
@@ -2071,7 +2083,7 @@ void MpSession::RequestSetReady(bool ready) {
     std::lock_guard<std::mutex> lock(g_stateMutex);
     SanitizeFleetConfig(g_localFleet);
     const uint32_t spent = ComputeFleetCost(g_localFleet);
-    if (ready && spent > g_budgetCredits) {
+    if (ready && !IsCampaignPreset(g_customMode) && spent > g_budgetCredits) {
         g_localReady = false;
         ++g_hangarRevision;
         MP_LOG_ERROR("[HANGAR] Cannot set READY: spent %u Cr exceeds budget %u Cr!", spent, g_budgetCredits);
@@ -2102,11 +2114,11 @@ void MpSession::RequestSetBudget(uint32_t budgetCredits, ArenaPreset customMode)
     g_customMode = mode;
 
     bool localReadyCleared = false;
-    if (ComputeFleetCost(g_localFleet) > g_budgetCredits && g_localReady) {
+    if (!IsCampaignPreset(g_customMode) && ComputeFleetCost(g_localFleet) > g_budgetCredits && g_localReady) {
         g_localReady = false;
         localReadyCleared = true;
     }
-    if (ComputeFleetCost(g_remoteFleet) > g_budgetCredits && g_remoteReady) {
+    if (!IsCampaignPreset(g_customMode) && ComputeFleetCost(g_remoteFleet) > g_budgetCredits && g_remoteReady) {
         g_remoteReady = false;
     }
     ++g_hangarRevision;
@@ -2117,6 +2129,19 @@ void MpSession::RequestSetBudget(uint32_t budgetCredits, ArenaPreset customMode)
     if (localReadyCleared) {
         g_pendingActions.push_back({ PendingOp::SendFleetConfig });
     }
+}
+
+void MpSession::RequestSetCampaignContract(const std::string& contractId) {
+    std::lock_guard<std::mutex> lock(g_stateMutex);
+    if (g_transport && g_transport->IsActive() && !g_transport->IsHost()) {
+        return;
+    }
+    if (g_selectedContractId == contractId) {
+        return;
+    }
+    g_selectedContractId = contractId;
+    ++g_hangarRevision;
+    g_pendingActions.push_back({ PendingOp::SendHangarBudget });
 }
 
 void MpSession::RequestLaunchCustomMatch(ArenaPreset customMode) {
@@ -2130,6 +2155,43 @@ void MpSession::RequestLaunchCustomMatch(ArenaPreset customMode) {
         return;
     }
     g_pendingActions.push_back({ PendingOp::LaunchCustom, "", "", 0, static_cast<int32_t>(ClampCustomMode(customMode)) });
+}
+
+void MpSession::RequestLaunchCampaignContract(const std::string& contractId) {
+    std::lock_guard<std::mutex> lock(g_stateMutex);
+    if (!g_transport || !g_transport->IsConnected() || !g_transport->IsHost()) {
+        return;
+    }
+    if (!g_localReady || !g_remoteReady || contractId.empty()) {
+        return;
+    }
+    g_selectedContractId = contractId;
+    g_pendingCampaignHostLaunchId = contractId;
+}
+
+void MpSession::BeginCampaignContractSession(bool isHost) {
+    std::lock_guard<std::mutex> lock(g_stateMutex);
+    if (!g_transport || !g_transport->IsConnected()) {
+        return;
+    }
+    (void)isHost;
+    g_partnerLeftMatch = false;
+    g_partnerDisconnected = false;
+    g_customMode = ArenaPreset::CoopCampaign;
+    g_arenaPreset = ArenaPreset::CoopCampaign;
+    ++g_arenaSeq;
+    g_arenaMode = true;
+    g_syncEnabled = true;
+    ResetCombatStateLocked();
+    g_localReady = false;
+    g_remoteReady = false;
+    ++g_hangarRevision;
+    RefreshHookFlagsLocked();
+}
+
+void MpSession::MarkCampaignContractFinished() {
+    std::lock_guard<std::mutex> lock(g_stateMutex);
+    g_arenaVictoryLogged = true;
 }
 
 bool MpSession::IsClientSyncActive() {
@@ -2379,11 +2441,21 @@ void MpSession::TickOnGameThread() {
     bool hudPartnerLeft = false;
     std::string hudDisconnectedName;
     bool campaignDisconnected = false;
+    bool campaignConnectSync = false;
+    std::string campaignHostLaunchId;
     uint32_t customBudget = kDefaultBudgetCredits;
     int32_t creditDelta = 0;
 
     {
         std::lock_guard<std::mutex> lock(g_stateMutex);
+        if (g_pendingCampaignConnectSync) {
+            campaignConnectSync = true;
+            g_pendingCampaignConnectSync = false;
+        }
+        if (!g_pendingCampaignHostLaunchId.empty()) {
+            campaignHostLaunchId = std::move(g_pendingCampaignHostLaunchId);
+            g_pendingCampaignHostLaunchId.clear();
+        }
         customBudget = g_budgetCredits;
         if (g_pendingGameCreditDelta != 0) {
             creditDelta = g_pendingGameCreditDelta;
@@ -2671,7 +2743,7 @@ void MpSession::TickOnGameThread() {
         MpHooks::AddPlayerCreditsNative(creditDelta);
     }
 
-    if (syncOn && isHost && isConnected && arenaOnly && IsCoopPreset(curPreset) && !spawnCoopWave) {
+    if (syncOn && isHost && isConnected && arenaOnly && IsCoopPreset(curPreset) && !IsCampaignPreset(curPreset) && !spawnCoopWave) {
         std::lock_guard<std::mutex> lock(g_stateMutex);
         if (!g_arenaVictoryLogged && g_coopNextWaveAtMs != 0 && now >= g_coopNextWaveAtMs && g_coopWave < kCoopMaxWaves) {
             g_coopNextWaveAtMs = 0;
@@ -2753,6 +2825,13 @@ void MpSession::TickOnGameThread() {
                 EscapePodHooks::HandleHostRemotePickup(req.podNetId, req.collectorNetId);
             }
         }
+    }
+
+    if (campaignConnectSync) {
+        CampaignHooks::SyncSaveToConnectedClient();
+    }
+    if (!campaignHostLaunchId.empty()) {
+        CampaignHooks::StartContract(campaignHostLaunchId, CampaignHooks::GetDefaultCampaignSavePath(), true);
     }
 
     // Apply queued Co-op Campaign network events on the game thread
@@ -3552,7 +3631,8 @@ void MpSession::TickOnGameThread() {
                 g_basesAlive = (base1Alive ? 1u : 0u) + (base2Alive ? 1u : 0u);
                 g_piratesAlive = pirates;
 
-                if (IsCoopPreset(g_arenaPreset)) {
+                if (IsCampaignPreset(g_arenaPreset)) {
+                } else if (IsCoopPreset(g_arenaPreset)) {
                     if (base1Alive && base2Alive) {
                         g_arenaHadBothFleets = true;
                     }
@@ -3696,7 +3776,8 @@ void MpSession::TickOnGameThread() {
         bool endIsDraw = false;
         {
             std::lock_guard<std::mutex> lock(g_stateMutex);
-            if (g_arenaVictoryLogged && !g_matchEndDialogFired &&
+            if (!IsCampaignPreset(g_arenaPreset) &&
+                g_arenaVictoryLogged && !g_matchEndDialogFired &&
                 g_matchEndDialogAtMs != 0 && now >= g_matchEndDialogAtMs) {
                 g_matchEndDialogFired = true;
                 g_matchEndDialogAtMs = 0;
@@ -3953,6 +4034,7 @@ SessionSnapshot MpSession::GetSnapshot() {
         snap.remoteReady        = g_remoteReady;
         snap.hasRemoteFleet     = g_hasRemoteFleet;
         snap.customMode         = g_customMode;
+        snap.selectedContractId = g_selectedContractId;
         snap.remotePlayerName   = g_remotePlayerName;
         snap.remoteVersion      = g_remoteVersion;
         snap.protocolMismatch   = g_protocolMismatch;

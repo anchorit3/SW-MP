@@ -4,8 +4,19 @@
 #include "../net/Protocol.h"
 #include <cstdint>
 #include <string>
+#include <vector>
 
 namespace swmp::CampaignHooks {
+
+struct LobbyCampaignSummary {
+    bool loaded = false;
+    uint32_t revision = 0;
+    int32_t p1Credits = 0;
+    int32_t p2Credits = 0;
+    int32_t p1Debt = 0;
+    int32_t p2Debt = 0;
+    std::vector<std::string> completedContracts;
+};
 
 /// Generates loose contract level files under DATA\Scripts\coop_contract_0{1,2}\
 /// and registers the RescuePod permadeath callback.
@@ -20,6 +31,11 @@ void Tick();
 
 /// Returns <sw_mp.dll dir>\coop_campaign.save without hardcoded user paths.
 std::wstring GetDefaultCampaignSavePath();
+
+LobbyCampaignSummary GetLobbyCampaignSummary();
+void SyncSaveToConnectedClient();
+bool IsInContractLevel();
+void OnReturnedToMainMenu();
 
 /// Loads (or creates) a pair campaign save and launches the specified contract level.
 bool StartContract(const std::string& contractId, const std::wstring& savePath, bool isHostSide = true);

@@ -60,10 +60,12 @@ void ProfileSurvivesRoundTrip() {
     assert(fleet::CountInStock(loaded.holdings.stock, fleet::Field::BigGun, 3) == 12);
 
     saved.hasCustomFleet = false;
+    saved.mode = ArenaPreset::CoopCampaign;
     assert(SaveLobbyProfile(path, saved));
     LobbyProfile starter;
     assert(LoadLobbyProfile(path, starter));
     assert(!starter.hasCustomFleet);
+    assert(starter.mode == ArenaPreset::CoopCampaign);
     DeleteFileA(path.c_str());
 }
 
@@ -311,7 +313,11 @@ void OnlyUsefulAddressesAreShown() {
 }
 
 void ProtocolPortalAndPatrolLayout() {
-    assert(kProtocolVersion == 26);
+    assert(kProtocolVersion == 27);
+    assert(static_cast<uint8_t>(ArenaPreset::CoopCampaign) == 7);
+    assert(IsCoopPreset(ArenaPreset::CoopCampaign));
+    assert(IsCampaignPreset(ArenaPreset::CoopCampaign));
+    assert(!IsCampaignPreset(ArenaPreset::CoopCustomHangar));
     assert(static_cast<uint8_t>(OrderType::ComeToPortal) == 8);
     assert(static_cast<uint8_t>(MsgType::RoundPatrolOrder) == 33);
     assert(static_cast<uint8_t>(MsgType::ShipStanceSync) == 34);
@@ -404,7 +410,7 @@ void ChatFormatAndDisconnectState() {
 }
 
 void ShopAndHangarSyncLogic() {
-    assert(kProtocolVersion == 26);
+    assert(kProtocolVersion == 27);
     assert(static_cast<uint8_t>(MsgType::StationStockDelta) == 38);
     assert(sizeof(MsgShipLoadoutSync) == sizeof(MsgHeader) + 4 + 1 + 1 + 2 + 32 + 32 + kMaxSyncedModulesPerShip * 32);
     assert(sizeof(MsgStationStockDelta) == sizeof(MsgHeader) + 1 + 3 + kMaxStationStockDeltas * sizeof(StationStockDeltaEntry));

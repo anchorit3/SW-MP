@@ -1,9 +1,11 @@
 #include "LobbyPages.h"
 
+#include "CampaignHooks.h"
 #include "LobbyModel.h"
 #include "LobbyText.h"
 #include "LobbyTiles.h"
 
+#include "../game/ContractCatalog.h"
 #include "../net/ChatFormat.h"
 #include "../net/LocalAddress.h"
 
@@ -24,13 +26,17 @@ constexpr uint32_t kIdleFieldColor    = 0xFF408080;
 constexpr int      kNoField           = -1;
 constexpr size_t   kPages             = static_cast<size_t>(Page::Count);
 constexpr size_t   kChatLines         = 19;
-constexpr size_t   kMissions          = 2;
+constexpr size_t   kMissions          = 3;
 constexpr size_t   kRecentChatLines   = 3;
 constexpr size_t   kLongestRecentLine = 38;
 
 enum EditField { kNameField, kIpField, kPortField, kChatField, kLobbyChatField, kFieldCount };
 
-constexpr ArenaPreset kMissionModes[kMissions] = {ArenaPreset::CoopCustomHangar, ArenaPreset::DuelCustomHangar};
+constexpr ArenaPreset kMissionModes[kMissions] = {
+    ArenaPreset::CoopCustomHangar,
+    ArenaPreset::DuelCustomHangar,
+    ArenaPreset::CoopCampaign,
+};
 
 struct MissionCard {
     gui::Visibility selection;
@@ -50,6 +56,7 @@ struct LobbyView {
     gui::TextSlot   youState;
     gui::TextSlot   partnerTitle;
     gui::TextSlot   partnerState;
+    gui::TextSlot   moneyNames;
     gui::TextSlot   moneyValues;
     gui::TextSlot   waiting;
     gui::TextSlot   nextStep;
@@ -63,6 +70,8 @@ struct LobbyView {
     std::array<gui::TextSlot, kChatLines> chat;
     std::array<gui::TextSlot, kRecentChatLines> recentChat;
     std::array<MissionCard, kMissions>    missions;
+    gui::TextSlot   budgetTitle;
+    gui::TextSlot   budgetText;
     gui::TextSlot   budget;
     gui::Button     budgetDown;
     gui::Button     budgetUp;
@@ -154,6 +163,23 @@ template <int Step>
 void __cdecl OnBudget(void*) {
     const SessionSnapshot session = MpSession::GetSnapshot();
     if (!CanChangeRules(session)) return;
+    if (IsCampaignPreset(session.customMode)) {
+        const CampaignHooks::LobbyCampaignSummary sum = CampaignHooks::GetLobbyCampaignSummary();
+        const bool hasDebt = (sum.p1Debt > 0 || sum.p2Debt > 0);
+        const auto avail = GetAvailableContracts(hasDebt, sum.completedContracts);
+        if (avail.size() < 2) return;
+        const std::string curId = ResolveSelectedContractId(hasDebt, sum.completedContracts, session.selectedContractId);
+        size_t curIdx = 0;
+        for (size_t i = 0; i < avail.size(); ++i) {
+            if (avail[i]->contractId == curId) {
+                curIdx = i;
+                break;
+            }
+        }
+        const size_t nextIdx = (curIdx + avail.size() + (Step > 0 ? 1 : avail.size() - 1)) % avail.size();
+        MpSession::RequestSetCampaignContract(avail[nextIdx]->contractId);
+        return;
+    }
     const auto* end = kBudgetPresets + kBudgetPresetCount;
     const auto* next = Step > 0 ? std::upper_bound(kBudgetPresets, end, session.budgetCredits)
                                 : std::lower_bound(kBudgetPresets, end, session.budgetCredits) - 1;
@@ -178,7 +204,14 @@ void __cdecl OnNext(void*) {
     if (!session.isConnected) {
         OpenPage(static_cast<Page>((static_cast<int>(g_page) + 1) % static_cast<int>(Page::Count)));
     } else if (CanStart(session)) {
-        MpSession::RequestLaunchCustomMatch(session.customMode);
+        if (IsCampaignPreset(session.customMode)) {
+            const CampaignHooks::LobbyCampaignSummary sum = CampaignHooks::GetLobbyCampaignSummary();
+            const bool hasDebt = (sum.p1Debt > 0 || sum.p2Debt > 0);
+            const std::string contractId = ResolveSelectedContractId(hasDebt, sum.completedContracts, session.selectedContractId);
+            MpSession::RequestLaunchCampaignContract(contractId);
+        } else {
+            MpSession::RequestLaunchCustomMatch(session.customMode);
+        }
     } else if (IsCompatible(session)) {
         MpSession::RequestSetReady(!session.localReady);
     }
@@ -224,12 +257,23 @@ void ShowTeams(const SessionSnapshot& session, const PlayerFleetConfig& own) {
         for (PilotTile& tile : g_view.partner) tile.ShowEmpty(false);
         return;
     }
-    ShowReadiness(g_view.partnerState, session.remoteReady, session.remoteSpent > session.budgetCredits);
+    ShowReadiness(g_view.partnerState, session.remoteReady,
+                  !IsCampaignPreset(session.customMode) && session.remoteSpent > session.budgetCredits);
     const PlayerFleetConfig remote = MpSession::GetRemoteFleetConfig();
     for (size_t i = 0; i < kMaxPilotSlots; ++i) g_view.partner[i].ShowUnit(remote, i + 1, false);
 }
 
 void ShowMoney(const SessionSnapshot& session) {
+    if (IsCampaignPreset(session.customMode)) {
+        const CampaignHooks::LobbyCampaignSummary sum = CampaignHooks::GetLobbyCampaignSummary();
+        g_view.moneyNames.Set(Tr(Text::CampaignRows));
+        const std::string saveText = sum.loaded ? ("rev " + std::to_string(sum.revision)) : std::string(Tr(Text::CampaignNew));
+        g_view.moneyValues.Set(std::string(Tr(Text::ModeCampaign)) + "|" + saveText + "|" +
+                               Credits(static_cast<uint32_t>(std::max(0, sum.p1Credits))) + "|" +
+                               Credits(static_cast<uint32_t>(std::max(0, sum.p2Credits))));
+        return;
+    }
+    g_view.moneyNames.Set(Tr(Text::MoneyRows));
     const uint32_t spent = SpentCredits();
     const int64_t left = static_cast<int64_t>(session.budgetCredits) - spent;
     g_view.moneyValues.Set(std::string(Tr(session.customMode == ArenaPreset::DuelCustomHangar ? Text::ModeDuel : Text::ModeCoop)) + "|" +
@@ -324,6 +368,37 @@ void ShowNewsPage(const SessionSnapshot& session) {
         g_view.missions[i].selection.Set(chosen);
         g_view.missions[i].mark.Set(chosen ? Tr(Text::MissionChosen) : "");
     }
+    if (IsCampaignPreset(session.customMode)) {
+        const CampaignHooks::LobbyCampaignSummary sum = CampaignHooks::GetLobbyCampaignSummary();
+        const bool hasDebt = (sum.p1Debt > 0 || sum.p2Debt > 0);
+        const auto avail = GetAvailableContracts(hasDebt, sum.completedContracts);
+        const std::string selectedId = ResolveSelectedContractId(hasDebt, sum.completedContracts, session.selectedContractId);
+        const ContractDefinition* contract = FindContractById(selectedId);
+        g_view.budgetTitle.Set(Tr(Text::CampaignContract));
+        if (contract) {
+            const int32_t rewardEach = contract->rewardCreditsTotal / 2;
+            const std::string saveLabel = sum.loaded ? ("rev " + std::to_string(sum.revision)) : std::string(Tr(Text::CampaignNew));
+            std::string body = Excerpt(PlainText(contract->briefing), 140) + "|" +
+                               std::string(Tr(Text::CampaignReward)) + ": +" +
+                               Credits(static_cast<uint32_t>(std::max(0, rewardEach))) + " (" + saveLabel + ")";
+            if (hasDebt) {
+                body += "|" + std::string(Tr(Text::CampaignDebt));
+            }
+            g_view.budgetText.Set(body);
+            g_view.budget.Set(Excerpt(PlainText(contract->title), 30));
+        } else {
+            g_view.budgetText.Set("");
+            g_view.budget.Set("-");
+        }
+        const bool canCycle = canChange && avail.size() > 1;
+        g_view.budgetDown.SetVisible(canCycle);
+        g_view.budgetUp.SetVisible(canCycle);
+        g_view.budgetDown.SetEnabled(canCycle);
+        g_view.budgetUp.SetEnabled(canCycle);
+        return;
+    }
+    g_view.budgetTitle.Set(Tr(Text::Budget));
+    g_view.budgetText.Set(Tr(Text::BudgetStory));
     g_view.budget.Set(Credits(session.budgetCredits));
     g_view.budgetDown.SetVisible(canChange);
     g_view.budgetUp.SetVisible(canChange);
@@ -415,7 +490,9 @@ void BindLobbyPage(void* window) {
     g_view.youState.Bind(gui::FindWidget(window, "pYouState"));
     g_view.partnerTitle.Bind(gui::FindWidget(window, "pPartnerHeaderText"));
     g_view.partnerState.Bind(gui::FindWidget(window, "pPartnerState"));
+    g_view.moneyNames.Bind(gui::FindWidget(window, "pMoneyNames"));
     g_view.moneyValues.Bind(gui::FindWidget(window, "pMoneyValues"));
+    g_view.moneyNames.Set(Tr(Text::MoneyRows));
     g_view.waiting.Bind(gui::FindWidget(window, "pWaitingText"));
     g_view.nextStep.Bind(gui::FindWidget(window, "pNextStep"));
     g_view.connectPanel.Bind(gui::FindWidget(window, "pConnect"));
@@ -440,14 +517,13 @@ void BindLobbyPage(void* window) {
     gui::SetText(gui::FindWidget(window, "pLblIp"), Tr(Text::HostIp));
     gui::SetText(gui::FindWidget(window, "pLblPort"), Tr(Text::Port));
     gui::SetText(gui::FindWidget(window, "pMoneyHeaderText"), Tr(Text::Money));
-    gui::SetLines(gui::FindWidget(window, "pMoneyNames"), Tr(Text::MoneyRows));
 }
 
 void BindNewsPage(void* window) {
-    static constexpr gui::ClickHandler kMissionHandlers[kMissions] = {&OnMission<0>, &OnMission<1>};
-    static constexpr Text kTitles[kMissions] = {Text::ModeCoop, Text::ModeDuel};
-    static constexpr Text kStories[kMissions] = {Text::MissionCoop, Text::MissionDuel};
-    static constexpr const char* kImages[kMissions] = {"hatchet_pirate", "Hammerhead_pirate"};
+    static constexpr gui::ClickHandler kMissionHandlers[kMissions] = {&OnMission<0>, &OnMission<1>, &OnMission<2>};
+    static constexpr Text kTitles[kMissions] = {Text::ModeCoop, Text::ModeDuel, Text::ModeCampaign};
+    static constexpr Text kStories[kMissions] = {Text::MissionCoop, Text::MissionDuel, Text::MissionCampaign};
+    static constexpr const char* kImages[kMissions] = {"hatchet_pirate", "Hammerhead_pirate", "Mothership"};
     for (size_t i = 0; i < kChatLines; ++i) {
         g_view.chat[i].Bind(gui::FindWidget(window, ("pChatLine" + std::to_string(i)).c_str()));
     }
@@ -460,13 +536,15 @@ void BindNewsPage(void* window) {
         gui::SetClickHandler(gui::FindWidget(card, "pMissionButton"), kMissionHandlers[i]);
         gui::Picture picture;
         picture.Bind(gui::FindWidget(card, "pMissionImage"));
-        picture.Show(gui::Art::Mission, kImages[i]);
+        picture.Show(i == 2 ? gui::Art::Ship : gui::Art::Mission, kImages[i]);
     }
+    g_view.budgetTitle.Bind(gui::FindWidget(window, "pBudgetTitle"));
+    g_view.budgetText.Bind(gui::FindWidget(window, "pBudgetText"));
     g_view.budget.Bind(gui::FindWidget(window, "pBudgetValue"));
     g_view.budgetDown.Bind(gui::FindWidget(window, "pBudgetLeft"), &OnBudget<-1>);
     g_view.budgetUp.Bind(gui::FindWidget(window, "pBudgetRight"), &OnBudget<1>);
-    gui::SetText(gui::FindWidget(window, "pBudgetTitle"), Tr(Text::Budget));
-    gui::SetText(gui::FindWidget(window, "pBudgetText"), Tr(Text::BudgetStory));
+    g_view.budgetTitle.Set(Tr(Text::Budget));
+    g_view.budgetText.Set(Tr(Text::BudgetStory));
     gui::SetText(gui::ItemLabel(gui::FindWidget(window, "pNewsCaption")), Tr(Text::News));
     gui::SetText(gui::ItemLabel(gui::FindWidget(window, "pMissionCaption")), LocalizedOr("#UI_Missions", "Missions"));
 }

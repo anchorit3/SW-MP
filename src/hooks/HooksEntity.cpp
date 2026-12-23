@@ -667,4 +667,11 @@ bool MpHooks::RemoveLootContainer(void* containerPtr) {
     return ok;
 }
 
+void MpHooks::SetCoopRadarSharing(bool enabled) {
+    g_coopRadarSharingActive.store(enabled, std::memory_order_release);
+    if (enabled) {
+        g_coopRadarScanLogged.store(false, std::memory_order_release);
+    }
+}
+
 } // namespace swmp

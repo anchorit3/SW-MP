@@ -5,7 +5,7 @@
 
 namespace swmp {
 
-constexpr uint16_t kProtocolVersion = 26;
+constexpr uint16_t kProtocolVersion = 27;
 
 enum class ArenaPreset : uint8_t {
     Fighters4v4      = 0,
@@ -15,7 +15,8 @@ enum class ArenaPreset : uint8_t {
     CoopPirateWaves  = 4,
     CoopCustomHangar = 5,
     DuelCustomHangar = 6,
-    Count            = 7,
+    CoopCampaign     = 7,
+    Count            = 8,
 };
 
 inline ArenaPreset ClampArenaPreset(uint8_t raw) {
@@ -25,7 +26,13 @@ inline ArenaPreset ClampArenaPreset(uint8_t raw) {
 }
 
 inline bool IsCoopPreset(ArenaPreset preset) {
-    return preset == ArenaPreset::CoopPirateWaves || preset == ArenaPreset::CoopCustomHangar;
+    return preset == ArenaPreset::CoopPirateWaves ||
+           preset == ArenaPreset::CoopCustomHangar ||
+           preset == ArenaPreset::CoopCampaign;
+}
+
+inline bool IsCampaignPreset(ArenaPreset preset) {
+    return preset == ArenaPreset::CoopCampaign;
 }
 
 inline bool IsCustomHangarPreset(ArenaPreset preset) {
@@ -41,6 +48,7 @@ inline const char* ArenaPresetLabel(ArenaPreset preset) {
     case ArenaPreset::CoopPirateWaves:  return "CO-OP: Pirate Waves (Quick)";
     case ArenaPreset::CoopCustomHangar: return "HANGAR CO-OP: Pirate Waves (Base + 6)";
     case ArenaPreset::DuelCustomHangar: return "HANGAR 1v1: Custom Fleet (Base + 6)";
+    case ArenaPreset::CoopCampaign:     return "CO-OP CAMPAIGN: Contracts";
     default:                            return "Fighters 4v4 (Light)";
     }
 }
@@ -230,6 +238,7 @@ struct MsgHangarBudget {
     uint32_t    budgetCredits;
     ArenaPreset selectedCustomMode;
     uint8_t     reserved[3];
+    char        selectedContractId[32];
 };
 
 struct MsgLaunchCustom {

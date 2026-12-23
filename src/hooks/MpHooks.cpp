@@ -263,9 +263,13 @@ int __fastcall Hook_SetState(void* ecx, void*, int32_t state) {
         g_pendingDockAction.store(0, std::memory_order_release);
         MpHooks::RestorePauseHudLabels();
     }
-    if (state == kStateMainMenu && !g_autoBootEnabled && g_emptyArenaMapLoaded.load(std::memory_order_acquire)) {
+    if (state == kStateMainMenu && !g_autoBootEnabled &&
+        (g_emptyArenaMapLoaded.load(std::memory_order_acquire) || CampaignHooks::IsInContractLevel())) {
+        CampaignHooks::OnReturnedToMainMenu();
         MpSession::LeaveMatch();
         lobby::ReopenAfterMatch();
+    } else if (state == kStateMainMenu && CampaignHooks::IsInContractLevel()) {
+        CampaignHooks::OnReturnedToMainMenu();
     }
     if (state == kStateMainMenu || state == kStateLoadLevel) {
         MpHooks::CleanupStaleLevelEffects();
@@ -290,8 +294,9 @@ int __fastcall Hook_MainTick(void* ecx, void*) {
     lobby::Tick();
     const bool matchAborted = MpSession::ConsumeMatchAborted();
     const bool matchClosed = g_returnToLobbyRequested.exchange(false, std::memory_order_acq_rel);
-    if ((matchAborted || matchClosed) && !g_autoBootEnabled &&
-        g_emptyArenaMapLoaded.load(std::memory_order_acquire)) {
+    const bool inMatchLevel = g_emptyArenaMapLoaded.load(std::memory_order_acquire) ||
+                              CampaignHooks::IsInContractLevel();
+    if ((matchAborted || matchClosed) && !g_autoBootEnabled && inMatchLevel) {
         lobby::CloseMissionChatIfOpen();
         if (void* worldManager = ResolveWorldManager()) {
             Hook_SetState(static_cast<uint8_t*>(worldManager) + 0x11C, nullptr, kStateMainMenu);
@@ -303,6 +308,10 @@ int __fastcall Hook_MainTick(void* ecx, void*) {
             g_autoArenaTriggered = true;
             MpHooks::LoadEmptyArenaLevel();
         }
+    }
+    if (!g_emptyArenaMapLoaded.load(std::memory_order_acquire) && CampaignHooks::IsInContractLevel()) {
+        EnsureDockLuaCallbacksRegisteredSEH();
+        EnsureLobbyMenuLocPatched();
     }
     if (g_emptyArenaMapLoaded.load(std::memory_order_acquire)) {
         EnforceArenaNoCampaignUiFlagSEH();

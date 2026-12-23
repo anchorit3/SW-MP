@@ -106,6 +106,7 @@ public:
     static std::vector<StationStockDelta> ConsumeLocalShopStockDeltas();
     static bool  ApplyRemoteStationStockDelta(const std::vector<StationStockDelta>& deltas);
     static void  ResetDockingStationState();
+    static void  SetCoopRadarSharing(bool enabled);
 
     static bool IsFlightLeader(void* ship);
     static bool CollectFlightMembers(uint32_t anyMemberNetId, std::vector<uint32_t>& outMemberNetIds);

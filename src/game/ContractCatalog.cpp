@@ -268,4 +268,34 @@ size_t GetContractTotalWaveCount(const ContractDefinition& contract) {
     return 1u + contract.reinforcementWaves.size();
 }
 
+std::vector<const ContractDefinition*> GetAvailableContracts(
+    bool hasActiveDebt,
+    const std::vector<std::string>& completedContracts) {
+    std::vector<const ContractDefinition*> out;
+    for (const auto& c : GetContractCatalog()) {
+        if (IsContractAvailable(c, hasActiveDebt, completedContracts)) {
+            out.push_back(&c);
+        }
+    }
+    return out;
+}
+
+std::string ResolveSelectedContractId(
+    bool hasActiveDebt,
+    const std::vector<std::string>& completedContracts,
+    const std::string& requestedId) {
+    const auto avail = GetAvailableContracts(hasActiveDebt, completedContracts);
+    if (avail.empty()) {
+        return {};
+    }
+    if (!requestedId.empty()) {
+        for (const auto* c : avail) {
+            if (EqualsIgnoreCase(c->contractId, requestedId)) {
+                return c->contractId;
+            }
+        }
+    }
+    return avail.front()->contractId;
+}
+
 } // namespace swmp

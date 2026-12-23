@@ -50,6 +50,7 @@ struct SessionSnapshot {
     bool        remoteReady = false;
     bool        hasRemoteFleet = false;
     ArenaPreset customMode = ArenaPreset::CoopCustomHangar;
+    std::string selectedContractId;
     std::string remotePlayerName;
     std::string remoteVersion;
     bool        protocolMismatch = false;
@@ -81,7 +82,11 @@ public:
     static void UpdateLocalFleetConfig(const PlayerFleetConfig& cfg);
     static void RequestSetReady(bool ready);
     static void RequestSetBudget(uint32_t budgetCredits, ArenaPreset customMode);
+    static void RequestSetCampaignContract(const std::string& contractId);
     static void RequestLaunchCustomMatch(ArenaPreset customMode);
+    static void RequestLaunchCampaignContract(const std::string& contractId);
+    static void BeginCampaignContractSession(bool isHost);
+    static void MarkCampaignContractFinished();
 
     // Fast lock-free checks for game hooks
     static bool IsClientSyncActive();

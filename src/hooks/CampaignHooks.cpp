@@ -74,6 +74,13 @@ struct PendingRemoteLaunch {
 
 bool g_installed = false;
 std::mutex g_mutex;
+std::mutex g_summaryMutex;
+std::atomic<bool> g_contractLevelLoaded{false};
+bool g_summaryCacheValid = false;
+LobbyCampaignSummary g_summaryCache{};
+FILETIME g_summaryWriteTime{};
+DWORD g_summaryFileSizeLow = 0;
+DWORD g_summaryFileSizeHigh = 0;
 ContractPhase g_phase = ContractPhase::Idle;
 CoopCampaignSave g_activeSave;
 std::wstring g_activeSavePath;
@@ -100,8 +107,14 @@ uint32_t g_pendingRemoteSaveRev = 0;
 uint64_t g_pendingRemoteSaveHash = 0;
 PendingRemoteLaunch g_pendingRemoteLaunch{};
 
-void BroadcastSaveToClient(const CoopCampaignSave& save) {
-    if (!MpSession::IsHostSyncActive()) return;
+void InvalidateLobbySummaryCache() {
+    std::lock_guard<std::mutex> lock(g_summaryMutex);
+    g_summaryCacheValid = false;
+}
+
+void BroadcastSaveToClient(const CoopCampaignSave& save, bool allowInLobby = false) {
+    if (!allowInLobby && !MpSession::IsHostSyncActive()) return;
+    if (allowInLobby && !MpSession::IsConnectedAtomic()) return;
     const std::string blob = SerializeCoopCampaignSave(save);
     MsgCampaignSaveHeader hdr{};
     hdr.revision = save.revision;
@@ -972,6 +985,8 @@ void AbortActiveContract(const char* reason) {
         g_lastReportedClientCredits = -1;
         g_lastSentClientCredits = -1;
     }
+    g_contractLevelLoaded.store(false, std::memory_order_release);
+    InvalidateLobbySummaryCache();
 
     MP_LOG_ERROR("[CAMPAIGN] Aborting contract '%s': %s",
                  contractId.c_str(), reason ? reason : "unknown");
@@ -1450,6 +1465,8 @@ void CompleteActiveContractVictory() {
     if (!savePath.empty()) {
         SaveCoopCampaignToFile(savePath, saveSnap);
     }
+    InvalidateLobbySummaryCache();
+    MpSession::MarkCampaignContractFinished();
     EscapePodHooks::ResetState();
 
     {
@@ -1481,19 +1498,19 @@ void CompleteActiveContractVictory() {
             std::snprintf(
                 lua, sizeof(lua),
                 "if ShowMsgBox then ShowMsgBox(\"DLUG SPLACONY\", "
-                "\"%s ukonczony!|Dlug wyzerowany, zwrot za amunicje: P1 +%d Cr, P2 +%d Cr.|Zapis: rev %u\", nil, nil) end\n",
+                "\"%s ukonczony!|Dlug wyzerowany, zwrot za amunicje: P1 +%d Cr, P2 +%d Cr.|Zapis: rev %u\", MP_OnReturnToLobby, MP_OnReturnToLobby) end\n",
                 EscapeLuaString(contract->title).c_str(), half1, half2, saveSnap.revision);
         } else if (half1 == half2) {
             std::snprintf(
                 lua, sizeof(lua),
                 "if ShowMsgBox then ShowMsgBox(\"KONTRAKT WYKONANY\", "
-                "\"%s ukonczony!|Nagroda: +%d Cr dla kazdego gracza.|Zapis kampanii: rev %u\", nil, nil) end\n",
+                "\"%s ukonczony!|Nagroda: +%d Cr dla kazdego gracza.|Zapis kampanii: rev %u\", MP_OnReturnToLobby, MP_OnReturnToLobby) end\n",
                 EscapeLuaString(contract->title).c_str(), half1, saveSnap.revision);
         } else {
             std::snprintf(
                 lua, sizeof(lua),
                 "if ShowMsgBox then ShowMsgBox(\"KONTRAKT WYKONANY\", "
-                "\"%s ukonczony!|Nagroda: P1 +%d Cr, P2 +%d Cr.|Zapis kampanii: rev %u\", nil, nil) end\n",
+                "\"%s ukonczony!|Nagroda: P1 +%d Cr, P2 +%d Cr.|Zapis kampanii: rev %u\", MP_OnReturnToLobby, MP_OnReturnToLobby) end\n",
                 EscapeLuaString(contract->title).c_str(), half1, half2, saveSnap.revision);
         }
         const std::string luaCp1250 = Utf8ToCp1250(lua);
@@ -1571,6 +1588,8 @@ void CompleteActiveContractDefeat(bool p1BaseDestroyed, bool p2BaseDestroyed, bo
     if (!savePath.empty()) {
         SaveCoopCampaignToFile(savePath, saveSnap);
     }
+    InvalidateLobbySummaryCache();
+    MpSession::MarkCampaignContractFinished();
     EscapePodHooks::ResetState();
 
     {
@@ -1603,7 +1622,7 @@ void CompleteActiveContractDefeat(bool p1BaseDestroyed, bool p2BaseDestroyed, bo
         std::snprintf(
             lua, sizeof(lua),
             "if ShowMsgBox then ShowMsgBox(\"%s\", "
-            "\"%s nieudany.|Odbudowa: P1 %d Cr (dlug %d), P2 %d Cr (dlug %d).|Utraceni piloci: %d.|Zapis: rev %u\", nil, nil) end\n",
+            "\"%s nieudany.|Odbudowa: P1 %d Cr (dlug %d), P2 %d Cr (dlug %d).|Utraceni piloci: %d.|Zapis: rev %u\", MP_OnReturnToLobby, MP_OnReturnToLobby) end\n",
             isRetreat ? "ODWROT" : "KONTRAKT PRZEGRANY",
             EscapeLuaString(title).c_str(),
             summary.player1RebuildCost, saveSnap.player1Debt,
@@ -2398,6 +2417,10 @@ bool StartContractInternal(const std::string& contractId,
 
     const uint32_t rev = save.revision;
     const uint64_t hash = ComputeCampaignContentHash(save);
+    if (MpSession::IsConnectedAtomic()) {
+        MpSession::BeginCampaignContractSession(isHostSide);
+        MpHooks::SetCoopRadarSharing(true);
+    }
     if (isHostSide && MpSession::IsHostSyncActive()) {
         BroadcastSaveToClient(save);
     }
@@ -2430,6 +2453,8 @@ bool StartContractInternal(const std::string& contractId,
         AbortActiveContract("LoadNamedLevelSEH failed");
         return false;
     }
+    g_contractLevelLoaded.store(true, std::memory_order_release);
+    InvalidateLobbySummaryCache();
     MpSession::ResetEntityTrackingForNewLevel();
 
     if (isHostSide && MpSession::IsHostSyncActive()) {
@@ -2447,6 +2472,82 @@ bool StartContractInternal(const std::string& contractId,
 
 std::wstring GetDefaultCampaignSavePath() {
     return GetDllDirectoryPath() + L"\\coop_campaign.save";
+}
+
+LobbyCampaignSummary GetLobbyCampaignSummary() {
+    const std::wstring path = GetDefaultCampaignSavePath();
+    WIN32_FILE_ATTRIBUTE_DATA attr{};
+    const bool exists = GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &attr) != 0;
+    std::lock_guard<std::mutex> lock(g_summaryMutex);
+    if (!exists) {
+        g_summaryCache = LobbyCampaignSummary{};
+        g_summaryCacheValid = true;
+        g_summaryWriteTime = FILETIME{};
+        g_summaryFileSizeLow = 0;
+        g_summaryFileSizeHigh = 0;
+        return g_summaryCache;
+    }
+    const bool unchanged = g_summaryCacheValid &&
+        g_summaryCache.loaded &&
+        CompareFileTime(&attr.ftLastWriteTime, &g_summaryWriteTime) == 0 &&
+        attr.nFileSizeLow == g_summaryFileSizeLow &&
+        attr.nFileSizeHigh == g_summaryFileSizeHigh;
+    if (unchanged) {
+        return g_summaryCache;
+    }
+    CoopCampaignSave save{};
+    LobbyCampaignSummary summary{};
+    if (LoadCoopCampaignFromFileEx(path, save) == CampaignSaveLoadResult::Ok) {
+        summary.loaded = true;
+        summary.revision = save.revision;
+        summary.p1Credits = save.player1Fleet.credits;
+        summary.p2Credits = save.player2Fleet.credits;
+        summary.p1Debt = save.player1Debt;
+        summary.p2Debt = save.player2Debt;
+        summary.completedContracts = save.completedContracts;
+    }
+    g_summaryCache = summary;
+    g_summaryCacheValid = true;
+    g_summaryWriteTime = attr.ftLastWriteTime;
+    g_summaryFileSizeLow = attr.nFileSizeLow;
+    g_summaryFileSizeHigh = attr.nFileSizeHigh;
+    return g_summaryCache;
+}
+
+void SyncSaveToConnectedClient() {
+    if (!MpSession::IsConnectedAtomic() || !MpSession::GetSnapshot().isHost) {
+        return;
+    }
+    const std::wstring path = GetDefaultCampaignSavePath();
+    CoopCampaignSave save{};
+    if (!LoadOrCreateCampaignSave(path, save)) {
+        return;
+    }
+    InvalidateLobbySummaryCache();
+    BroadcastSaveToClient(save, true);
+}
+
+bool IsInContractLevel() {
+    return g_contractLevelLoaded.load(std::memory_order_acquire);
+}
+
+void OnReturnedToMainMenu() {
+    g_contractLevelLoaded.store(false, std::memory_order_release);
+    InvalidateLobbySummaryCache();
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (g_phase != ContractPhase::Idle) {
+        g_phase = ContractPhase::Idle;
+    }
+    g_expectedEnemyNetIds.clear();
+    g_currentWaveIndex = 0;
+    g_pendingRemoteWaves.clear();
+    g_spawnedHullByPilotId.clear();
+    g_sawLiveEnemyInContract = false;
+    g_sawLiveMothershipInContract = false;
+    g_sawP1MsAlive = false;
+    g_sawP2MsAlive = false;
+    g_lastReportedClientCredits = -1;
+    g_lastSentClientCredits = -1;
 }
 
 bool Install() {
@@ -2473,6 +2574,8 @@ void Shutdown() {
     g_lastReportedClientCredits = -1;
     g_lastSentClientCredits = -1;
     g_pendingRemoteLaunch = PendingRemoteLaunch{};
+    g_contractLevelLoaded.store(false, std::memory_order_release);
+    InvalidateLobbySummaryCache();
     g_installed = false;
 }
 
@@ -2820,6 +2923,7 @@ void OnRemoteCampaignSaveReceived(uint32_t revision, const std::string& serializ
             syncedRev = incoming.revision;
             syncedHash = incHash;
             syncedOk = true;
+            InvalidateLobbySummaryCache();
             std::lock_guard<std::mutex> lock(g_mutex);
             g_activeSave = std::move(incoming);
             g_activeSavePath = path;
@@ -2926,8 +3030,30 @@ void OnRemoteContractResult(bool victory, uint32_t newRevision, int32_t rewardEa
             g_pendingRemoteLaunch = PendingRemoteLaunch{};
         }
     }
+    InvalidateLobbySummaryCache();
+    MpSession::MarkCampaignContractFinished();
     if (emitQuest) {
         EmitContractQuestState(waveIdx, victory ? "QUEST_DONE" : "QUEST_FAILED");
+        if (!IsAutomatedTestMode()) {
+            const ContractDefinition* contract = FindContractById(contractId);
+            const std::string title = contract ? contract->title : contractId;
+            char lua[512] = {};
+            if (victory) {
+                std::snprintf(
+                    lua, sizeof(lua),
+                    "if ShowMsgBox then ShowMsgBox(\"KONTRAKT WYKONANY\", "
+                    "\"%s ukonczony!|Nagroda: +%d Cr.|Zapis kampanii: rev %u\", MP_OnReturnToLobby, MP_OnReturnToLobby) end\n",
+                    EscapeLuaString(title).c_str(), rewardEach, newRevision);
+            } else {
+                std::snprintf(
+                    lua, sizeof(lua),
+                    "if ShowMsgBox then ShowMsgBox(\"KONTRAKT PRZEGRANY\", "
+                    "\"%s nieudany.|Zapis kampanii: rev %u\", MP_OnReturnToLobby, MP_OnReturnToLobby) end\n",
+                    EscapeLuaString(title).c_str(), newRevision);
+            }
+            const std::string luaCp1250 = Utf8ToCp1250(lua);
+            MpHooks::RunLuaString(luaCp1250.c_str());
+        }
     }
 }
 

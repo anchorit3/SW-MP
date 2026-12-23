@@ -117,8 +117,10 @@ bool LoadLobbyProfile(const std::string& iniPath, LobbyProfile& profile) {
     if (port >= kMinPort && port <= kMaxPort) profile.port = static_cast<uint16_t>(port);
     const uint32_t budget = ReadNumber("BudgetCredits", iniPath);
     if (budget >= kMinBudgetCredits && budget <= kMaxBudgetCredits) profile.budgetCredits = budget;
-    profile.mode = ReadNumber("CustomMode", iniPath) == 1 ? ArenaPreset::DuelCustomHangar
-                                                          : ArenaPreset::CoopCustomHangar;
+    const uint32_t rawMode = ReadNumber("CustomMode", iniPath);
+    profile.mode = rawMode == 2 ? ArenaPreset::CoopCampaign
+                 : rawMode == 1 ? ArenaPreset::DuelCustomHangar
+                                : ArenaPreset::CoopCustomHangar;
     profile.hasCustomFleet = ReadNumber("FleetSaved", iniPath) == 1 && ReadFleet(iniPath, profile.holdings.fleet);
     if (profile.hasCustomFleet) profile.holdings.stock = StockFromText(ReadText(kFleetSection, "Stock", iniPath));
     if (profile.hasCustomFleet) profile.holdings.saleLosses = (std::min)(ReadNumber("SaleLosses", iniPath), kMaxBudgetCredits);
@@ -129,7 +131,10 @@ bool SaveLobbyProfile(const std::string& iniPath, const LobbyProfile& profile) {
     bool ok = WriteText(kProfileSection, "PlayerName", profile.playerName, iniPath);
     ok &= WriteText(kProfileSection, "TargetIp", profile.targetIp, iniPath);
     ok &= WriteText(kProfileSection, "Port", std::to_string(profile.port), iniPath);
-    ok &= WriteText(kProfileSection, "CustomMode", profile.mode == ArenaPreset::DuelCustomHangar ? "1" : "0", iniPath);
+    const char* modeText = profile.mode == ArenaPreset::CoopCampaign     ? "2"
+                         : profile.mode == ArenaPreset::DuelCustomHangar ? "1"
+                                                                         : "0";
+    ok &= WriteText(kProfileSection, "CustomMode", modeText, iniPath);
     ok &= WriteText(kProfileSection, "BudgetCredits", std::to_string(profile.budgetCredits), iniPath);
     ok &= WriteText(kProfileSection, "FleetSaved", profile.hasCustomFleet ? "1" : "0", iniPath);
     if (!profile.hasCustomFleet) return ok;

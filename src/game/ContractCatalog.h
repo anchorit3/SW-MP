@@ -62,4 +62,13 @@ bool IsContractAvailable(const ContractDefinition& contract,
 
 size_t GetContractTotalWaveCount(const ContractDefinition& contract);
 
+std::vector<const ContractDefinition*> GetAvailableContracts(
+    bool hasActiveDebt,
+    const std::vector<std::string>& completedContracts);
+
+std::string ResolveSelectedContractId(
+    bool hasActiveDebt,
+    const std::vector<std::string>& completedContracts,
+    const std::string& requestedId);
+
 } // namespace swmp
