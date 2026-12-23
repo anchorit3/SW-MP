@@ -38,9 +38,10 @@ struct MailInboxState {
 /// Returns contract mails backed by ContractCatalog (only playable catalog contracts are included).
 const std::vector<ContractMailEntry>& GetDefaultContractMails();
 
-/// Returns all default mails whose prerequisites are satisfied by completedIds or state.completedIds.
+/// Returns mails available under ContractCatalog::IsContractAvailable using completedIds, state.completedIds, and active debt status.
 std::vector<ContractMailEntry> GetAvailableMails(const MailInboxState& state,
-                                                 const std::vector<std::string>& completedIds);
+                                                 const std::vector<std::string>& completedIds,
+                                                 bool hasActiveDebt = false);
 
 /// Marks a contract mail as read (case-insensitive, idempotent).
 void MarkMailRead(MailInboxState& state, const std::string& contractId);

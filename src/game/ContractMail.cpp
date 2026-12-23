@@ -189,17 +189,21 @@ const std::vector<ContractMailEntry>& GetDefaultContractMails() {
 }
 
 std::vector<ContractMailEntry> GetAvailableMails(const MailInboxState& state,
-                                                 const std::vector<std::string>& completedIds) {
+                                                 const std::vector<std::string>& completedIds,
+                                                 bool hasActiveDebt) {
+    std::vector<std::string> allCompleted;
+    allCompleted.reserve(completedIds.size() + state.completedIds.size());
+    for (const auto& id : completedIds) {
+        AddUniqueId(allCompleted, id);
+    }
+    for (const auto& id : state.completedIds) {
+        AddUniqueId(allCompleted, id);
+    }
+
     std::vector<ContractMailEntry> result;
     for (const auto& mail : GetDefaultContractMails()) {
-        bool unlocked = true;
-        for (const auto& prereq : mail.prerequisiteIds) {
-            if (!ContainsId(completedIds, prereq) && !ContainsId(state.completedIds, prereq)) {
-                unlocked = false;
-                break;
-            }
-        }
-        if (unlocked) {
+        const ContractDefinition* contract = FindContractById(mail.contractId);
+        if (contract && IsContractAvailable(*contract, hasActiveDebt, allCompleted)) {
             result.push_back(mail);
         }
     }

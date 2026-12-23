@@ -19,8 +19,8 @@ int main() {
     assert(defaults.size() == catalog.size());
     assert(ContainsMailId(defaults, "coop_contract_01"));
     assert(ContainsMailId(defaults, "coop_contract_02"));
-    assert(!ContainsMailId(defaults, "coop_contract_03"));
-    assert(!ContainsMailId(defaults, "coop_contract_04"));
+    assert(ContainsMailId(defaults, "coop_contract_recovery"));
+    assert(ContainsMailId(defaults, "coop_contract_debt"));
 
     for (const auto& m : defaults) {
         const auto* c = swmp::FindContractById(m.contractId);
@@ -40,14 +40,34 @@ int main() {
     }
 
     swmp::MailInboxState state;
-    auto avail0 = swmp::GetAvailableMails(state, {});
-    assert(avail0.size() == 1);
-    assert(avail0[0].contractId == "coop_contract_01");
+    auto avail0 = swmp::GetAvailableMails(state, {}, false);
+    assert(avail0.size() == 2);
+    assert(ContainsMailId(avail0, "coop_contract_01"));
+    assert(ContainsMailId(avail0, "coop_contract_recovery"));
+    assert(!ContainsMailId(avail0, "coop_contract_02"));
+    assert(!ContainsMailId(avail0, "coop_contract_debt"));
 
-    auto avail1 = swmp::GetAvailableMails(state, { "COOP_CONTRACT_01" });
+    auto availDebt = swmp::GetAvailableMails(state, {}, true);
+    assert(availDebt.size() == 1);
+    assert(availDebt[0].contractId == "coop_contract_debt");
+
+    auto avail1 = swmp::GetAvailableMails(state, { "COOP_CONTRACT_01" }, false);
     assert(avail1.size() == 2);
-    assert(ContainsMailId(avail1, "coop_contract_01"));
     assert(ContainsMailId(avail1, "coop_contract_02"));
+    assert(ContainsMailId(avail1, "coop_contract_recovery"));
+    assert(!ContainsMailId(avail1, "coop_contract_01"));
+    assert(!ContainsMailId(avail1, "coop_contract_debt"));
+
+    auto avail2 = swmp::GetAvailableMails(state, { "coop_contract_01", "coop_contract_02" }, false);
+    assert(avail2.size() == 1);
+    assert(avail2[0].contractId == "coop_contract_recovery");
+
+    swmp::MailInboxState stateCompleted;
+    swmp::MarkMailCompleted(stateCompleted, "coop_contract_01");
+    auto availFromState = swmp::GetAvailableMails(stateCompleted, {}, false);
+    assert(availFromState.size() == 2);
+    assert(ContainsMailId(availFromState, "coop_contract_02"));
+    assert(ContainsMailId(availFromState, "coop_contract_recovery"));
 
     assert(!swmp::IsMailRead(state, "coop_contract_02"));
     swmp::MarkMailRead(state, "coop_contract_02");
