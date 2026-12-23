@@ -8,6 +8,8 @@ namespace swmp::fleet {
 
 namespace {
 
+constexpr int kAutoEquipAttempts = 6;
+
 struct Choice {
     uint8_t* value = nullptr;
     size_t   count = 0;
@@ -140,6 +142,35 @@ void TakeHullOrBuyIt(Holdings& holdings, size_t unit) {
     StripPilotModules(pilot);
     TakeFromStock(holdings.stock, Field::Hull, pilot.hullIdx);
     pilot.active = 1;
+}
+
+uint32_t LossOnSale(Field field, size_t index) {
+    const uint32_t cost = DescribeItem(field, index).cost;
+    return cost - SalePrice(cost);
+}
+
+uint32_t LossOnReplacedModules(const PlayerFleetConfig& before, const PlayerFleetConfig& after, size_t unit) {
+    Stock kept;
+    for (const Row row : ModuleRows(after, unit)) AddToStock(kept, row.field, ReadRow(after, unit, row).index);
+    uint32_t loss = 0;
+    for (const Row row : ModuleRows(before, unit)) {
+        const size_t index = ReadRow(before, unit, row).index;
+        if (IsTradable(row.field, index) && !TakeFromStock(kept, row.field, index)) loss += LossOnSale(row.field, index);
+    }
+    return loss;
+}
+
+Holdings AutoEquipped(const Holdings& holdings, size_t unit, uint32_t available) {
+    Holdings equipped = holdings;
+    PlayerFleetConfig& fleet = equipped.fleet;
+    if (unit == kBaseUnit) {
+        AutoEquipBaseLoadout(fleet.base, ComputeAutoEquipBudgetForBase(fleet, available));
+    } else {
+        AutoEquipPilotSlot(Pilot(fleet, unit), ComputeAutoEquipBudgetForPilot(fleet, unit - 1, available));
+    }
+    SanitizeFleetConfig(fleet);
+    equipped.saleLosses += LossOnReplacedModules(holdings.fleet, fleet, unit);
+    return equipped;
 }
 
 void AppendSlots(std::vector<Row>& rows, Field field, size_t count) {
@@ -297,6 +328,10 @@ RowValue DescribeItem(Field field, size_t index) {
     return Priced(ModuleCatalog(field, count)[index], index);
 }
 
+uint32_t SalePrice(uint32_t cost) {
+    return cost == 1 ? 1 : cost / 2;
+}
+
 uint32_t StockCost(const Stock& stock) {
     uint32_t total = 0;
     for (const StockItem& item : stock) total += DescribeItem(item.field, item.index).cost * item.count;
@@ -304,7 +339,7 @@ uint32_t StockCost(const Stock& stock) {
 }
 
 uint32_t TotalCost(const Holdings& holdings) {
-    return ComputeFleetCost(holdings.fleet) + StockCost(holdings.stock);
+    return ComputeFleetCost(holdings.fleet) + StockCost(holdings.stock) + holdings.saleLosses;
 }
 
 uint32_t CountInStock(const Stock& stock, Field field, size_t index) {
@@ -334,6 +369,12 @@ bool TakeFromStock(Stock& stock, Field field, size_t index) {
     const auto item = FindInStock(stock, field, index);
     if (item == stock.end()) return false;
     if (--item->count == 0) stock.erase(item);
+    return true;
+}
+
+bool SellFromStock(Holdings& holdings, Field field, size_t index) {
+    if (!TakeFromStock(holdings.stock, field, index)) return false;
+    holdings.saleLosses += LossOnSale(field, index);
     return true;
 }
 
@@ -428,16 +469,20 @@ void StripUnit(Holdings& holdings, size_t unit) {
 }
 
 void AutoEquipUnit(Holdings& holdings, size_t unit, uint32_t budgetCredits) {
-    PlayerFleetConfig& fleet = holdings.fleet;
-    if (!IsUnitActive(fleet, unit)) return;
-    const uint32_t stored = StockCost(holdings.stock);
-    const uint32_t available = budgetCredits > stored ? budgetCredits - stored : 0;
-    if (unit == kBaseUnit) {
-        AutoEquipBaseLoadout(fleet.base, ComputeAutoEquipBudgetForBase(fleet, available));
-    } else {
-        AutoEquipPilotSlot(Pilot(fleet, unit), ComputeAutoEquipBudgetForPilot(fleet, unit - 1, available));
+    if (!IsUnitActive(holdings.fleet, unit)) return;
+    const uint32_t reserved = StockCost(holdings.stock) + holdings.saleLosses;
+    uint32_t available = budgetCredits > reserved ? budgetCredits - reserved : 0;
+    for (int attempt = 0; attempt < kAutoEquipAttempts; ++attempt) {
+        const Holdings equipped = AutoEquipped(holdings, unit, available);
+        const uint32_t total = TotalCost(equipped);
+        if (total <= budgetCredits) {
+            const bool isUpgrade = UnitCost(equipped.fleet, unit) > UnitCost(holdings.fleet, unit);
+            if (isUpgrade || TotalCost(holdings) > budgetCredits) holdings = equipped;
+            return;
+        }
+        const uint32_t excess = total - budgetCredits;
+        available = available > excess ? available - excess : 0;
     }
-    SanitizeFleetConfig(fleet);
 }
 
 }

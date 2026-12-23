@@ -65,7 +65,7 @@ void SetMatchRules(uint32_t budgetCredits, ArenaPreset mode) {
 }
 
 fleet::Holdings CurrentHoldings() {
-    return {MpSession::GetLocalFleetConfig(), g_profile.holdings.stock};
+    return {MpSession::GetLocalFleetConfig(), g_profile.holdings.stock, g_profile.holdings.saleLosses};
 }
 
 uint32_t SpentCredits() {
@@ -81,7 +81,7 @@ void ApplyHoldings(const fleet::Holdings& holdings) {
 
 void ResetToStarterFleet() {
     g_profile.hasCustomFleet = false;
-    g_profile.holdings.stock.clear();
+    g_profile.holdings = {};
     const SessionSnapshot session = MpSession::GetSnapshot();
     UseStarterFleet(session.budgetCredits, PlaysAsClient(session));
     SaveProfile();

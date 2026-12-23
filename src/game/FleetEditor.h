@@ -66,6 +66,7 @@ using Stock = std::vector<StockItem>;
 struct Holdings {
     PlayerFleetConfig fleet{};
     Stock             stock;
+    uint32_t          saleLosses = 0;
 };
 
 bool IsModuleField(Field field);
@@ -77,12 +78,14 @@ void Assign(PlayerFleetConfig& fleet, size_t unit, Row row, size_t index);
 
 bool IsTradable(Field field, size_t index);
 RowValue DescribeItem(Field field, size_t index);
+uint32_t SalePrice(uint32_t cost);
 uint32_t StockCost(const Stock& stock);
 uint32_t TotalCost(const Holdings& holdings);
 uint32_t CountInStock(const Stock& stock, Field field, size_t index);
 bool AddToStock(Stock& stock, Field field, size_t index, uint32_t count = 1);
 bool TakeFromStock(Stock& stock, Field field, size_t index);
 
+bool SellFromStock(Holdings& holdings, Field field, size_t index);
 bool MountFromStock(Holdings& holdings, size_t unit, Row row, size_t index);
 void Unmount(Holdings& holdings, size_t unit, Row row);
 bool FitFromStock(Holdings& holdings, size_t unit, Field field, size_t index);

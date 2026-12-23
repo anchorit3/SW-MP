@@ -107,11 +107,13 @@ export PROTON_LOG_DIR="${PROTON_LOG_DIR:-$HOME}"
 # The same applies to audio: winepulse/winealsa need 32-bit libpulse, libasound
 # and libudev, otherwise Wine has no sound driver and the game crashes on a null
 # sound object right after InitApplication (EnterCriticalSection on 0xF8).
+# Without 32-bit gnutls Wine has no HTTPS, so the updater cannot reach GitHub.
 # 64-bit processes skip wrong-class libraries, so this is safe to set globally.
 SW_LDPATH=""
 if command -v nix-build >/dev/null 2>&1; then
     for attr in pkgsi686Linux.freetype.out pkgsi686Linux.fontconfig.lib \
-                 pkgsi686Linux.libpulseaudio.out pkgsi686Linux.alsa-lib.out pkgsi686Linux.systemdLibs.out; do
+                 pkgsi686Linux.libpulseaudio.out pkgsi686Linux.alsa-lib.out pkgsi686Linux.systemdLibs.out \
+                 pkgsi686Linux.gnutls.out; do
         p="$(nix-build '<nixpkgs>' -A "$attr" --no-out-link 2>/dev/null || true)"
         [[ -n "$p" && -d "$p/lib" ]] && SW_LDPATH="${SW_LDPATH:+$SW_LDPATH:}$p/lib"
     done

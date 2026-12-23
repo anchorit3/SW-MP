@@ -121,6 +121,7 @@ bool LoadLobbyProfile(const std::string& iniPath, LobbyProfile& profile) {
                                                           : ArenaPreset::CoopCustomHangar;
     profile.hasCustomFleet = ReadNumber("FleetSaved", iniPath) == 1 && ReadFleet(iniPath, profile.holdings.fleet);
     if (profile.hasCustomFleet) profile.holdings.stock = StockFromText(ReadText(kFleetSection, "Stock", iniPath));
+    if (profile.hasCustomFleet) profile.holdings.saleLosses = (std::min)(ReadNumber("SaleLosses", iniPath), kMaxBudgetCredits);
     return true;
 }
 
@@ -137,6 +138,7 @@ bool SaveLobbyProfile(const std::string& iniPath, const LobbyProfile& profile) {
     for (size_t slot = 0; slot < kMaxPilotSlots; ++slot) {
         ok &= WriteText(kFleetSection, PilotKey(slot), ToCsv(profile.holdings.fleet.pilots[slot]), iniPath);
     }
+    ok &= WriteText(kProfileSection, "SaleLosses", std::to_string(profile.holdings.saleLosses), iniPath);
     ok &= WriteText(kFleetSection, "Stock", StockToText(profile.holdings.stock), iniPath);
     return ok;
 }

@@ -37,6 +37,7 @@ void ProfileSurvivesRoundTrip() {
     saved.holdings.fleet = MakeStarterFleet(600000, true);
     assert(fleet::AddToStock(saved.holdings.stock, fleet::Field::BigGun, 3, 12));
     assert(fleet::AddToStock(saved.holdings.stock, fleet::Field::Hull, 0));
+    saved.holdings.saleLosses = 1250;
     fleet::StepRow(saved.holdings.fleet, 2, {fleet::Field::Skin, 0}, 1);
     assert(SaveLobbyProfile(path, saved));
 
@@ -49,6 +50,7 @@ void ProfileSurvivesRoundTrip() {
     assert(loaded.mode == saved.mode);
     assert(loaded.hasCustomFleet);
     assert(std::memcmp(&loaded.holdings.fleet, &saved.holdings.fleet, sizeof(PlayerFleetConfig)) == 0);
+    assert(loaded.holdings.saleLosses == 1250);
     assert(loaded.holdings.stock.size() == 2);
     assert(loaded.holdings.stock[0].field == fleet::Field::Hull);
     assert(fleet::CountInStock(loaded.holdings.stock, fleet::Field::BigGun, 3) == 12);
@@ -251,6 +253,35 @@ void SwappedShipsLoseNothing() {
     }
 }
 
+void SellingGivesHalfBack() {
+    assert(fleet::SalePrice(0) == 0 && fleet::SalePrice(1) == 1 && fleet::SalePrice(5) == 2 && fleet::SalePrice(100) == 50);
+    fleet::Holdings holdings{MakeStarterFleet(kDefaultBudgetCredits), {}};
+    const uint32_t before = fleet::TotalCost(holdings);
+    const uint32_t price = fleet::DescribeItem(fleet::Field::Hull, 5).cost;
+    assert(!fleet::SellFromStock(holdings, fleet::Field::Hull, 5));
+    fleet::AddToStock(holdings.stock, fleet::Field::Hull, 5);
+    assert(fleet::TotalCost(holdings) == before + price);
+    assert(fleet::SellFromStock(holdings, fleet::Field::Hull, 5));
+    assert(fleet::TotalCost(holdings) == before + price - fleet::SalePrice(price));
+}
+
+void AutoEquipSellsWhatItReplaces() {
+    for (size_t unit = 0; unit < fleet::kUnitCount; ++unit) {
+        fleet::Holdings holdings{MakeStarterFleet(kDefaultBudgetCredits), {}};
+        const uint32_t budget = kDefaultBudgetCredits * 3;
+        const uint32_t before = fleet::UnitCost(holdings.fleet, unit);
+        fleet::AutoEquipUnit(holdings, unit, budget);
+        assert(fleet::UnitCost(holdings.fleet, unit) >= before);
+        assert(fleet::TotalCost(holdings) <= budget);
+        for (int press = 0; press < 5; ++press) {
+            const uint32_t cost = fleet::UnitCost(holdings.fleet, unit);
+            fleet::AutoEquipUnit(holdings, unit, budget);
+            assert(fleet::UnitCost(holdings.fleet, unit) >= cost);
+            assert(fleet::TotalCost(holdings) <= budget);
+        }
+    }
+}
+
 void SquadPaintCoversTheWholeTeam() {
     PlayerFleetConfig fleet = MakeStarterFleet(kDefaultBudgetCredits);
     for (size_t step = 0; step < kMaxBaseVariants; ++step) {
@@ -281,6 +312,8 @@ int main() {
     SwappedModulesReturnToTheStock();
     SwappedShipsLoseNothing();
     ModulesFindASuitableSlot();
+    SellingGivesHalfBack();
+    AutoEquipSellsWhatItReplaces();
     SquadPaintCoversTheWholeTeam();
     OnlyUsefulAddressesAreShown();
     ProfileSurvivesRoundTrip();

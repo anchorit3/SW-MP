@@ -25,11 +25,11 @@ scripts\deploy.bat "C:\path\Star Wolves"  :: copies both plus mod_data\ next to 
 
 Linux / NixOS (cross-compile, Proton): `scripts/build_dll_linux.sh --deploy`, `scripts/build_linux.sh`, then `scripts/run_linux.sh`.
 
-Dependencies (MinHook, ENet) are fetched by CMake.
+Dependencies (MinHook, ENet, miniz) are fetched by CMake.
 
 ## Usage
 1. Copy `sw_mp_starter.exe`, `sw_mp.dll` and the `mod_data\` folder into the Star Wolves folder (next to `StarWolves.exe`).
-2. Start `sw_mp_starter.exe`. It copies `mod_data\` into `DATA\`, starts the game and loads the mod.
+2. Start `sw_mp_starter.exe`. It installs a newer release from GitHub if there is one (set `SW_MP_NO_UPDATE=1` to skip this), copies `mod_data\` into `DATA\`, starts the game and loads the mod.
 3. In the game's main menu choose **Multiplayer**. One player clicks **Host game**, the other enters the host's IP and clicks **Join game** (default port `27015`).
 4. Optionally open **Edit fleet**. The host picks the mode and the budget.
 5. Both click **I am ready**, the host clicks **Start match**.
@@ -40,7 +40,7 @@ Dependencies (MinHook, ENet) are fetched by CMake.
 | `src/hooks` | In-process hooks into the game (orders, damage, docking, menu and lobby screen) |
 | `src/net` | Protocol, session state, ENet transport |
 | `src/game` | Hangar catalog, budgets, auto-equip |
-| `src/starter` | Starter executable: mod_data sync, game start, DLL injection |
+| `src/starter` | Starter executable: auto-updater, mod_data sync, game start, DLL injection |
 | `src/ui` | Legacy Win32 hangar window |
 | `mod_data/` | Loose `DATA\` overrides: main menu and lobby screens (`GUI/`), faction Mothership and pilot variant assets |
 | `docs/` | Game internals, reverse-engineering notes, architecture |

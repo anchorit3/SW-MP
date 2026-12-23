@@ -349,7 +349,7 @@ void __cdecl OnBuy(void*) {
 
 void __cdecl OnSell(void*) {
     if (g_selection.kind != Picked::Stored) return;
-    EditHoldings([](fleet::Holdings& holdings) { fleet::TakeFromStock(holdings.stock, g_selection.field, g_selection.index); });
+    EditHoldings([](fleet::Holdings& holdings) { fleet::SellFromStock(holdings, g_selection.field, g_selection.index); });
     if (fleet::CountInStock(CurrentHoldings().stock, g_selection.field, g_selection.index) == 0) ClearSelection();
 }
 
@@ -541,6 +541,12 @@ void ShowItemDetails(const fleet::ShopItem& item) {
                          count(Text::Rockets, hull.rockets) + count(Text::Systems, hull.systems));
 }
 
+fleet::RowValue PricedForSale(fleet::Field field, size_t index) {
+    fleet::RowValue item = fleet::DescribeItem(field, index);
+    item.cost = fleet::SalePrice(item.cost);
+    return item;
+}
+
 void ShowInfo(uint32_t budget) {
     const bool offered = g_selection.kind == Picked::Offer;
     const bool stored = g_selection.kind == Picked::Stored;
@@ -556,7 +562,7 @@ void ShowInfo(uint32_t budget) {
         return;
     }
     const fleet::ShopItem item{g_selection.field, fleet::DescribeItem(g_selection.field, g_selection.index)};
-    g_base.infoTile.ShowItem(item.field, item.value, false, kColorStd);
+    g_base.infoTile.ShowItem(item.field, stored ? PricedForSale(item.field, item.value.index) : item.value, false, kColorStd);
     g_base.buy.SetEnabled(CanAfford(item.value, budget));
     ShowItemDetails(item);
 }
@@ -592,7 +598,7 @@ void ShowStock() {
             continue;
         }
         const fleet::StockItem& item = stock[first + i];
-        g_base.stock[i].ShowItem(item.field, fleet::DescribeItem(item.field, item.index),
+        g_base.stock[i].ShowItem(item.field, PricedForSale(item.field, item.index),
                                  g_selection.IsItem(Picked::Stored, item.field, item.index), kColorStd, !g_baseShowsShip);
         g_base.stock[i].SetCount(item.count);
     }

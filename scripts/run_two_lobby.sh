@@ -69,7 +69,7 @@ start_copy() {
     local home="${HOME_OF[$1]}"
     (
         cd "$home/game"
-        GAME_DIR="$home/game" COMPATDATA="$home/compatdata/46270" \
+        GAME_DIR="$home/game" COMPATDATA="$home/compatdata/46270" SW_MP_NO_UPDATE=1 \
             setsid nohup "$ROOT/scripts/run_linux.sh" > "$home/$1.out" 2>&1 < /dev/null &
     )
 }

@@ -66,6 +66,19 @@ target_link_libraries(enet_static PUBLIC
     winmm
 )
 
+# miniz v3.0.2 (ZIP reader for the updater in sw_mp_starter)
+set(CMAKE_POLICY_VERSION_MINIMUM "3.5")
+set(BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+set(INSTALL_PROJECT OFF CACHE BOOL "" FORCE)
+set(AMALGAMATE_SOURCES OFF CACHE BOOL "" FORCE)
+FetchContent_Declare(
+    miniz
+    GIT_REPOSITORY https://github.com/richgel999/miniz.git
+    GIT_TAG 3.0.2
+    GIT_SHALLOW TRUE
+)
+FetchContent_MakeAvailable(miniz)
+
 # Shared MP DLL injected into StarWolves.exe
 add_library(sw_mp SHARED
     src/dllmain.cpp
@@ -133,8 +146,13 @@ target_link_libraries(sw_mp PRIVATE
 
 add_executable(sw_mp_starter WIN32
     src/starter/StarterMain.cpp
+    src/starter/Download.cpp
     src/starter/GameProcess.cpp
     src/starter/ModData.cpp
+    src/starter/Package.cpp
+    src/starter/ProgressWindow.cpp
+    src/starter/ReleaseFeed.cpp
+    src/starter/Updater.cpp
 )
 
 target_compile_features(sw_mp_starter PRIVATE cxx_std_17)
@@ -154,9 +172,27 @@ if(MSVC)
     target_compile_options(sw_mp_starter PRIVATE /W3 /MP /EHsc /utf-8)
 endif()
 
-target_link_libraries(sw_mp_starter PRIVATE user32 kernel32)
+target_link_libraries(sw_mp_starter PRIVATE miniz winhttp comctl32 gdi32 user32 kernel32)
 
 if(NOT MINGW)
+    add_executable(test_updater
+        tests/test_updater.cpp
+        src/starter/Package.cpp
+        src/starter/ReleaseFeed.cpp
+    )
+    target_include_directories(test_updater PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    )
+    target_compile_definitions(test_updater PRIVATE
+        NOMINMAX
+        WIN32_LEAN_AND_MEAN
+        _CRT_SECURE_NO_WARNINGS
+    )
+    target_link_libraries(test_updater PRIVATE miniz)
+    if(MSVC)
+        target_compile_options(test_updater PRIVATE /W3 /MP /EHsc /utf-8)
+    endif()
+
     add_executable(test_fleet_profile
         tests/test_fleet_profile.cpp
         src/game/FleetProfile.cpp
