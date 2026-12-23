@@ -35,7 +35,7 @@ struct MailInboxState {
     std::vector<std::string> completedIds;
 };
 
-/// Returns the default static catalog of co-op contract mails (coop_contract_01..04).
+/// Returns contract mails backed by ContractCatalog (only playable catalog contracts are included).
 const std::vector<ContractMailEntry>& GetDefaultContractMails();
 
 /// Returns all default mails whose prerequisites are satisfied by completedIds or state.completedIds.

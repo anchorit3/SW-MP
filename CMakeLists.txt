@@ -251,6 +251,7 @@ if(NOT MINGW)
 
     add_executable(test_contract_mail
         tests/test_contract_mail.cpp
+        src/game/ContractCatalog.cpp
         src/game/ContractMail.cpp
     )
     target_include_directories(test_contract_mail PRIVATE

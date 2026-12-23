@@ -1,4 +1,5 @@
 #include "ContractMail.h"
+#include "ContractCatalog.h"
 
 #include <algorithm>
 #include <cctype>
@@ -96,18 +97,24 @@ bool ParseSchemaVersion(const std::string& value, uint32_t& outVersion) {
 
 } // namespace
 
-const std::vector<ContractMailEntry>& GetDefaultContractMails() {
-    static const std::vector<ContractMailEntry> kMails = {
+struct MailPresentationMeta {
+    const char* contractId;
+    const char* senderCallsign;
+    ContractBriefingType briefingType;
+    const char* titleEn;
+    const char* bodyEn;
+    uint8_t difficulty;
+    uint8_t suggestedPlayers;
+};
+
+const MailPresentationMeta* FindPresentationMeta(const std::string& contractId) {
+    static constexpr MailPresentationMeta kMeta[] = {
         {
             "coop_contract_01",
             "Corinth Dispatch",
             ContractBriefingType::Upfront,
-            "Oczyszczenie Szlaku Korynt",
             "Clear the Corinth Route",
-            "Piraci zablokowali szlak handlowy w sektorze Korynt. Wyleccie obydwoma skrzydlami i zniszczcie eskadre rajderow.",
             "Pirates have blockaded the Corinth trade route. Launch both wings and destroy the raider squadron.",
-            {},
-            30000,
             1,
             2,
         },
@@ -115,42 +122,69 @@ const std::vector<ContractMailEntry>& GetDefaultContractMails() {
             "coop_contract_02",
             "Frontier Intel",
             ContractBriefingType::Upfront,
-            "Szturm na Posterunek Piratow",
             "Pirate Outpost Assault",
-            "Po oczyszczeniu szlaku pora uderzyc na posterunek piratow w Czerwonej Rubiezy i wyeliminowac obrone.",
             "With the route cleared, strike the pirate outpost in Red Frontier and eliminate its defenders.",
-            { "coop_contract_01" },
-            50000,
             2,
             2,
         },
         {
-            "coop_contract_03",
-            "Relay Control K-7",
-            ContractBriefingType::LiveRadioMeeting,
-            "Spotkanie przy Przekazniku K-7",
-            "Relay K-7 Live Rendezvous",
-            "Zlecenie wymaga odprawy na zywo. Podleccie do boi spotkaniowej przy Stacji Przekaznikowej K-7, aby odebrac szyfrowane wytyczne radiowe.",
-            "This contract requires a live briefing. Approach the meeting buoy near Relay Station K-7 to receive encrypted radio orders.",
-            { "coop_contract_01" },
-            45000,
-            2,
+            "coop_contract_recovery",
+            "Sector Patrol",
+            ContractBriefingType::Upfront,
+            "Security Patrol",
+            "Easy recovery contract: clear three pirate scouts along the trade lane.",
+            1,
             2,
         },
         {
-            "coop_contract_04",
-            "Amber Convoy Lead",
+            "coop_contract_debt",
+            "Star Wolves Patron",
             ContractBriefingType::LiveRadioMeeting,
-            "Eskorta Konwoju Bursztyn",
-            "Amber Convoy Escort",
-            "Trzy transportowce kupieckie potrzebuja eskorty przez korytarz Bursztynowego Dryfu. Dalsze komunikaty i zmiany sytuacji beda podawane przez radio.",
-            "Three merchant transports require escort through the Amber Drift corridor. Live radio updates will guide you through incoming raids.",
-            { "coop_contract_02" },
-            65000,
+            "Debt Repayment: Wolf Squadron",
+            "Complete this contract to clear all active debt with a symbolic ammunition refund.",
             3,
             2,
         },
     };
+    for (const auto& m : kMeta) {
+        if (EqualsIgnoreCase(m.contractId, contractId)) {
+            return &m;
+        }
+    }
+    return nullptr;
+}
+
+const std::vector<ContractMailEntry>& GetDefaultContractMails() {
+    static const std::vector<ContractMailEntry> kMails = []() {
+        std::vector<ContractMailEntry> built;
+        for (const auto& contract : GetContractCatalog()) {
+            ContractMailEntry entry;
+            entry.contractId = contract.contractId;
+            entry.titlePl = contract.title;
+            entry.bodyPl = contract.briefing;
+            entry.rewardCredits = contract.rewardCreditsTotal;
+            if (!contract.prerequisiteContractId.empty()) {
+                entry.prerequisiteIds.push_back(contract.prerequisiteContractId);
+            }
+            if (const MailPresentationMeta* meta = FindPresentationMeta(contract.contractId)) {
+                entry.senderCallsign = meta->senderCallsign;
+                entry.briefingType = meta->briefingType;
+                entry.titleEn = meta->titleEn;
+                entry.bodyEn = meta->bodyEn;
+                entry.difficulty = meta->difficulty;
+                entry.suggestedPlayers = meta->suggestedPlayers;
+            } else {
+                entry.senderCallsign = "Contract Dispatch";
+                entry.briefingType = ContractBriefingType::Upfront;
+                entry.titleEn = contract.title;
+                entry.bodyEn = contract.briefing;
+                entry.difficulty = 1;
+                entry.suggestedPlayers = 2;
+            }
+            built.push_back(std::move(entry));
+        }
+        return built;
+    }();
     return kMails;
 }
 
