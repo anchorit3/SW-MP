@@ -987,6 +987,14 @@ bool TryExtractOrderSEH(void* cmdQueuePlus4C0, const void* cmd, bool arenaOnly,
         if (vtbl == kVtblCmdComeToPortal) {
             const auto* target = *reinterpret_cast<const uint8_t* const*>(cmdBytes + 0x08);
             if (!target) return false;
+            const uint32_t targetVtbl = *reinterpret_cast<const uint32_t*>(target);
+            if (targetVtbl == kVtblPortal &&
+                TryReadCarcassPosSEH(reinterpret_cast<uintptr_t>(target), outDestPos)) {
+                outType = OrderType::ComeToPortal;
+                outTargetId = 0u;
+                outMoveFlags = 0u;
+                return true;
+            }
             uint32_t targetId = 0u;
             if (TryReadCarcassNetIdNoBodyCheckSEH(reinterpret_cast<uintptr_t>(target), arenaOnly, targetId)) {
                 outType = OrderType::Dock;

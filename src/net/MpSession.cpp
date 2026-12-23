@@ -2468,7 +2468,7 @@ void MpSession::TickOnGameThread() {
     }
 
     // 1. Clear stale pre-sync orders on Client & execute incoming orders
-    if (clearClientOrders || !remoteOrders.empty()) {
+    if (clearClientOrders || !remoteOrders.empty() || !remoteRoundPatrols.empty()) {
         std::unordered_map<uint32_t, void*> entityMap;
         MpHooks::BuildEntityMap(entityMap, arenaOnly);
 
