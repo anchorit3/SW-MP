@@ -50,6 +50,8 @@ struct SessionSnapshot {
     bool        remoteReady = false;
     bool        hasRemoteFleet = false;
     ArenaPreset customMode = ArenaPreset::CoopCustomHangar;
+    std::string selectedContractId;
+    CampaignSyncStatus campaignSyncStatus = CampaignSyncStatus::NotSynced;
     std::string remotePlayerName;
     std::string remoteVersion;
     bool        protocolMismatch = false;
@@ -81,7 +83,11 @@ public:
     static void UpdateLocalFleetConfig(const PlayerFleetConfig& cfg);
     static void RequestSetReady(bool ready);
     static void RequestSetBudget(uint32_t budgetCredits, ArenaPreset customMode);
+    static void RequestSetCampaignContract(const std::string& contractId);
     static void RequestLaunchCustomMatch(ArenaPreset customMode);
+    static void RequestLaunchCampaignContract(const std::string& contractId);
+    static void BeginCampaignContractSession(bool isHost);
+    static void MarkCampaignContractFinished();
 
     // Fast lock-free checks for game hooks
     static bool IsClientSyncActive();
@@ -119,6 +125,8 @@ public:
     // Co-op campaign save & contract sync (Step 3 MVP)
     static void SendCampaignSaveHeader(const MsgCampaignSaveHeader& msg);
     static void SendCampaignSaveBlob(uint32_t revision, const std::string& serializedSave);
+    static void SendCampaignSaveSyncAck(CampaignSyncStatus status, uint32_t clientRevision, uint64_t clientHash);
+    static void SetLocalCampaignSyncStatus(CampaignSyncStatus status);
     static void SendCampaignLaunchContract(const char* contractId, const char* levelName, uint32_t revision, uint64_t contentHash);
     static void SendCampaignContractResult(bool victory, uint32_t newRevision, int32_t rewardEach, const char* contractId);
     static void SendCampaignSpawnWave(const char* contractId, uint32_t waveIndex);

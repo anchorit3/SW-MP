@@ -275,15 +275,15 @@ my $base = panel("pPageBase", box(0, 0, 800, 600),
 
 sub mission_card {
     my ($i, $t) = @_;
-    return panel("pMission$i", box(15, $t, 360, 165),
-        panel("pMissionSel", box(0, 0, 355, 152) . ";texture=white_ramka;stretch=1;color=IntStd"),
-        text("pMissionTitle", box(10, 10, 240, 60) . ";word_wrap=1;fontname=int00;fontcolor=IntGreen"),
-        panel("pMissionFrame", box(264, 9, 82, 82) . ";texture=white_ramka;stretch=1;color=IntBlue",
-            panel("pMissionImage", box(1, 1, 80, 80) . ";stretch=1")),
-        text("pMissionText", box(10, 74, 245, 80) . ";word_wrap=1;$std"),
-        text("pMissionMark", box(255, 96, 95, 20) . ";$mid;fontname=int01;fontcolor=IntGreen"),
-        button("pMissionButton", box(0, 0, 355, 152) . ";" . hot_frame()),
-        divider("pMissionLine", 2, 155, 350));
+    return panel("pMission$i", box(15, $t, 360, 116),
+        panel("pMissionSel", box(0, 0, 355, 108) . ";texture=white_ramka;stretch=1;color=IntStd"),
+        text("pMissionTitle", box(10, 8, 250, 22) . ";fontname=int00;fontcolor=IntGreen"),
+        panel("pMissionFrame", box(274, 8, 72, 72) . ";texture=white_ramka;stretch=1;color=IntBlue",
+            panel("pMissionImage", box(1, 1, 70, 70) . ";stretch=1")),
+        text("pMissionText", box(10, 32, 250, 72) . ";word_wrap=1;$std"),
+        text("pMissionMark", box(262, 84, 92, 20) . ";$mid;fontname=int01;fontcolor=IntGreen"),
+        button("pMissionButton", box(0, 0, 355, 108) . ";" . hot_frame()),
+        divider("pMissionLine", 2, 112, 350));
 }
 
 my $news = panel("pPageNews", box(0, 0, 800, 600),
@@ -293,12 +293,12 @@ my $news = panel("pPageNews", box(0, 0, 800, 600),
         edit("Chat", 20, 515, 355, 38, "|")),
     panel("pNewsRight", box(405, 20, 395, 575) . ";texture=right_panel_first;stretch=1;transparent=1",
         title_tab("pMissionCaption", 220, 135),
-        mission_card(0, 35), mission_card(1, 200),
-        text("pBudgetTitle", box(25, 380, 240, 20) . ";fontname=int00;fontcolor=IntGreen"),
-        text("pBudgetText", box(25, 410, 340, 60) . ";word_wrap=1;$std"),
-        button("pBudgetLeft", box(110, 480, 24, 16) . ";" . skin("ArrowLeft")),
-        text("pBudgetValue", box(134, 477, 130, 20) . ";$mid;$head"),
-        button("pBudgetRight", box(264, 480, 24, 16) . ";" . skin("ArrowRight"))));
+        mission_card(0, 32), mission_card(1, 152), mission_card(2, 272),
+        text("pBudgetTitle", box(25, 396, 345, 20) . ";fontname=int00;fontcolor=IntGreen"),
+        text("pBudgetText", box(25, 420, 345, 76) . ";word_wrap=1;$std"),
+        button("pBudgetLeft", box(25, 504, 24, 16) . ";" . skin("ArrowLeft")),
+        text("pBudgetValue", box(53, 501, 290, 20) . ";$mid;$head"),
+        button("pBudgetRight", box(347, 504, 24, 16) . ";" . skin("ArrowRight"))));
 
 my $frame = panel("pBackPanel", "texture=wnd_ramka;autosize=1;left=-50;top=-25;$rel",
     panel("pBackPanel_Right", "texture=wnd_ramka_1;autosize=1;left=759;top=5;$rel"),

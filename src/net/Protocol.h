@@ -5,7 +5,7 @@
 
 namespace swmp {
 
-constexpr uint16_t kProtocolVersion = 26;
+constexpr uint16_t kProtocolVersion = 27;
 
 enum class ArenaPreset : uint8_t {
     Fighters4v4      = 0,
@@ -15,7 +15,8 @@ enum class ArenaPreset : uint8_t {
     CoopPirateWaves  = 4,
     CoopCustomHangar = 5,
     DuelCustomHangar = 6,
-    Count            = 7,
+    CoopCampaign     = 7,
+    Count            = 8,
 };
 
 inline ArenaPreset ClampArenaPreset(uint8_t raw) {
@@ -25,7 +26,13 @@ inline ArenaPreset ClampArenaPreset(uint8_t raw) {
 }
 
 inline bool IsCoopPreset(ArenaPreset preset) {
-    return preset == ArenaPreset::CoopPirateWaves || preset == ArenaPreset::CoopCustomHangar;
+    return preset == ArenaPreset::CoopPirateWaves ||
+           preset == ArenaPreset::CoopCustomHangar ||
+           preset == ArenaPreset::CoopCampaign;
+}
+
+inline bool IsCampaignPreset(ArenaPreset preset) {
+    return preset == ArenaPreset::CoopCampaign;
 }
 
 inline bool IsCustomHangarPreset(ArenaPreset preset) {
@@ -41,6 +48,7 @@ inline const char* ArenaPresetLabel(ArenaPreset preset) {
     case ArenaPreset::CoopPirateWaves:  return "CO-OP: Pirate Waves (Quick)";
     case ArenaPreset::CoopCustomHangar: return "HANGAR CO-OP: Pirate Waves (Base + 6)";
     case ArenaPreset::DuelCustomHangar: return "HANGAR 1v1: Custom Fleet (Base + 6)";
+    case ArenaPreset::CoopCampaign:     return "CO-OP CAMPAIGN: Contracts";
     default:                            return "Fighters 4v4 (Light)";
     }
 }
@@ -84,6 +92,16 @@ enum class MsgType : uint8_t {
     PilotXpSync            = 36,
     PilotPerkSync          = 37,
     StationStockDelta      = 38,
+    CampaignSaveSyncAck    = 39,
+};
+
+enum class CampaignSyncStatus : uint8_t {
+    NotSynced         = 0,
+    Synced            = 1,
+    ClientNewer       = 2,
+    Conflict          = 3,
+    DifferentCampaign = 4,
+    Error             = 5,
 };
 
 enum class StanceKind : uint8_t {
@@ -230,6 +248,7 @@ struct MsgHangarBudget {
     uint32_t    budgetCredits;
     ArenaPreset selectedCustomMode;
     uint8_t     reserved[3];
+    char        selectedContractId[32];
 };
 
 struct MsgLaunchCustom {
@@ -397,6 +416,14 @@ struct MsgCampaignSpawnWave {
     char      contractId[48];
 };
 
+struct MsgCampaignSaveSyncAck {
+    MsgHeader          hdr;
+    CampaignSyncStatus status;
+    uint8_t            reserved[3];
+    uint32_t           clientRevision;
+    uint64_t           clientHash;
+};
+
 constexpr uint8_t kMaxPatrolWaypoints = 16;
 
 struct MsgRoundPatrolOrder {
@@ -473,6 +500,8 @@ static_assert(sizeof(MsgPilotPerkSync) == sizeof(MsgHeader) + 56,
 
 static_assert(sizeof(MsgCampaignSpawnWave) == sizeof(MsgHeader) + sizeof(uint32_t) + 48,
               "MsgCampaignSpawnWave packed layout");
+static_assert(sizeof(MsgCampaignSaveSyncAck) == sizeof(MsgHeader) + 16,
+              "MsgCampaignSaveSyncAck packed layout");
 
 static_assert(sizeof(MsgLaunchCustom) < 1024, "MsgLaunchCustom should stay compact");
 

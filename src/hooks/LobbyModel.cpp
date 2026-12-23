@@ -99,6 +99,7 @@ bool CanChangeRules(const SessionSnapshot& session) {
 }
 
 bool IsOverBudget(const SessionSnapshot& session) {
+    if (IsCampaignPreset(session.customMode)) return false;
     return SpentCredits() > session.budgetCredits;
 }
 

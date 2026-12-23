@@ -125,6 +125,21 @@ int main() {
     assert(!swmp::DeserializeContractMailState("[ContractMail]\nschema=1abc\n", bad));
     assert(!swmp::DeserializeContractMailState("[ContractMail]\nschema=1\nread\n", bad));
 
+    const auto catAvail0 = swmp::GetAvailableContracts(false, {});
+    assert(catAvail0.size() == 2);
+    assert(swmp::ResolveSelectedContractId(false, {}, "") == "coop_contract_01");
+    assert(swmp::ResolveSelectedContractId(false, {}, "coop_contract_02") == "coop_contract_01");
+    assert(swmp::ResolveSelectedContractId(false, {}, "coop_contract_recovery") == "coop_contract_recovery");
+
+    const auto catAvail1 = swmp::GetAvailableContracts(false, { "coop_contract_01" });
+    assert(catAvail1.size() == 2);
+    assert(swmp::ResolveSelectedContractId(false, { "coop_contract_01" }, "coop_contract_01") == "coop_contract_02");
+    assert(swmp::ResolveSelectedContractId(false, { "coop_contract_01" }, "COOP_CONTRACT_02") == "coop_contract_02");
+
+    const auto catAvailDebt = swmp::GetAvailableContracts(true, { "coop_contract_01" });
+    assert(catAvailDebt.size() == 1 && catAvailDebt[0]->contractId == "coop_contract_debt");
+    assert(swmp::ResolveSelectedContractId(true, { "coop_contract_01" }, "coop_contract_02") == "coop_contract_debt");
+
     std::printf("[PASS] test_contract_mail: all assertions passed (%zu bytes serialized)\n", ini.size());
     return 0;
 }

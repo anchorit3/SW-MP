@@ -721,6 +721,22 @@ int main() {
         }
     }
 
+    {
+        swmp::CoopCampaignSave a = swmp::CreateStarterCampaignSave("camp_alpha", "Dawid", "Arek");
+        swmp::CoopCampaignSave b = swmp::CreateStarterCampaignSave("CAMP_ALPHA", "arek", "dawid");
+        swmp::CoopCampaignSave c = swmp::CreateStarterCampaignSave("camp_beta", "Dawid", "Arek");
+        swmp::CoopCampaignSave d = swmp::CreateStarterCampaignSave("camp_alpha", "Dawid", "Bob");
+        swmp::CoopCampaignSave e = a;
+        e.campaignId.clear();
+        assert(swmp::AreSameCampaignIdentity(a, b));
+        assert(!swmp::AreSameCampaignIdentity(a, c));
+        assert(!swmp::AreSameCampaignIdentity(a, d));
+        assert(!swmp::AreSameCampaignIdentity(a, e));
+        const std::string id1 = swmp::GenerateUniqueCampaignId("Dawid", "Arek");
+        const std::string id2 = swmp::GenerateUniqueCampaignId("Dawid", "Arek");
+        assert(!id1.empty() && !id2.empty() && id1 != id2);
+    }
+
     _wremove(tmpPath.c_str());
     std::printf("[PASS] test_coop_campaign_save: all assertions passed (%zu bytes serialized)\n", serialized.size());
     return 0;
