@@ -9,6 +9,7 @@
 namespace swmp {
 
 constexpr uint32_t kLoanLedgerSchemaVersion = 1;
+constexpr uint32_t kLootTableSchemaVersion = 1;
 
 /// One salvageable item entry placed onto the post-mission shared loot table.
 struct LootEntry {
@@ -107,5 +108,15 @@ std::string SerializeLoanLedger(const LoanLedger& ledger);
 
 /// Strictly parses a serialized LoanLedger INI document. Leaves outLedger unchanged on failure.
 bool DeserializeLoanLedger(const std::string& text, LoanLedger& outLedger);
+
+std::string SerializeLootTable(const LootTableState& state);
+
+bool DeserializeLootTable(const std::string& text, LootTableState& outState);
+
+std::vector<LootEntry> ExtractMissionSalvageDelta(
+    const std::vector<FleetInventoryItem>& preP1Cargo,
+    std::vector<FleetInventoryItem>& inOutPostP1Cargo,
+    const std::vector<FleetInventoryItem>& preP2Cargo,
+    std::vector<FleetInventoryItem>& inOutPostP2Cargo);
 
 } // namespace swmp

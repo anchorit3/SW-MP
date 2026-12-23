@@ -22,6 +22,8 @@ constexpr const char* kBeginLoans    = "<<<BEGIN_LOAN_LEDGER>>>";
 constexpr const char* kEndLoans      = "<<<END_LOAN_LEDGER>>>";
 constexpr const char* kBeginMail     = "<<<BEGIN_CONTRACT_MAIL>>>";
 constexpr const char* kEndMail       = "<<<END_CONTRACT_MAIL>>>";
+constexpr const char* kBeginLoot     = "<<<BEGIN_LOOT_TABLE>>>";
+constexpr const char* kEndLoot       = "<<<END_LOOT_TABLE>>>";
 
 std::string Trim(const std::string& s) {
     size_t start = 0;
@@ -437,6 +439,7 @@ CoopCampaignSave CreateStarterCampaignSave(const std::string& campaignId,
     save.mercenaryPool = CreateDefaultMercenaryPool();
     save.loanLedger = LoanLedger{};
     save.mailInbox = MailInboxState{};
+    save.pendingLootTable = LootTableState{};
 
     return save;
 }
@@ -470,6 +473,7 @@ std::string SerializeCoopCampaignSave(const CoopCampaignSave& save) {
     AppendBlock(oss, kBeginMercPool, SerializeMercenaryPool(save.mercenaryPool), kEndMercPool);
     AppendBlock(oss, kBeginLoans, SerializeLoanLedger(save.loanLedger), kEndLoans);
     AppendBlock(oss, kBeginMail, SerializeContractMailState(save.mailInbox), kEndMail);
+    AppendBlock(oss, kBeginLoot, SerializeLootTable(save.pendingLootTable), kEndLoot);
 
     return oss.str();
 }
@@ -554,6 +558,15 @@ bool DeserializeCoopCampaignSave(const std::string& text, CoopCampaignSave& outS
         for (const auto& cid : tmp.completedContracts) {
             MarkMailCompleted(tmp.mailInbox, cid);
         }
+    }
+
+    const bool requireV3Blocks = (tmp.schemaVersion >= 3u);
+    if (requireV3Blocks || HasAnyBlockTag(text, kBeginLoot, kEndLoot)) {
+        bool foundLoot = false;
+        const std::string lootText = ExtractBlock(text, kBeginLoot, kEndLoot, foundLoot);
+        if (!foundLoot || !DeserializeLootTable(lootText, tmp.pendingLootTable)) return false;
+    } else {
+        tmp.pendingLootTable = LootTableState{};
     }
 
     outSave = std::move(tmp);
@@ -673,7 +686,11 @@ void ApplyContractVictory(CoopCampaignSave& save,
                           const FleetProfile* exportedP1,
                           const FleetProfile* exportedP2,
                           bool isDebtRepayment,
-                          LoanResolutionSummary* outLoanResolution) {
+                          LoanResolutionSummary* outLoanResolution,
+                          bool collectSalvageToLootTable) {
+    const auto preP1Cargo = save.player1Fleet.mothershipCargo;
+    const auto preP2Cargo = save.player2Fleet.mothershipCargo;
+
     const int32_t half1 = rewardCreditsTotal / 2;
     const int32_t half2 = rewardCreditsTotal - half1;
 
@@ -692,6 +709,19 @@ void ApplyContractVictory(CoopCampaignSave& save,
         save.loanLedger, save.player1Fleet, save.player2Fleet, false, false);
     if (outLoanResolution) {
         *outLoanResolution = loans;
+    }
+
+    if (collectSalvageToLootTable) {
+        if (HasPendingCampaignLoot(save)) {
+            AutoDistributeRemaining(save.pendingLootTable, save.player1Fleet, save.player2Fleet);
+        }
+        std::vector<LootEntry> salvage = ExtractMissionSalvageDelta(
+            preP1Cargo, save.player1Fleet.mothershipCargo,
+            preP2Cargo, save.player2Fleet.mothershipCargo);
+        if (!salvage.empty()) {
+            const uint8_t firstPick = (save.completedContracts.size() % 2u == 0u) ? 1u : 2u;
+            InitLootTable(save.pendingLootTable, salvage, firstPick);
+        }
     }
 
     if (isDebtRepayment) {
@@ -1066,6 +1096,42 @@ bool MarkCampaignMailDeclined(CoopCampaignSave& save, const std::string& contrac
     MarkMailDeclined(save.mailInbox, contractId);
     ++save.revision;
     return true;
+}
+
+bool HasPendingCampaignLoot(const CoopCampaignSave& save) {
+    for (const auto& entry : save.pendingLootTable.entries) {
+        if (!entry.claimed && !entry.item.name.empty() && entry.item.count > 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool ClaimCampaignLootItem(CoopCampaignSave& save, uint32_t entryId, uint8_t playerIndex) {
+    FleetProfile* fleet = GetFleetForPlayer(save, playerIndex);
+    if (!fleet) return false;
+    if (!ClaimLootItem(save.pendingLootTable, entryId, playerIndex, *fleet)) return false;
+    ++fleet->revision;
+    ++save.revision;
+    return true;
+}
+
+bool PassCampaignLootTurn(CoopCampaignSave& save, uint8_t playerIndex) {
+    if (!HasPendingCampaignLoot(save)) return false;
+    if (!PassLootTurn(save.pendingLootTable, playerIndex)) return false;
+    ++save.revision;
+    return true;
+}
+
+uint32_t AutoDistributeCampaignLoot(CoopCampaignSave& save) {
+    const uint32_t count = AutoDistributeRemaining(
+        save.pendingLootTable, save.player1Fleet, save.player2Fleet);
+    if (count > 0) {
+        ++save.player1Fleet.revision;
+        ++save.player2Fleet.revision;
+        ++save.revision;
+    }
+    return count;
 }
 
 } // namespace swmp

@@ -698,4 +698,276 @@ bool DeserializeLoanLedger(const std::string& text, LoanLedger& outLedger) {
     return true;
 }
 
+namespace {
+
+bool ParseLootSectionIndex(const std::string& section) {
+    static constexpr const char kPrefix[] = "Loot.";
+    constexpr size_t kPrefixLen = sizeof(kPrefix) - 1;
+    if (section.size() <= kPrefixLen || section.compare(0, kPrefixLen, kPrefix) != 0) {
+        return false;
+    }
+    uint32_t idx = 0;
+    return ParseStrictUint32(section.substr(kPrefixLen), idx);
+}
+
+struct PendingLootParse {
+    LootEntry entry{};
+    bool hasId = false;
+    bool hasItem = false;
+    bool hasKind = false;
+    bool hasCount = false;
+    bool hasCollectedBy = false;
+    bool hasClaimed = false;
+    bool hasClaimedBy = false;
+};
+
+bool FinalizePendingLoot(const PendingLootParse& pending,
+                         std::set<uint32_t>& seenIds,
+                         uint32_t& maxEntryId,
+                         LootTableState& target) {
+    if (!pending.hasId || !pending.hasItem || !pending.hasKind || !pending.hasCount ||
+        !pending.hasCollectedBy || !pending.hasClaimed || !pending.hasClaimedBy) {
+        return false;
+    }
+    const LootEntry& e = pending.entry;
+    if (e.entryId == 0 || e.item.name.empty() || e.item.count <= 0) return false;
+    if (e.collectedByPlayer > 2) return false;
+    if (e.claimed) {
+        if (!IsValidPlayer(e.claimedByPlayer)) return false;
+    } else {
+        if (e.claimedByPlayer != 0) return false;
+    }
+    if (!seenIds.insert(e.entryId).second) return false;
+    if (e.entryId > maxEntryId) maxEntryId = e.entryId;
+    target.entries.push_back(e);
+    return true;
+}
+
+void ExtractSingleSideSalvage(const std::vector<FleetInventoryItem>& preCargo,
+                              std::vector<FleetInventoryItem>& postCargo,
+                              uint8_t playerIndex,
+                              std::vector<LootEntry>& outEntries) {
+    struct KeyCount {
+        std::string canonicalName;
+        bool isShip = false;
+        int64_t postTotal = 0;
+        int64_t preTotal = 0;
+    };
+    std::vector<KeyCount> items;
+    auto findItem = [&](const std::string& name, bool isShip) -> KeyCount* {
+        for (auto& kc : items) {
+            if (kc.isShip == isShip && EqualsIgnoreCase(kc.canonicalName, name)) return &kc;
+        }
+        return nullptr;
+    };
+
+    for (const auto& it : postCargo) {
+        if (it.name.empty() || it.count <= 0) continue;
+        if (auto* kc = findItem(it.name, it.isShip)) {
+            kc->postTotal += it.count;
+        } else {
+            items.push_back(KeyCount{ it.name, it.isShip, it.count, 0 });
+        }
+    }
+    for (const auto& it : preCargo) {
+        if (it.name.empty() || it.count <= 0) continue;
+        if (auto* kc = findItem(it.name, it.isShip)) {
+            kc->preTotal += it.count;
+        }
+    }
+
+    constexpr int64_t kMaxInt32 = std::numeric_limits<int32_t>::max();
+    for (const auto& kc : items) {
+        if (kc.postTotal <= kc.preTotal) continue;
+        const int32_t delta = static_cast<int32_t>(std::min<int64_t>(kc.postTotal - kc.preTotal, kMaxInt32));
+        const int32_t taken = TakeFromStorage(postCargo, kc.canonicalName, kc.isShip, delta);
+        if (taken > 0) {
+            LootEntry entry{};
+            entry.entryId = 0;
+            entry.item = FleetInventoryItem{ kc.canonicalName, taken, kc.isShip };
+            entry.collectedByPlayer = playerIndex;
+            entry.claimed = false;
+            entry.claimedByPlayer = 0;
+            outEntries.push_back(std::move(entry));
+        }
+    }
+}
+
+} // namespace
+
+std::string SerializeLootTable(const LootTableState& state) {
+    std::ostringstream oss;
+    oss.imbue(std::locale::classic());
+
+    const uint8_t turn = IsValidPlayer(state.currentTurnPlayer) ? state.currentTurnPlayer : 1u;
+    uint32_t nextId = (state.nextEntryId == 0) ? 1u : state.nextEntryId;
+    for (const auto& e : state.entries) {
+        if (e.entryId >= nextId && e.entryId < std::numeric_limits<uint32_t>::max()) {
+            nextId = e.entryId + 1u;
+        }
+    }
+
+    oss << "[Meta]\n";
+    oss << "schema=" << kLootTableSchemaVersion << "\n";
+    oss << "current_turn=" << static_cast<uint32_t>(turn) << "\n";
+    oss << "next_entry_id=" << nextId << "\n\n";
+
+    size_t idx = 0;
+    for (const auto& e : state.entries) {
+        if (e.entryId == 0 || e.item.name.empty() || e.item.count <= 0) continue;
+        std::string safeName = e.item.name;
+        for (char& ch : safeName) {
+            if (ch == '\r' || ch == '\n') ch = ' ';
+        }
+        oss << "[Loot." << idx++ << "]\n";
+        oss << "id=" << e.entryId << "\n";
+        oss << "item=" << safeName << "\n";
+        oss << "kind=" << (e.item.isShip ? "ship" : "mod") << "\n";
+        oss << "count=" << e.item.count << "\n";
+        oss << "collected_by=" << static_cast<uint32_t>(e.collectedByPlayer) << "\n";
+        oss << "claimed=" << (e.claimed ? 1 : 0) << "\n";
+        oss << "claimed_by=" << static_cast<uint32_t>(e.claimedByPlayer) << "\n\n";
+    }
+
+    return oss.str();
+}
+
+bool DeserializeLootTable(const std::string& text, LootTableState& outState) {
+    LootTableState parsed{};
+    bool sawMeta = false;
+    bool hasSchema = false;
+    bool hasTurn = false;
+    bool hasNextId = false;
+    uint32_t schema = 0;
+
+    enum class SectionKind { None, Meta, Loot };
+    SectionKind sectionKind = SectionKind::None;
+    PendingLootParse pending{};
+    std::set<uint32_t> seenIds;
+    uint32_t maxEntryId = 0;
+
+    std::istringstream iss(text);
+    std::string line;
+    while (std::getline(iss, line)) {
+        if (!line.empty() && line.back() == '\r') {
+            line.pop_back();
+        }
+        const std::string trimmed = Trim(line);
+        if (trimmed.empty() || trimmed[0] == '#' || trimmed[0] == ';') {
+            continue;
+        }
+        if (trimmed.front() == '[' && trimmed.back() == ']') {
+            if (sectionKind == SectionKind::Loot) {
+                if (!FinalizePendingLoot(pending, seenIds, maxEntryId, parsed)) {
+                    return false;
+                }
+            }
+            const std::string section = Trim(trimmed.substr(1, trimmed.size() - 2));
+            if (section == "Meta") {
+                if (sawMeta) return false;
+                sawMeta = true;
+                sectionKind = SectionKind::Meta;
+            } else if (ParseLootSectionIndex(section)) {
+                pending = PendingLootParse{};
+                sectionKind = SectionKind::Loot;
+            } else {
+                return false;
+            }
+            continue;
+        }
+
+        if (sectionKind == SectionKind::None) return false;
+        const size_t eq = trimmed.find('=');
+        if (eq == std::string::npos) return false;
+        const std::string key = Trim(trimmed.substr(0, eq));
+        const std::string val = Trim(trimmed.substr(eq + 1));
+
+        if (sectionKind == SectionKind::Meta) {
+            if (key == "schema") {
+                if (hasSchema || !ParseStrictUint32(val, schema)) return false;
+                hasSchema = true;
+            } else if (key == "current_turn") {
+                uint32_t t = 0;
+                if (hasTurn || !ParseStrictUint32(val, t) || t > 255 || !IsValidPlayer(static_cast<uint8_t>(t))) {
+                    return false;
+                }
+                parsed.currentTurnPlayer = static_cast<uint8_t>(t);
+                hasTurn = true;
+            } else if (key == "next_entry_id") {
+                if (hasNextId || !ParseStrictUint32(val, parsed.nextEntryId)) return false;
+                hasNextId = true;
+            } else {
+                return false;
+            }
+        } else if (sectionKind == SectionKind::Loot) {
+            if (key == "id") {
+                if (pending.hasId || !ParseStrictUint32(val, pending.entry.entryId)) return false;
+                pending.hasId = true;
+            } else if (key == "item") {
+                if (pending.hasItem || val.empty()) return false;
+                pending.entry.item.name = val;
+                pending.hasItem = true;
+            } else if (key == "kind") {
+                if (pending.hasKind) return false;
+                std::string low = val;
+                for (char& ch : low) {
+                    ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+                }
+                if (low == "ship") {
+                    pending.entry.item.isShip = true;
+                } else if (low == "mod") {
+                    pending.entry.item.isShip = false;
+                } else {
+                    return false;
+                }
+                pending.hasKind = true;
+            } else if (key == "count") {
+                if (pending.hasCount || !ParseStrictInt32(val, pending.entry.item.count) || pending.entry.item.count <= 0) {
+                    return false;
+                }
+                pending.hasCount = true;
+            } else if (key == "collected_by") {
+                uint32_t p = 0;
+                if (pending.hasCollectedBy || !ParseStrictUint32(val, p) || p > 2) return false;
+                pending.entry.collectedByPlayer = static_cast<uint8_t>(p);
+                pending.hasCollectedBy = true;
+            } else if (key == "claimed") {
+                if (pending.hasClaimed || !ParseStrictBool(val, pending.entry.claimed)) return false;
+                pending.hasClaimed = true;
+            } else if (key == "claimed_by") {
+                uint32_t p = 0;
+                if (pending.hasClaimedBy || !ParseStrictUint32(val, p) || p > 2) return false;
+                pending.entry.claimedByPlayer = static_cast<uint8_t>(p);
+                pending.hasClaimedBy = true;
+            } else {
+                return false;
+            }
+        }
+    }
+
+    if (sectionKind == SectionKind::Loot) {
+        if (!FinalizePendingLoot(pending, seenIds, maxEntryId, parsed)) {
+            return false;
+        }
+    }
+
+    if (!sawMeta || !hasSchema || !hasTurn || !hasNextId) return false;
+    if (schema != kLootTableSchemaVersion) return false;
+    if (parsed.nextEntryId == 0 || parsed.nextEntryId <= maxEntryId) return false;
+
+    outState = std::move(parsed);
+    return true;
+}
+
+std::vector<LootEntry> ExtractMissionSalvageDelta(
+    const std::vector<FleetInventoryItem>& preP1Cargo,
+    std::vector<FleetInventoryItem>& inOutPostP1Cargo,
+    const std::vector<FleetInventoryItem>& preP2Cargo,
+    std::vector<FleetInventoryItem>& inOutPostP2Cargo) {
+    std::vector<LootEntry> out;
+    ExtractSingleSideSalvage(preP1Cargo, inOutPostP1Cargo, 1u, out);
+    ExtractSingleSideSalvage(preP2Cargo, inOutPostP2Cargo, 2u, out);
+    return out;
+}
+
 } // namespace swmp

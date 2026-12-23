@@ -399,6 +399,54 @@ void TestLoanLedgerSerialization() {
     }
 }
 
+void TestLootTableSerializationAndSalvageDelta() {
+    swmp::LootTableState empty{};
+    const std::string emptyText = swmp::SerializeLootTable(empty);
+    swmp::LootTableState parsedEmpty{};
+    assert(swmp::DeserializeLootTable(emptyText, parsedEmpty));
+    assert(parsedEmpty.currentTurnPlayer == 1 && parsedEmpty.nextEntryId == 1 && parsedEmpty.entries.empty());
+
+    swmp::LootTableState table{};
+    table.currentTurnPlayer = 2;
+    table.nextEntryId = 5;
+    table.entries = {
+        { 1, { "LC2", 2, false }, 1, false, 0 },
+        { 4, { "Excalibur_pl0", 1, true }, 2, true, 1 },
+    };
+    const std::string text = swmp::SerializeLootTable(table);
+    swmp::LootTableState parsed{};
+    assert(swmp::DeserializeLootTable(text, parsed));
+    assert(parsed.currentTurnPlayer == 2 && parsed.nextEntryId == 5 && parsed.entries.size() == 2);
+    assert(parsed.entries[0].entryId == 1 && !parsed.entries[0].claimed && parsed.entries[0].claimedByPlayer == 0);
+    assert(parsed.entries[1].entryId == 4 && parsed.entries[1].claimed && parsed.entries[1].claimedByPlayer == 1);
+
+    const char* badInputs[] = {
+        "[Meta]\nschema=2\ncurrent_turn=1\nnext_entry_id=1\n",
+        "[Meta]\nschema=1\ncurrent_turn=3\nnext_entry_id=1\n",
+        "[Meta]\nschema=1\ncurrent_turn=1\nnext_entry_id=1\nunknown=1\n",
+        "[Meta]\nschema=1\ncurrent_turn=1\nnext_entry_id=2\n[Loot.0]\nid=2\nitem=LC2\nkind=mod\ncount=1\ncollected_by=1\nclaimed=0\nclaimed_by=0\n",
+        "[Meta]\nschema=1\ncurrent_turn=1\nnext_entry_id=5\n[Loot.0]\nid=1\nitem=LC2\nkind=mod\ncount=1\ncollected_by=1\nclaimed=1\nclaimed_by=0\n",
+        "[Meta]\nschema=1\ncurrent_turn=1\nnext_entry_id=5\n[Loot.0]\nid=1\nitem=LC2\nkind=mod\ncount=1\ncollected_by=1\nclaimed=0\nclaimed_by=1\n",
+        "[Meta]\nschema=1\ncurrent_turn=1\nnext_entry_id=5\n[Loot.0]\nid=1\nitem=LC2\nkind=mod\ncount=1\ncollected_by=1\nclaimed=0\nclaimed_by=0\n[Loot.1]\nid=1\nitem=AC2\nkind=mod\ncount=1\ncollected_by=2\nclaimed=0\nclaimed_by=0\n",
+    };
+    for (const char* bad : badInputs) {
+        swmp::LootTableState guard = parsed;
+        assert(!swmp::DeserializeLootTable(bad, guard));
+        assert(guard.nextEntryId == parsed.nextEntryId && guard.entries.size() == parsed.entries.size());
+    }
+
+    std::vector<swmp::FleetInventoryItem> preP1 = { { "AC2", 2, false }, { "SRM1", 4, false } };
+    std::vector<swmp::FleetInventoryItem> postP1 = { { "ac2", 5, false }, { "SRM1", 2, false }, { "LC2", 1, false } };
+    std::vector<swmp::FleetInventoryItem> preP2 = {};
+    std::vector<swmp::FleetInventoryItem> postP2 = { { "Excalibur_pl0", 1, true } };
+    auto delta = swmp::ExtractMissionSalvageDelta(preP1, postP1, preP2, postP2);
+    assert(delta.size() == 3);
+    assert(FindCount(postP1, "ac2", false) == 2);
+    assert(FindCount(postP1, "SRM1", false) == 2);
+    assert(FindCount(postP1, "LC2", false) == 0);
+    assert(postP2.empty());
+}
+
 } // namespace
 
 int main() {
@@ -407,6 +455,7 @@ int main() {
     TestLoansAndSettlement();
     TestSharedFund();
     TestLoanLedgerSerialization();
+    TestLootTableSerializationAndSalvageDelta();
     std::printf("[PASS] test_intermission_trade: all assertions passed\n");
     return 0;
 }
