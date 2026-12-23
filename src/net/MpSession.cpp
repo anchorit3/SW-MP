@@ -10,6 +10,7 @@
 #include "../hooks/CampaignHooks.h"
 #include "../hooks/EscapePodHooks.h"
 #include "../hooks/FleetTransfer.h"
+#include "../hooks/LobbyText.h"
 #include "../hooks/MpHooks.h"
 
 #ifndef NOMINMAX
@@ -265,6 +266,8 @@ bool              g_partnerLeftMatch = false;
 bool              g_partnerDisconnected = false;
 std::deque<std::string> g_chat;
 std::deque<std::string> g_pendingScreenMessages;
+bool              g_pendingHudPartnerLeft = false;
+std::string       g_pendingHudDisconnectedName;
 bool              g_pendingCampaignDisconnected = false;
 std::atomic<bool> g_matchAborted{false};
 uint64_t          g_hangarRevision = 1;
@@ -632,6 +635,8 @@ void ProcessAction(const Action& act) {
         g_partnerDisconnected = false;
         g_chat.clear();
         g_pendingScreenMessages.clear();
+        g_pendingHudPartnerLeft = false;
+        g_pendingHudDisconnectedName.clear();
         ++g_hangarRevision;
         if (g_transport->StartHost(act.port, 4)) {
             MP_LOG_INFO("[NET] Hosting on UDP port %u as '%s'", act.port, g_playerName.c_str());
@@ -661,6 +666,8 @@ void ProcessAction(const Action& act) {
         g_partnerDisconnected = false;
         g_chat.clear();
         g_pendingScreenMessages.clear();
+        g_pendingHudPartnerLeft = false;
+        g_pendingHudDisconnectedName.clear();
         ++g_hangarRevision;
         if (g_transport->Connect(g_targetIp, act.port)) {
             MP_LOG_INFO("[NET] Connecting to %s:%u as '%s'", g_targetIp.c_str(), act.port, g_playerName.c_str());
@@ -689,6 +696,8 @@ void ProcessAction(const Action& act) {
         g_partnerDisconnected = false;
         g_chat.clear();
         g_pendingScreenMessages.clear();
+        g_pendingHudPartnerLeft = false;
+        g_pendingHudDisconnectedName.clear();
         ++g_hangarRevision;
         RefreshHookFlagsLocked();
         MP_LOG_INFO("[NET] Disconnected");
@@ -1643,7 +1652,7 @@ void HandlePacket(uint32_t peerId, const std::vector<uint8_t>& payload) {
     case MsgType::MatchLeft:
         MP_LOG_INFO("[MATCH] Partner left the match");
         AbortMatchLocked(false);
-        QueueScreenMessageLocked("[MP] Partner left the match");
+        g_pendingHudPartnerLeft = true;
         break;
 
     case MsgType::CampaignClientCredits:
@@ -1708,7 +1717,7 @@ void PumpNetworkOnce() {
             const bool abortedMatch = AbortMatchLocked(true);
             g_pendingCampaignDisconnected = true;
             if (abortedMatch || wasSyncEnabled) {
-                QueueScreenMessageLocked("[MP] " + nm + " disconnected");
+                g_pendingHudDisconnectedName = nm;
             }
             if (g_transport && !g_transport->IsHost()) {
                 g_transport->Disconnect();
@@ -2336,6 +2345,8 @@ void MpSession::TickOnGameThread() {
     std::vector<MsgCampaignContractResult> campaignResults;
     std::vector<int32_t> clientCreditsUpdates;
     std::vector<std::string> screenMessages;
+    bool hudPartnerLeft = false;
+    std::string hudDisconnectedName;
     bool campaignDisconnected = false;
     uint32_t customBudget = kDefaultBudgetCredits;
     int32_t creditDelta = 0;
@@ -2502,6 +2513,14 @@ void MpSession::TickOnGameThread() {
             screenMessages.assign(g_pendingScreenMessages.begin(), g_pendingScreenMessages.end());
             g_pendingScreenMessages.clear();
         }
+        if (g_pendingHudPartnerLeft) {
+            hudPartnerLeft = true;
+            g_pendingHudPartnerLeft = false;
+        }
+        if (!g_pendingHudDisconnectedName.empty()) {
+            hudDisconnectedName = std::move(g_pendingHudDisconnectedName);
+            g_pendingHudDisconnectedName.clear();
+        }
         if (g_pendingCampaignDisconnected) {
             campaignDisconnected = true;
             g_pendingCampaignDisconnected = false;
@@ -2510,6 +2529,16 @@ void MpSession::TickOnGameThread() {
 
     if (campaignDisconnected) {
         CampaignHooks::OnPeerDisconnected();
+    }
+    if (hudPartnerLeft || !hudDisconnectedName.empty()) {
+        lobby::DetectLanguage();
+        if (hudPartnerLeft) {
+            MpHooks::ShowInGameMessage(std::string("[MP] ") + lobby::Tr(lobby::Text::PartnerLeft), 7.0f);
+        }
+        if (!hudDisconnectedName.empty()) {
+            MpHooks::ShowInGameMessage(std::string("[MP] ") + hudDisconnectedName + ": " +
+                                       lobby::Tr(lobby::Text::PartnerDisconnected), 7.0f);
+        }
     }
     for (const auto& msg : screenMessages) {
         MpHooks::ShowInGameMessage(msg, 7.0f);

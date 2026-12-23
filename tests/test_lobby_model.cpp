@@ -384,6 +384,11 @@ void ChatFormatAndDisconnectState() {
     assert(SanitizeChatText("  hello|world\nfriend!  ") == "hello/world friend!");
     assert(SanitizeChatText(std::string(300, 'x'), 191).size() == 191);
     assert(SanitizeChatText("a\x01" "\x02" "b") == "ab");
+    assert(TruncateUtf8("abłcd", 3) == "ab");
+    assert(TruncateUtf8("abłcd", 4) == "abł");
+    assert(SanitizeChatText("abłcd", 3) == "ab");
+    assert(SanitizeChatText("abłcd", 4) == "abł");
+    assert(SanitizeChatText("  \t abłcd", 4) == "abł");
 
     assert(FormatScreenChatLine("Arek", "   ").empty());
     assert(FormatScreenChatLine("Arek", "Attack|left") == "[CHAT] Arek: Attack/left");

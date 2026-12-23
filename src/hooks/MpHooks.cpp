@@ -1543,6 +1543,9 @@ void UpdatePauseHudAttribution(const char* actorUtf8) {
 
 void __fastcall Hook_SetPause(void* ecx, void*, int32_t mode) {
     g_worldMgr = ecx;
+    if (lobby::ShouldIgnoreScreenPause()) {
+        return;
+    }
     if (g_applyingRemotePause) {
         g_currentPauseMode.store(mode, std::memory_order_release);
         g_origSetPause(ecx, mode);

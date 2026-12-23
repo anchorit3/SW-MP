@@ -9,6 +9,7 @@ constexpr int32_t kMissionChatScreenId = 0x1D;
 
 void ReopenAfterMatch();
 bool IsMissionChatOpen();
+bool ShouldIgnoreScreenPause();
 void CloseMissionChatIfOpen();
 void Tick();
 

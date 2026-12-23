@@ -14,9 +14,18 @@ enum class LobbyBannerKind {
     PartnerLeft,
 };
 
+inline std::string TruncateUtf8(const std::string& text, size_t maxBytes) {
+    if (text.size() <= maxBytes) return text;
+    size_t len = maxBytes;
+    while (len > 0 && (static_cast<unsigned char>(text[len]) & 0xC0u) == 0x80u) {
+        --len;
+    }
+    return text.substr(0, len);
+}
+
 inline std::string SanitizeChatText(const std::string& raw, size_t maxLen = 191) {
     std::string out;
-    out.reserve((std::min)(raw.size(), maxLen));
+    out.reserve(raw.size());
     for (unsigned char c : raw) {
         if (c < 0x20u) {
             if (c == '\t' || c == '\r' || c == '\n') {
@@ -25,12 +34,14 @@ inline std::string SanitizeChatText(const std::string& raw, size_t maxLen = 191)
             continue;
         }
         out.push_back(c == '|' ? '/' : static_cast<char>(c));
-        if (out.size() >= maxLen) break;
     }
     const size_t first = out.find_first_not_of(' ');
     if (first == std::string::npos) return {};
-    const size_t last = out.find_last_not_of(' ');
-    return out.substr(first, last - first + 1);
+    size_t last = out.find_last_not_of(' ');
+    out = out.substr(first, last - first + 1);
+    out = TruncateUtf8(out, maxLen);
+    last = out.find_last_not_of(' ');
+    return last == std::string::npos ? std::string{} : out.substr(0, last + 1);
 }
 
 inline std::string FormatScreenChatLine(const std::string& sender, const std::string& text) {

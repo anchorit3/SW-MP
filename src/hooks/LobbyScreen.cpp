@@ -30,9 +30,13 @@ constexpr size_t  kScreenId           = 0x24;
 constexpr size_t  kMainMenuItems      = 0x30;
 constexpr int     kScreenVtableSlots  = 35;
 constexpr int     kScreenUpdateSlot   = 2;
+constexpr int     kScreenOpenSlot     = 9;
+constexpr int     kScreenCloseSlot    = 10;
 constexpr int     kScreenHidesSlot    = 12;
 constexpr int     kScreenReopenSlot   = 13;
 constexpr int     kScreenLoadSlot     = 34;
+constexpr uintptr_t kScreenOpenAddr   = 0x00478490;
+constexpr uintptr_t kScreenCloseAddr  = 0x00478540;
 constexpr int     kMultiplayerItem    = 5;
 constexpr int     kMainMenuItemCount  = 7;
 constexpr int     kReopenDelayTicks   = 3;
@@ -76,6 +80,7 @@ struct MissionChatView {
 };
 
 MissionChatView g_missionChat;
+bool g_ignoreScreenPause = false;
 
 void ResetMissionChatView() {
     g_missionChat = MissionChatView{};
@@ -83,7 +88,7 @@ void ResetMissionChatView() {
 
 std::string TruncateMissionChatLine(const std::string& text) {
     if (text.size() <= kMissionChatMaxLen) return text;
-    return text.substr(0, kMissionChatMaxLen - 3) + "...";
+    return TruncateUtf8(text, kMissionChatMaxLen - 3) + "...";
 }
 
 void RefreshMissionChatLines() {
@@ -116,6 +121,18 @@ int __fastcall ReturnZero(void*, void*) {
 
 struct MissionChatWindow {
     static inline void* vtable[kScreenVtableSlots] = {};
+
+    static int __fastcall Open(void* self, void*) {
+        g_ignoreScreenPause = true;
+        const int ok = reinterpret_cast<int(__thiscall*)(void*)>(kScreenOpenAddr)(self);
+        g_ignoreScreenPause = false;
+        return ok;
+    }
+
+    static void __fastcall Close(void* self, void*, int flag) {
+        g_ignoreScreenPause = true;
+        reinterpret_cast<void(__thiscall*)(void*, int)>(kScreenCloseAddr)(self, flag);
+    }
 
     static int __fastcall Load(void* self, void*) {
         DetectLanguage();
@@ -151,6 +168,8 @@ struct MissionChatWindow {
     static void Attach(void* screen) {
         std::copy_n(reinterpret_cast<void**>(kScreenVtable), kScreenVtableSlots, vtable);
         vtable[kScreenUpdateSlot] = reinterpret_cast<void*>(&Update);
+        vtable[kScreenOpenSlot] = reinterpret_cast<void*>(&Open);
+        vtable[kScreenCloseSlot] = reinterpret_cast<void*>(&Close);
         vtable[kScreenHidesSlot] = reinterpret_cast<void*>(&ReturnZero);
         vtable[kScreenReopenSlot] = reinterpret_cast<void*>(&ReturnZero);
         vtable[kScreenLoadSlot] = reinterpret_cast<void*>(&Load);
@@ -246,6 +265,10 @@ bool IsMissionChatOpen() {
     return gui::TopScreenId() == kMissionChatScreenId;
 }
 
+bool ShouldIgnoreScreenPause() {
+    return g_ignoreScreenPause;
+}
+
 void CloseMissionChatIfOpen() {
     if (IsMissionChatOpen()) {
         gui::CloseTopScreen();
@@ -258,6 +281,7 @@ void Tick() {
     const bool returnPressed = WasReturnPressed();
     const int32_t topScreen = gui::TopScreenId();
     if (topScreen != kMissionChatScreenId) {
+        g_ignoreScreenPause = false;
         ResetMissionChatView();
     }
     if (topScreen == kGameWindowScreenId &&
