@@ -469,28 +469,34 @@ LoanResolutionSummary ResolveLoansAfterMission(LoanLedger& ledger,
                                            MaxAddableToStorage(ownerFleet.portStorage, record.itemName, record.isShip));
         int32_t remainingToTake = maxReturn;
         int32_t recovered = 0;
+        int32_t fromPortTotal = 0;
+        int32_t fromMissionTotal = 0;
 
         if (remainingToTake > 0) {
             const int32_t fromPort = TakeFromStorage(borrowerFleet.portStorage, record.itemName, record.isShip, remainingToTake);
             recovered += fromPort;
+            fromPortTotal += fromPort;
             remainingToTake -= fromPort;
         }
 
         if (!borrowerDestroyed && remainingToTake > 0) {
             const int32_t fromCargo = TakeFromStorage(borrowerFleet.mothershipCargo, record.itemName, record.isShip, remainingToTake);
             recovered += fromCargo;
+            fromMissionTotal += fromCargo;
             remainingToTake -= fromCargo;
         }
 
         if (!record.isShip && remainingToTake > 0) {
             const int32_t fromFighters = TakeFromSurvivingFighterModules(borrowerFleet, record.itemName, remainingToTake);
             recovered += fromFighters;
+            fromMissionTotal += fromFighters;
             remainingToTake -= fromFighters;
         }
 
         if (!borrowerDestroyed && !record.isShip && remainingToTake > 0) {
             const int32_t fromBaseMods = TakeFromModuleList(borrowerFleet.mothershipModules, record.itemName, remainingToTake);
             recovered += fromBaseMods;
+            fromMissionTotal += fromBaseMods;
             remainingToTake -= fromBaseMods;
         }
 
@@ -498,6 +504,7 @@ LoanResolutionSummary ResolveLoansAfterMission(LoanLedger& ledger,
             const int32_t fromPilots = TakeBorrowedShipsFromPilots(
                 borrowerFleet, record.itemName, remainingToTake, !borrowerDestroyed);
             recovered += fromPilots;
+            fromMissionTotal += fromPilots;
             remainingToTake -= fromPilots;
         }
 
@@ -505,6 +512,14 @@ LoanResolutionSummary ResolveLoansAfterMission(LoanLedger& ledger,
             MergeIntoStorage(ownerFleet.portStorage, record.itemName, record.isShip, recovered);
             summary.returnedCount += static_cast<uint32_t>(recovered);
             summary.returnedLoanIds.push_back(record.loanId);
+            summary.returnedItems.push_back(ReturnedLoanItem{
+                record.borrowerPlayer,
+                record.ownerPlayer,
+                record.itemName,
+                record.isShip,
+                fromPortTotal,
+                fromMissionTotal
+            });
         }
 
         const int32_t lost = record.count - recovered;
@@ -967,6 +982,107 @@ std::vector<LootEntry> ExtractMissionSalvageDelta(
     std::vector<LootEntry> out;
     ExtractSingleSideSalvage(preP1Cargo, inOutPostP1Cargo, 1u, out);
     ExtractSingleSideSalvage(preP2Cargo, inOutPostP2Cargo, 2u, out);
+    return out;
+}
+
+namespace {
+
+void ExtractSingleFleetSalvage(const FleetProfile& preFleet,
+                               FleetProfile& postFleet,
+                               uint8_t playerIndex,
+                               const LoanResolutionSummary* resolvedLoans,
+                               std::vector<LootEntry>& outEntries) {
+    struct KeyCount {
+        std::string canonicalName;
+        bool isShip = false;
+        int64_t postTotal = 0;
+        int64_t preTotal = 0;
+    };
+    std::vector<KeyCount> items;
+    auto findOrAdd = [&](const std::string& name, bool isShip) -> KeyCount* {
+        if (name.empty()) return nullptr;
+        for (auto& kc : items) {
+            if (kc.isShip == isShip && EqualsIgnoreCase(kc.canonicalName, name)) return &kc;
+        }
+        items.push_back(KeyCount{ name, isShip, 0, 0 });
+        return &items.back();
+    };
+    auto addFleetMissionState = [&](const FleetProfile& fleet, bool isPost) {
+        for (const auto& it : fleet.mothershipCargo) {
+            if (it.name.empty() || it.count <= 0) continue;
+            if (auto* kc = findOrAdd(it.name, it.isShip)) {
+                if (isPost) kc->postTotal += it.count;
+                else kc->preTotal += it.count;
+            }
+        }
+        for (const auto& mod : fleet.mothershipModules) {
+            if (mod.empty()) continue;
+            if (auto* kc = findOrAdd(mod, false)) {
+                if (isPost) kc->postTotal += 1;
+                else kc->preTotal += 1;
+            }
+        }
+        for (const auto& p : fleet.pilots) {
+            if (p.dead) continue;
+            for (const auto& mod : p.mountedModules) {
+                if (mod.empty()) continue;
+                if (auto* kc = findOrAdd(mod, false)) {
+                    if (isPost) kc->postTotal += 1;
+                    else kc->preTotal += 1;
+                }
+            }
+            if (!p.isMothershipPilot && !p.shipHull.empty()) {
+                if (auto* kc = findOrAdd(p.shipHull, true)) {
+                    if (isPost) kc->postTotal += 1;
+                    else kc->preTotal += 1;
+                }
+            }
+        }
+    };
+
+    addFleetMissionState(postFleet, true);
+    addFleetMissionState(preFleet, false);
+
+    if (resolvedLoans) {
+        for (const auto& ret : resolvedLoans->returnedItems) {
+            if (ret.borrowerPlayer != playerIndex || ret.recoveredFromMissionState <= 0) continue;
+            for (auto& kc : items) {
+                if (kc.isShip == ret.isShip && EqualsIgnoreCase(kc.canonicalName, ret.itemName)) {
+                    kc.preTotal = std::max<int64_t>(0, kc.preTotal - ret.recoveredFromMissionState);
+                    break;
+                }
+            }
+        }
+    }
+
+    constexpr int64_t kMaxInt32 = std::numeric_limits<int32_t>::max();
+    for (const auto& kc : items) {
+        if (kc.postTotal <= kc.preTotal) continue;
+        const int32_t delta = static_cast<int32_t>(std::min<int64_t>(kc.postTotal - kc.preTotal, kMaxInt32));
+        const int32_t taken = TakeFromStorage(postFleet.mothershipCargo, kc.canonicalName, kc.isShip, delta);
+        if (taken > 0) {
+            LootEntry entry{};
+            entry.entryId = 0;
+            entry.item = FleetInventoryItem{ kc.canonicalName, taken, kc.isShip };
+            entry.collectedByPlayer = playerIndex;
+            entry.claimed = false;
+            entry.claimedByPlayer = 0;
+            outEntries.push_back(std::move(entry));
+        }
+    }
+}
+
+} // namespace
+
+std::vector<LootEntry> ExtractMissionSalvageDelta(
+    const FleetProfile& preP1Fleet,
+    FleetProfile& inOutPostP1Fleet,
+    const FleetProfile& preP2Fleet,
+    FleetProfile& inOutPostP2Fleet,
+    const LoanResolutionSummary* resolvedLoans) {
+    std::vector<LootEntry> out;
+    ExtractSingleFleetSalvage(preP1Fleet, inOutPostP1Fleet, 1u, resolvedLoans, out);
+    ExtractSingleFleetSalvage(preP2Fleet, inOutPostP2Fleet, 2u, resolvedLoans, out);
     return out;
 }
 

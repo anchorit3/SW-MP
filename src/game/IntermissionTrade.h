@@ -44,6 +44,15 @@ struct LoanLedger {
     std::vector<LoanRecord> records;
 };
 
+struct ReturnedLoanItem {
+    uint8_t borrowerPlayer = 0;
+    uint8_t ownerPlayer = 0;
+    std::string itemName;
+    bool isShip = false;
+    int32_t recoveredFromPortStorage = 0;
+    int32_t recoveredFromMissionState = 0;
+};
+
 /// Aggregated result of settling active loans after a mission ends.
 struct LoanResolutionSummary {
     uint32_t returnedCount = 0;
@@ -51,6 +60,7 @@ struct LoanResolutionSummary {
     int32_t totalLostReplacementValue = 0;
     std::vector<uint32_t> returnedLoanIds;
     std::vector<uint32_t> lostLoanIds;
+    std::vector<ReturnedLoanItem> returnedItems;
 };
 
 /// Initializes the shared loot table for a new intermission draft.
@@ -118,5 +128,12 @@ std::vector<LootEntry> ExtractMissionSalvageDelta(
     std::vector<FleetInventoryItem>& inOutPostP1Cargo,
     const std::vector<FleetInventoryItem>& preP2Cargo,
     std::vector<FleetInventoryItem>& inOutPostP2Cargo);
+
+std::vector<LootEntry> ExtractMissionSalvageDelta(
+    const FleetProfile& preP1Fleet,
+    FleetProfile& inOutPostP1Fleet,
+    const FleetProfile& preP2Fleet,
+    FleetProfile& inOutPostP2Fleet,
+    const LoanResolutionSummary* resolvedLoans = nullptr);
 
 } // namespace swmp

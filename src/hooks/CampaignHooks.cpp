@@ -1054,6 +1054,8 @@ void SpawnActiveContractEntities() {
     if (!ms2) {
         return;
     }
+    FleetTransfer::ApplyModulesToLiveShip(ms1, saveSnap.player1Fleet.mothershipModules);
+    FleetTransfer::ApplyModulesToLiveShip(ms2, saveSnap.player2Fleet.mothershipModules);
     const bool p1MsAlive = IsCarcassAliveAndNotDyingSEH(ms1);
     const bool p2MsAlive = IsCarcassAliveAndNotDyingSEH(ms2);
     const bool sawMs = p1MsAlive || p2MsAlive;

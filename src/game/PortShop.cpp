@@ -112,28 +112,43 @@ bool MergeStorage(std::vector<FleetInventoryItem>& storage,
     return true;
 }
 
-size_t LookupHullTotalSlots(const std::string& hullXml) {
+const HullSpec* LookupHullSpec(const std::string& hullXml) {
     size_t hullCount = 0;
     const HullSpec* hulls = GetHullCatalog(hullCount);
     for (size_t i = 0; i < hullCount; ++i) {
         if (hulls[i].xmlName && EqualsIgnoreCase(hullXml, hulls[i].xmlName)) {
-            return static_cast<size_t>(hulls[i].bigGuns) +
-                   static_cast<size_t>(hulls[i].smallGuns) +
-                   static_cast<size_t>(hulls[i].rockets) +
-                   static_cast<size_t>(hulls[i].systems);
+            return &hulls[i];
         }
         size_t skinCount = 0;
         const HullSkinSpec* skins = GetHullSkins(static_cast<uint8_t>(i), skinCount);
         for (size_t s = 0; s < skinCount; ++s) {
             if (skins[s].xmlName && EqualsIgnoreCase(hullXml, skins[s].xmlName)) {
-                return static_cast<size_t>(hulls[i].bigGuns) +
-                       static_cast<size_t>(hulls[i].smallGuns) +
-                       static_cast<size_t>(hulls[i].rockets) +
-                       static_cast<size_t>(hulls[i].systems);
+                return &hulls[i];
             }
         }
     }
-    return 16;
+    return nullptr;
+}
+
+size_t CountMountedByCategory(const std::vector<std::string>& mounted, PortModuleCategory cat) {
+    size_t count = 0;
+    for (const auto& mod : mounted) {
+        if (ClassifyPortModule(mod) == cat) {
+            ++count;
+        }
+    }
+    return count;
+}
+
+bool TableContainsModule(const ModuleSpec* (*getter)(size_t&), const std::string& xmlName) {
+    size_t count = 0;
+    const ModuleSpec* mods = getter(count);
+    for (size_t i = 1; i < count; ++i) {
+        if (mods[i].xmlName && EqualsIgnoreCase(mods[i].xmlName, xmlName)) {
+            return true;
+        }
+    }
+    return false;
 }
 
 bool PlayerHasBlackMarketAccess(const CoopCampaignSave& save, uint8_t playerIndex) {
@@ -144,6 +159,17 @@ bool PlayerHasBlackMarketAccess(const CoopCampaignSave& save, uint8_t playerInde
 }
 
 } // namespace
+
+PortModuleCategory ClassifyPortModule(const std::string& xmlName) {
+    if (xmlName.empty()) return PortModuleCategory::Unknown;
+    if (TableContainsModule(&GetBigGunCatalog, xmlName)) return PortModuleCategory::BigGun;
+    if (TableContainsModule(&GetSmallGunCatalog, xmlName)) return PortModuleCategory::SmallGun;
+    if (TableContainsModule(&GetRocketCatalog, xmlName)) return PortModuleCategory::Rocket;
+    if (TableContainsModule(&GetFighterSystemCatalog, xmlName)) return PortModuleCategory::FighterSystem;
+    if (TableContainsModule(&GetTurretCatalog, xmlName)) return PortModuleCategory::BaseTurret;
+    if (TableContainsModule(&GetBaseSystemCatalog, xmlName)) return PortModuleCategory::BaseSystem;
+    return PortModuleCategory::Unknown;
+}
 
 const std::vector<PortShopItem>& GetPortShopCatalog() {
     static const std::vector<PortShopItem> kCatalog = [] {
@@ -368,8 +394,19 @@ bool MountCampaignPilotModule(CoopCampaignSave& save,
     }
     if (!target || target->shipHull.empty()) return false;
 
-    const size_t maxSlots = LookupHullTotalSlots(target->shipHull);
-    if (target->mountedModules.size() >= maxSlots) return false;
+    const PortModuleCategory cat = ClassifyPortModule(moduleXml);
+    const HullSpec* hull = LookupHullSpec(target->shipHull);
+    if (!hull) return false;
+    size_t typeLimit = 0;
+    switch (cat) {
+    case PortModuleCategory::BigGun:        typeLimit = hull->bigGuns; break;
+    case PortModuleCategory::SmallGun:      typeLimit = hull->smallGuns; break;
+    case PortModuleCategory::Rocket:        typeLimit = hull->rockets; break;
+    case PortModuleCategory::FighterSystem: typeLimit = hull->systems; break;
+    default:
+        return false;
+    }
+    if (CountMountedByCategory(target->mountedModules, cat) >= typeLimit) return false;
     if (!ConsumeStorage(fleet->portStorage, moduleXml, false, 1)) return false;
 
     const PortShopItem* canonical = FindPortShopItem(moduleXml, false);
@@ -413,8 +450,15 @@ bool MountCampaignMothershipModule(CoopCampaignSave& save,
                                    const std::string& moduleXml) {
     FleetProfile* fleet = GetFleet(save, playerIndex);
     if (!fleet || moduleXml.empty()) return false;
-    constexpr size_t kMaxMothershipSlots = kMaxBaseTurrets + kMaxBaseSystems;
-    if (fleet->mothershipModules.size() >= kMaxMothershipSlots) return false;
+    const PortModuleCategory cat = ClassifyPortModule(moduleXml);
+    size_t typeLimit = 0;
+    switch (cat) {
+    case PortModuleCategory::BaseTurret: typeLimit = kMaxBaseTurrets; break;
+    case PortModuleCategory::BaseSystem: typeLimit = kMaxBaseSystems; break;
+    default:
+        return false;
+    }
+    if (CountMountedByCategory(fleet->mothershipModules, cat) >= typeLimit) return false;
     if (!ConsumeStorage(fleet->portStorage, moduleXml, false, 1)) return false;
 
     const PortShopItem* canonical = FindPortShopItem(moduleXml, false);

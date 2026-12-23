@@ -40,6 +40,7 @@ struct CoopCampaignSave {
     LoanLedger loanLedger;
     MailInboxState mailInbox;
     LootTableState pendingLootTable;
+    uint8_t nextLootFirstPick = 1;
 };
 
 /// Builds a fresh starter co-op campaign save for two Motherships and starter wings.

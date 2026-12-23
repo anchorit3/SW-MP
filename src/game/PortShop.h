@@ -13,6 +13,18 @@ enum class ShopTier : uint8_t {
     BlackMarket = 1,
 };
 
+enum class PortModuleCategory : uint8_t {
+    Unknown = 0,
+    BigGun = 1,
+    SmallGun = 2,
+    Rocket = 3,
+    FighterSystem = 4,
+    BaseTurret = 5,
+    BaseSystem = 6,
+};
+
+PortModuleCategory ClassifyPortModule(const std::string& xmlName);
+
 struct PortShopItem {
     std::string xmlName;
     std::string displayName;

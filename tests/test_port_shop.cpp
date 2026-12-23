@@ -119,32 +119,58 @@ static void TestPortModuleMounting() {
     save.player1Fleet.credits = 100000;
     save.player1Fleet.portStorage = {
         { "LC2", 2, false },
+        { "AC2", 1, false },
         { "SRM2", 3, false },
-        { "ShAmp1", 2, false },
-        { "Turret_BG1", 10, false },
+        { "ShAmp1", 3, false },
+        { "Turret_BG1", 1, false },
+        { "Turret_BG2", 1, false },
+        { "BS_ShAmp1", 6, false },
     };
+
+    assert(swmp::ClassifyPortModule("LC2") == swmp::PortModuleCategory::BigGun);
+    assert(swmp::ClassifyPortModule("AC2") == swmp::PortModuleCategory::SmallGun);
+    assert(swmp::ClassifyPortModule("SRM2") == swmp::PortModuleCategory::Rocket);
+    assert(swmp::ClassifyPortModule("ShAmp1") == swmp::PortModuleCategory::FighterSystem);
+    assert(swmp::ClassifyPortModule("Turret_BG2") == swmp::PortModuleCategory::BaseTurret);
+    assert(swmp::ClassifyPortModule("BS_ShAmp1") == swmp::PortModuleCategory::BaseSystem);
+    assert(swmp::ClassifyPortModule("nonexistent_mod") == swmp::PortModuleCategory::Unknown);
 
     assert(swmp::HireCampaignMercenary(save, "merc_kestrel", 1, ""));
     assert(!swmp::MountCampaignPilotModule(save, 1, "merc_kestrel", "LC2"));
 
     assert(swmp::MountCampaignPilotModule(save, 1, "Ace", "LC2"));
-    assert(swmp::MountCampaignPilotModule(save, 1, "Ace", "SRM2"));
-    assert(swmp::MountCampaignPilotModule(save, 1, "Ace", "SRM2"));
-    assert(swmp::MountCampaignPilotModule(save, 1, "Ace", "ShAmp1"));
-    assert(swmp::MountCampaignPilotModule(save, 1, "Ace", "ShAmp1"));
     assert(!swmp::MountCampaignPilotModule(save, 1, "Ace", "LC2"));
+    assert(!swmp::MountCampaignPilotModule(save, 1, "Ace", "AC2"));
+    assert(!swmp::MountCampaignPilotModule(save, 1, "Ace", "Turret_BG2"));
+    assert(!swmp::MountCampaignPilotModule(save, 1, "Ace", "BS_ShAmp1"));
+    assert(swmp::MountCampaignPilotModule(save, 1, "Ace", "SRM2"));
+    assert(swmp::MountCampaignPilotModule(save, 1, "Ace", "SRM2"));
+    assert(!swmp::MountCampaignPilotModule(save, 1, "Ace", "SRM2"));
+    assert(swmp::MountCampaignPilotModule(save, 1, "Ace", "ShAmp1"));
+    assert(swmp::MountCampaignPilotModule(save, 1, "Ace", "ShAmp1"));
+    assert(!swmp::MountCampaignPilotModule(save, 1, "Ace", "ShAmp1"));
 
     assert(swmp::UnmountCampaignPilotModule(save, 1, "Ace", "LC2"));
     assert(!swmp::UnmountCampaignPilotModule(save, 1, "Ace", "RG1"));
     assert(CountIn(save.player1Fleet.portStorage, "LC2", false) == 2);
 
-    for (int i = 0; i < 9; ++i) {
-        assert(swmp::MountCampaignMothershipModule(save, 1, "Turret_BG1"));
-    }
+    assert(save.player1Fleet.mothershipModules.size() == 4);
     assert(!swmp::MountCampaignMothershipModule(save, 1, "Turret_BG1"));
+    assert(!swmp::MountCampaignMothershipModule(save, 1, "LC2"));
     assert(swmp::UnmountCampaignMothershipModule(save, 1, "Turret_BG1"));
-    assert(save.player1Fleet.mothershipModules.size() == 8);
-    assert(CountIn(save.player1Fleet.portStorage, "Turret_BG1", false) == 2);
+    assert(swmp::MountCampaignMothershipModule(save, 1, "Turret_BG2"));
+    assert(!swmp::MountCampaignMothershipModule(save, 1, "Turret_BG1"));
+
+    for (int i = 0; i < 5; ++i) {
+        assert(swmp::MountCampaignMothershipModule(save, 1, "BS_ShAmp1"));
+    }
+    assert(!swmp::MountCampaignMothershipModule(save, 1, "BS_ShAmp1"));
+    assert(save.player1Fleet.mothershipModules.size() == 9);
+    for (int i = 0; i < 3; ++i) {
+        assert(swmp::UnmountCampaignMothershipModule(save, 1, "Turret_BG1"));
+    }
+    assert(swmp::UnmountCampaignMothershipModule(save, 1, "Turret_BG2"));
+    assert(save.player1Fleet.mothershipModules.size() == 5);
 }
 
 int main() {

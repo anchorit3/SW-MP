@@ -621,6 +621,78 @@ int main() {
         assert(!swmp::HasPendingCampaignLoot(draftLoaded));
     }
 
+    // 14. PR #12 review fixes: unmounted own module != salvage, loaned dup != masked, firstPick alternation
+    {
+        swmp::CoopCampaignSave s = swmp::CreateStarterCampaignSave("pr12_own_mod", "P1", "P2");
+        for (auto& p : s.player1Fleet.pilots) {
+            if (p.pilotId == "Ace") p.mountedModules = { "RG1" };
+        }
+        swmp::FleetProfile expP1 = s.player1Fleet;
+        for (auto& p : expP1.pilots) {
+            if (p.pilotId == "Ace") p.mountedModules.clear();
+        }
+        expP1.mothershipCargo = { { "RG1", 1, false } };
+        swmp::ApplyContractVictory(s, "coop_contract_01", 0, &expP1, nullptr, false, nullptr, true);
+        assert(!swmp::HasPendingCampaignLoot(s));
+        int32_t cargoRg1 = 0;
+        for (const auto& it : s.player1Fleet.mothershipCargo) {
+            if (!it.isShip && it.name == "RG1") cargoRg1 += it.count;
+        }
+        assert(cargoRg1 == 1);
+
+        for (auto& p : s.player1Fleet.pilots) {
+            if (p.pilotId == "Ace") p.mountedModules = { "RG1" };
+        }
+        s.player1Fleet.mothershipCargo.clear();
+        expP1 = s.player1Fleet;
+        for (auto& p : expP1.pilots) {
+            if (p.pilotId == "Ace") p.mountedModules.clear();
+        }
+        expP1.mothershipCargo = { { "RG1", 2, false } };
+        swmp::ApplyContractVictory(s, "coop_contract_recovery", 0, &expP1, nullptr, false, nullptr, true);
+        assert(swmp::HasPendingCampaignLoot(s));
+        assert(s.pendingLootTable.entries.size() == 1 &&
+               s.pendingLootTable.entries[0].item.name == "RG1" &&
+               s.pendingLootTable.entries[0].item.count == 1);
+        cargoRg1 = 0;
+        for (const auto& it : s.player1Fleet.mothershipCargo) {
+            if (!it.isShip && it.name == "RG1") cargoRg1 += it.count;
+        }
+        assert(cargoRg1 == 1);
+    }
+    {
+        swmp::CoopCampaignSave s = swmp::CreateStarterCampaignSave("pr12_loan_dup", "P1", "P2");
+        s.player1Fleet.portStorage = { { "RG1", 1, false } };
+        s.player2Fleet.mothershipCargo.clear();
+        assert(swmp::LoanCampaignItem(s, 1, 2, "RG1", false, 1) > 0);
+        s.player2Fleet.portStorage.clear();
+        s.player2Fleet.mothershipCargo = { { "RG1", 1, false } };
+
+        swmp::FleetProfile expP2 = s.player2Fleet;
+        expP2.mothershipCargo = { { "RG1", 2, false } };
+        swmp::LoanResolutionSummary loans{};
+        swmp::ApplyContractVictory(s, "coop_contract_01", 0, nullptr, &expP2, false, &loans, true);
+        assert(loans.returnedCount == 1 && loans.lostCount == 0);
+        assert(swmp::HasPendingCampaignLoot(s));
+        assert(s.pendingLootTable.entries.size() == 1 &&
+               s.pendingLootTable.entries[0].item.name == "RG1" &&
+               s.pendingLootTable.entries[0].item.count == 1 &&
+               s.pendingLootTable.entries[0].collectedByPlayer == 2u);
+        assert(s.player2Fleet.mothershipCargo.empty());
+    }
+    {
+        swmp::CoopCampaignSave s = swmp::CreateStarterCampaignSave("pr12_firstpick", "P1", "P2");
+        uint8_t expected[4] = { 1, 2, 1, 2 };
+        for (int i = 0; i < 4; ++i) {
+            swmp::FleetProfile expP1 = s.player1Fleet;
+            expP1.mothershipCargo.push_back({ "LC1", 1, false });
+            swmp::ApplyContractVictory(s, "coop_contract_recovery", 0, &expP1, nullptr, false, nullptr, true);
+            assert(swmp::HasPendingCampaignLoot(s));
+            assert(s.pendingLootTable.currentTurnPlayer == expected[i]);
+            swmp::AutoDistributeCampaignLoot(s);
+        }
+    }
+
     _wremove(tmpPath.c_str());
     std::printf("[PASS] test_coop_campaign_save: all assertions passed (%zu bytes serialized)\n", serialized.size());
     return 0;

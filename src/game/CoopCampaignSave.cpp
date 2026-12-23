@@ -236,7 +236,7 @@ void MergeExportedFleet(FleetProfile& dst, const FleetProfile& src, int32_t rewa
     if (IsValidXmlHullName(src.mothershipHull)) {
         dst.mothershipHull = src.mothershipHull;
     }
-    if (!src.mothershipModules.empty()) {
+    if (!src.mothershipModules.empty() || !src.mothershipHull.empty()) {
         dst.mothershipModules = src.mothershipModules;
     }
     // Always sync cargo unconditionally so emptying the hold is persisted.
@@ -395,6 +395,7 @@ CoopCampaignSave CreateStarterCampaignSave(const std::string& campaignId,
     save.player1Fleet.revision = 1;
     save.player1Fleet.credits = 5000;
     save.player1Fleet.mothershipHull = "mothership";
+    save.player1Fleet.mothershipModules = { "Turret_BG1", "Turret_BG1", "Turret_BG1", "Turret_BG1" };
     {
         FleetPilotProfile hero;
         hero.pilotId = "Hero";
@@ -418,6 +419,7 @@ CoopCampaignSave CreateStarterCampaignSave(const std::string& campaignId,
     save.player2Fleet.revision = 1;
     save.player2Fleet.credits = 5000;
     save.player2Fleet.mothershipHull = "mothership";
+    save.player2Fleet.mothershipModules = { "Turret_BG1", "Turret_BG1", "Turret_BG1", "Turret_BG1" };
     {
         FleetPilotProfile bp;
         bp.pilotId = "BasePilot";
@@ -460,7 +462,8 @@ std::string SerializeCoopCampaignSave(const CoopCampaignSave& save) {
     oss << "completed=" << JoinCsv(save.completedContracts) << "\n";
     oss << "shared_credits=" << save.sharedCreditsPool << "\n";
     oss << "player1_debt=" << save.player1Debt << "\n";
-    oss << "player2_debt=" << save.player2Debt << "\n\n";
+    oss << "player2_debt=" << save.player2Debt << "\n";
+    oss << "next_loot_first_pick=" << static_cast<uint32_t>(save.nextLootFirstPick == 2u ? 2u : 1u) << "\n\n";
 
     oss << kBeginFleet1 << "\n";
     oss << SerializeFleetProfile(save.player1Fleet);
@@ -517,6 +520,11 @@ bool DeserializeCoopCampaignSave(const std::string& text, CoopCampaignSave& outS
         else if (key == "shared_credits") { if (!ParseInt32(val, tmp.sharedCreditsPool)) return false; }
         else if (key == "player1_debt") { if (!ParseInt32(val, tmp.player1Debt)) return false; }
         else if (key == "player2_debt") { if (!ParseInt32(val, tmp.player2Debt)) return false; }
+        else if (key == "next_loot_first_pick") {
+            uint32_t fp = 0;
+            if (!ParseUint32(val, fp) || (fp != 1u && fp != 2u)) return false;
+            tmp.nextLootFirstPick = static_cast<uint8_t>(fp);
+        }
     }
 
     if (tmp.schemaVersion == 0 || tmp.schemaVersion > kCoopCampaignSaveSchemaVersion || tmp.revision == 0) {
@@ -688,8 +696,8 @@ void ApplyContractVictory(CoopCampaignSave& save,
                           bool isDebtRepayment,
                           LoanResolutionSummary* outLoanResolution,
                           bool collectSalvageToLootTable) {
-    const auto preP1Cargo = save.player1Fleet.mothershipCargo;
-    const auto preP2Cargo = save.player2Fleet.mothershipCargo;
+    const FleetProfile preP1Fleet = save.player1Fleet;
+    const FleetProfile preP2Fleet = save.player2Fleet;
 
     const int32_t half1 = rewardCreditsTotal / 2;
     const int32_t half2 = rewardCreditsTotal - half1;
@@ -716,11 +724,13 @@ void ApplyContractVictory(CoopCampaignSave& save,
             AutoDistributeRemaining(save.pendingLootTable, save.player1Fleet, save.player2Fleet);
         }
         std::vector<LootEntry> salvage = ExtractMissionSalvageDelta(
-            preP1Cargo, save.player1Fleet.mothershipCargo,
-            preP2Cargo, save.player2Fleet.mothershipCargo);
+            preP1Fleet, save.player1Fleet,
+            preP2Fleet, save.player2Fleet,
+            &loans);
         if (!salvage.empty()) {
-            const uint8_t firstPick = (save.completedContracts.size() % 2u == 0u) ? 1u : 2u;
+            const uint8_t firstPick = (save.nextLootFirstPick == 2u) ? 2u : 1u;
             InitLootTable(save.pendingLootTable, salvage, firstPick);
+            save.nextLootFirstPick = (firstPick == 1u) ? 2u : 1u;
         }
     }
 
