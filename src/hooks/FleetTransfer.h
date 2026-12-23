@@ -22,6 +22,14 @@ bool ReadLivePilotState(void* pilot, float& outXp,
                         std::vector<std::string>& outPassive,
                         std::vector<std::string>& outActive);
 
+bool ReadShipPilotProgress(void* ship, float& outXp,
+                           std::vector<std::string>& outPassivePerks,
+                           std::vector<std::string>& outActivePerks);
+bool ApplyShipPilotXp(void* ship, float xp);
+bool GrantShipPilotPerk(void* ship, const char* perkName, bool isActive);
+bool LearnShipPilotPerk(void* ship, const char* perkName);
+bool UnlearnShipPilotPerk(void* ship, const char* perkName, int32_t refundOverride);
+
 /// Registers/clears XML carcass template names for runtime "MP_*" instance tags.
 void RegisterRuntimeHullTemplate(const char* runtimeName, const char* xmlHull);
 void ClearRuntimeHullTemplates();

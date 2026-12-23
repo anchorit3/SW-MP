@@ -308,11 +308,13 @@ void OnlyUsefulAddressesAreShown() {
 }
 
 void ProtocolPortalAndPatrolLayout() {
-    assert(kProtocolVersion == 24);
+    assert(kProtocolVersion == 25);
     assert(static_cast<uint8_t>(OrderType::ComeToPortal) == 8);
     assert(static_cast<uint8_t>(MsgType::RoundPatrolOrder) == 33);
     assert(static_cast<uint8_t>(MsgType::ShipStanceSync) == 34);
     assert(static_cast<uint8_t>(MsgType::ShipCombatHudSync) == 35);
+    assert(static_cast<uint8_t>(MsgType::PilotXpSync) == 36);
+    assert(static_cast<uint8_t>(MsgType::PilotPerkSync) == 37);
     assert(static_cast<uint8_t>(StanceKind::WingRole) == 1);
     assert(static_cast<uint8_t>(StanceKind::WeaponToggle) == 2);
     assert(kMaxPatrolWaypoints == 16);
@@ -321,6 +323,8 @@ void ProtocolPortalAndPatrolLayout() {
     assert(sizeof(MsgRoundPatrolOrder) == sizeof(MsgHeader) + 16 + kMaxPatrolWaypoints * 12);
     assert(sizeof(MsgShipStanceSync) == sizeof(MsgHeader) + 12);
     assert(sizeof(MsgShipCombatHudSync) == sizeof(MsgHeader) + 8 + kMaxSyncedRocketSlots * 4 + kMaxSyncedSpecials * 12);
+    assert(sizeof(MsgPilotXpSync) == sizeof(MsgHeader) + 8);
+    assert(sizeof(MsgPilotPerkSync) == sizeof(MsgHeader) + 56);
 }
 
 }

@@ -22,6 +22,8 @@ constexpr uintptr_t kAddrGlobalRoot               = 0x006DA200;
 constexpr uintptr_t kAddrStrCstr                  = 0x00451880; // const char* __thiscall EngineString::c_str()
 constexpr uintptr_t kAddrStrCtor                  = 0x00451890; // void* __thiscall EngineString::ctor(const char*)
 constexpr uintptr_t kAddrStrDtor                  = 0x00451770; // void __thiscall EngineString::dtor()
+constexpr uintptr_t kAddrEngineStr36Ctor          = 0x0040A5C0; // void* __thiscall EngineString36::ctor(const char*)
+constexpr uintptr_t kAddrEngineStr36Dtor          = 0x004035A0; // void __thiscall EngineString36::dtor()
 
 constexpr uintptr_t kAddrTeamMgrGetPlayerTeam     = 0x00556E10; // void* __thiscall TeamManager::GetPlayerTeam()
 constexpr uintptr_t kAddrPlayerTeamGetMotherShip  = 0x00548FE0; // void* __thiscall PlayerTeam::GetMotherShip()
@@ -33,6 +35,8 @@ constexpr uintptr_t kAddrHangarGetShip            = 0x00599670; // void* __thisc
 constexpr uintptr_t kAddrPilotGetSideName         = 0x004E60E0; // const void* __thiscall Pilot::GetSideName() -> EngineString*
 constexpr uintptr_t kAddrPilotGetPerks            = 0x004E5A10; // void* __thiscall Pilot::GetPerks()
 constexpr uintptr_t kAddrPilotAddExperience       = 0x004E5900; // void __thiscall Pilot::AddExperience(float)
+constexpr uintptr_t kAddrPilotLearnPerk           = 0x004E7650; // int __thiscall Pilot::LearnPerk(const EngineString36*)
+constexpr uintptr_t kAddrPilotUnlearnPerk         = 0x004E7760; // int __thiscall Pilot::UnlearnPerk(const EngineString36*, int32_t refundOverride)
 constexpr uintptr_t kAddrPilotPerksHavePerk       = 0x004EC0C0; // int __thiscall PilotPerks::HavePerk(const EngineString*)
 constexpr uintptr_t kAddrPilotPerksAcquirePerk    = 0x004EC4A0; // int __thiscall PilotPerks::AcquirePerk(const EngineString*)
 
@@ -69,6 +73,8 @@ using FnShipGetPilot           = void*       (__thiscall*)(void*);
 using FnHangarGetShip          = void*       (__thiscall*)(void*, int32_t);
 using FnPilotGetSideName       = const void* (__thiscall*)(void*);
 using FnPilotAddExperience     = void        (__thiscall*)(void*, float);
+using FnPilotLearnPerk         = int         (__thiscall*)(void*, const void*);
+using FnPilotUnlearnPerk       = int         (__thiscall*)(void*, const void*, int32_t);
 using FnStartLevel             = void        (__thiscall*)(void*, const char*, int32_t);
 using FnSetState               = int         (__thiscall*)(void*, int32_t);
 using FnPilotPerksHavePerk     = int         (__thiscall*)(void*, const void*);
@@ -1619,6 +1625,110 @@ void TickSpike1Hotkeys() {
 
     s_prevF9 = f9Now;
     s_prevF10 = f10Now;
+}
+
+bool ReadShipPilotProgress(void* ship, float& outXp,
+                           std::vector<std::string>& outPassivePerks,
+                           std::vector<std::string>& outActivePerks) {
+    outXp = 0.0f;
+    outPassivePerks.clear();
+    outActivePerks.clear();
+    if (!ship || !IsShipCarcassSEH(ship)) {
+        return false;
+    }
+    void* pilot = ShipGetPilotSEH(ship);
+    if (!pilot) {
+        return false;
+    }
+    char passiveBuf[64][64] = {};
+    int passiveCount = 0;
+    if (!ReadPilotXpAndPassivePerksSEH(pilot, outXp, passiveBuf, 64, passiveCount)) {
+        return false;
+    }
+    char activeBuf[64][64] = {};
+    int activeCount = 0;
+    CollectPilotActivePerksSEH(pilot, activeBuf, 64, activeCount);
+    for (int i = 0; i < passiveCount; ++i) {
+        if (passiveBuf[i][0] != '\0') {
+            outPassivePerks.emplace_back(passiveBuf[i]);
+        }
+    }
+    for (int i = 0; i < activeCount; ++i) {
+        if (activeBuf[i][0] != '\0') {
+            outActivePerks.emplace_back(activeBuf[i]);
+        }
+    }
+    return true;
+}
+
+bool ApplyShipPilotXp(void* ship, float xp) {
+    if (!ship || !std::isfinite(xp) || xp < 0.0f || !IsShipCarcassSEH(ship)) {
+        return false;
+    }
+    void* pilot = ShipGetPilotSEH(ship);
+    if (!pilot) {
+        return false;
+    }
+    return WritePilotExperienceSEH(pilot, xp);
+}
+
+bool GrantShipPilotPerk(void* ship, const char* perkName, bool isActive) {
+    if (!ship || !perkName || perkName[0] == '\0' || !IsShipCarcassSEH(ship)) {
+        return false;
+    }
+    void* pilot = ShipGetPilotSEH(ship);
+    if (!pilot) {
+        return false;
+    }
+    return isActive ? GrantActivePerkSEH(pilot, perkName) : GrantPassivePerkSEH(pilot, perkName);
+}
+
+bool LearnPilotPerkSEH(void* pilot, const char* perkName) {
+    if (!pilot || !perkName || perkName[0] == '\0') return false;
+    __try {
+        alignas(4) uint8_t nameStr[36] = {};
+        reinterpret_cast<FnStrCtor>(kAddrEngineStr36Ctor)(nameStr, perkName);
+        const int ok = reinterpret_cast<FnPilotLearnPerk>(kAddrPilotLearnPerk)(pilot, nameStr);
+        reinterpret_cast<FnStrDtor>(kAddrEngineStr36Dtor)(nameStr);
+        return ok != 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+bool UnlearnPilotPerkSEH(void* pilot, const char* perkName, int32_t refundOverride) {
+    if (!pilot || !perkName || perkName[0] == '\0') return false;
+    __try {
+        alignas(4) uint8_t nameStr[36] = {};
+        reinterpret_cast<FnStrCtor>(kAddrEngineStr36Ctor)(nameStr, perkName);
+        const int ok = reinterpret_cast<FnPilotUnlearnPerk>(kAddrPilotUnlearnPerk)(pilot, nameStr, refundOverride);
+        reinterpret_cast<FnStrDtor>(kAddrEngineStr36Dtor)(nameStr);
+        return ok != 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+bool LearnShipPilotPerk(void* ship, const char* perkName) {
+    if (!ship || !perkName || perkName[0] == '\0' || !IsShipCarcassSEH(ship)) {
+        return false;
+    }
+    void* pilot = ShipGetPilotSEH(ship);
+    if (!pilot) {
+        return false;
+    }
+    return LearnPilotPerkSEH(pilot, perkName);
+}
+
+bool UnlearnShipPilotPerk(void* ship, const char* perkName, int32_t refundOverride) {
+    if (!ship || !perkName || perkName[0] == '\0' || !IsShipCarcassSEH(ship)) {
+        return false;
+    }
+    void* pilot = ShipGetPilotSEH(ship);
+    if (!pilot) {
+        return false;
+    }
+    return UnlearnPilotPerkSEH(pilot, perkName, refundOverride);
 }
 
 } // namespace swmp::FleetTransfer
