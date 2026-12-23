@@ -110,6 +110,12 @@ add_library(sw_mp SHARED
     src/hooks/LobbyText.cpp
     src/hooks/LobbyTiles.cpp
     src/hooks/DragTracker.cpp
+    src/hooks/HooksArena.cpp
+    src/hooks/HooksCombat.cpp
+    src/hooks/HooksDock.cpp
+    src/hooks/HooksEntity.cpp
+    src/hooks/HooksFlight.cpp
+    src/hooks/HooksUI.cpp
     src/hooks/MpHooks.cpp
     src/ui/LobbyWindow.cpp
     src/ui/HangarWindow.cpp

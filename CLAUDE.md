@@ -22,7 +22,7 @@ Star Wolves (2004) 2-player multiplayer mod: `sw_mp.dll` (x86, injected into the
 ## Architecture
 
 - Host-authoritative with mirrored sides. Host runs Fleet 1 (netId 1000-1999), client Fleet 2 (2000-2999), pirate waves 3000-3999. See `src/net/Protocol.h`.
-- `src/hooks/MpHooks.cpp`: gameplay detours at hard-coded addresses (guarded by `VerifyStarWolves1PE`) and the menu-launch spawn gate (`MenuLaunchSpawnGate`).
+- `src/hooks/MpHooks.cpp` (with `MpHooksInternal.h`, `HooksEntity.cpp`, `HooksFlight.cpp`, `HooksCombat.cpp`, `HooksDock.cpp`, `HooksUI.cpp`, `HooksArena.cpp`): gameplay detours at hard-coded addresses (guarded by `VerifyStarWolves1PE`) and the menu-launch spawn gate (`MenuLaunchSpawnGate`).
 - `src/hooks/LobbyScreen.cpp` (id `0x1C`): hooks and the native screen. `LobbyPages` holds the frame, Lobby and Messages pages, `HangarPages` the Team and Mothership pages, `LobbyTiles` the shared tiles, tabs and ship sheet, `DragTracker` the mouse drag state. `mod_data/GUI/SwMpLobby.scr` is generated: edit `scripts/tools/make_lobby_scr.pl` and redirect its output there. `GuiKit` is the only place that touches engine GUI memory, `LobbyModel` owns the profile, `src/game/FleetEditor` holds the testable fleet logic. Purchases go to a shared local stock (`Holdings.stock`, saved in `sw_mp.ini`) and are mounted from there; selling returns half the price and the other half stays spent (`Holdings.saleLosses`); the stock counts against the budget but is never sent to the partner or into the match.
 - Leaving a match sends `MatchLeft`; both games then return to the lobby and stay connected.
 - `scripts/tools/sw_probe.c`: injected test driver that fakes mouse and keyboard, for unattended runs.

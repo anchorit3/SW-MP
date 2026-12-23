@@ -53,7 +53,7 @@ Consolidated technical memory from reverse-engineering, implementation, debuggin
 
 ---
 
-## 2. Verified Engine Hooks & Subsystems (`src/hooks/MpHooks.cpp`)
+## 2. Verified Engine Hooks & Subsystems (`src/hooks/MpHooks.cpp`, `Hooks*.cpp`, `MpHooksInternal.h`)
 
 Beyond the base offsets in `RE_MAP.md`, later sessions reverse-engineered and verified the following subsystems on `StarWolves.exe` (`TS=0x430EFB16`):
 
