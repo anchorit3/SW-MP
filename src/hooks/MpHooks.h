@@ -63,6 +63,8 @@ public:
     static bool ExecuteRemoteRoundPatrol(void* ship, const MsgRoundPatrolOrder& msg);
     static bool ApplyRemoteWingRole(void* ship, int32_t role);
     static bool ApplyRemoteWeaponToggle(void* ship, uint8_t slotIndex, bool enabled);
+    static bool CollectShipCombatHudState(void* ship, uint32_t shipId, MsgShipCombatHudSync& outMsg);
+    static bool ApplyRemoteShipCombatHudState(void* ship, const MsgShipCombatHudSync& msg);
     static bool ReplayWeaponShot(const MsgWeaponShot& msg, void* localShooterShip);
     static bool ReplayMissileLaunch(const MsgMissileLaunch& msg, void* localOwnerShip, void* localTargetShip);
     static bool ExecuteRemoteSpecial(void* casterShip, void* targetShip, uint32_t actionType, bool isComplex, bool isClientReplay);

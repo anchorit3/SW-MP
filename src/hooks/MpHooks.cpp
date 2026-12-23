@@ -143,6 +143,7 @@ constexpr uint32_t  kVtblCmdRoundPatrol   = 0x0064F770; // CommandRoundPatrol
 constexpr uint32_t  kVtblCmdDockWingman   = 0x0064F558;
 constexpr uint32_t  kVtblModuleContainer  = 0x00665890;
 constexpr uint32_t  kVtblPortal           = 0x006659A8;
+constexpr uint32_t  kVtblRocketModule     = 0x00668670;
 
 // Verified Player UI Ship::PushCommand return addresses (0x004F7080..0x004F7A50 -> FlightAIControl)
 constexpr uintptr_t kRetUiMove          = 0x00546387u;
@@ -1364,10 +1365,23 @@ bool ApplyRemoteWeaponToggleSEH(void* ship, uint8_t slotIndex, bool enabled) {
     }
 }
 
+bool TryReadFlightMemberRoleSEH(void* member, int32_t& outRole) {
+    __try {
+        if (!member) return false;
+        outRole = *reinterpret_cast<const int32_t*>(reinterpret_cast<const uint8_t*>(member) + 0x04);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
 void __fastcall Hook_FlightMemberSetRole(void* ecx, void*, int32_t role) {
     const uintptr_t retAddr = reinterpret_cast<uintptr_t>(_ReturnAddress());
+    int32_t prevRole = -1;
+    const bool hadPrev = TryReadFlightMemberRoleSEH(ecx, prevRole);
     g_origFlightMemberSetRole(ecx, role);
-    if (g_applyingRemoteStance || retAddr != kRetUiSetRole || role < 0 || role > 3) {
+    if (g_applyingRemoteStance || retAddr != kRetUiSetRole || role < 0 || role > 3 ||
+        (hadPrev && prevRole == role)) {
         return;
     }
     const bool isClient = MpSession::IsClientSyncActive();
@@ -2387,6 +2401,119 @@ void* FindPilotSpecialActionSEH(void* casterShip, uint32_t actionType) {
         return nullptr;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return nullptr;
+    }
+}
+
+bool CollectShipCombatHudStateSEH(void* ship, uint32_t shipId, MsgShipCombatHudSync& outMsg) {
+    __try {
+        if (!ship || !IsShipCarcassSEH(reinterpret_cast<uintptr_t>(ship))) return false;
+        std::memset(&outMsg, 0, sizeof(outMsg));
+        outMsg.hdr = { MsgType::ShipCombatHudSync, 0, kProtocolVersion };
+        outMsg.shipId = shipId;
+
+        auto* bytes = reinterpret_cast<uint8_t*>(ship);
+        auto fnSeek = reinterpret_cast<FnListSeek>(kAddrListSeek);
+        auto fnSlotGetMod = reinterpret_cast<FnModuleSlotGetModule>(kAddrModuleSlotGetModule);
+        const int32_t holderCount = std::clamp(*reinterpret_cast<const int32_t*>(bytes + 0xDF0), 0, 32);
+        void* holdersList = bytes + 0xDE8;
+        uint32_t idx = 0;
+        for (int32_t hi = 0; hi < holderCount && idx < 64u; ++hi) {
+            fnSeek(holdersList, hi);
+            void* hNode = *reinterpret_cast<void**>(bytes + 0xDE8 + 0x0C);
+            void* holder = hNode ? *reinterpret_cast<void**>(hNode) : nullptr;
+            if (!holder) continue;
+            auto* hBytes = reinterpret_cast<uint8_t*>(holder);
+            const int32_t slotCount = std::clamp(*reinterpret_cast<const int32_t*>(hBytes + 0x44), 0, 32);
+            void* slotsList = hBytes + 0x3C;
+            for (int32_t si = 0; si < slotCount && idx < 64u; ++si) {
+                fnSeek(slotsList, si);
+                void* sNode = *reinterpret_cast<void**>(hBytes + 0x3C + 0x0C);
+                void* slot = sNode ? *reinterpret_cast<void**>(sNode) : nullptr;
+                if (!slot) continue;
+                void* mod = fnSlotGetMod(slot);
+                if (!mod) continue;
+                const uint32_t modVtbl = *reinterpret_cast<const uint32_t*>(mod);
+                if (modVtbl == kVtblRocketModule && outMsg.rocketCount < kMaxSyncedRocketSlots) {
+                    const int32_t rawAmmo = *reinterpret_cast<const int32_t*>(
+                        reinterpret_cast<const uint8_t*>(mod) + 0x7A0);
+                    const int32_t clamped = std::clamp(rawAmmo, 0, 32767);
+                    RocketAmmoEntry& e = outMsg.rockets[outMsg.rocketCount++];
+                    e.slotIndex = static_cast<uint8_t>(idx);
+                    e.reserved = 0u;
+                    e.ammoCount = static_cast<int16_t>(clamped);
+                }
+                ++idx;
+            }
+        }
+
+        auto fnShipGetPilot = reinterpret_cast<FnShipGetPilot>(kAddrShipGetPilot);
+        void* pilot = fnShipGetPilot ? fnShipGetPilot(ship) : nullptr;
+        if (pilot) {
+            auto fnBegin = reinterpret_cast<FnSpecMapGetIter>(kAddrSpecMapBegin);
+            auto fnEnd   = reinterpret_cast<FnSpecMapGetIter>(kAddrSpecMapEnd);
+            auto fnNeq   = reinterpret_cast<FnSpecMapNeq>(kAddrSpecMapNeq);
+            auto fnNext  = reinterpret_cast<FnSpecMapNext>(kAddrSpecMapNext);
+            auto fnVal   = reinterpret_cast<FnSpecMapVal>(kAddrSpecMapVal);
+            void* specMap = reinterpret_cast<uint8_t*>(pilot) + 0x6A0;
+            void* it = nullptr;
+            void* endIt = nullptr;
+            fnBegin(specMap, &it);
+            fnEnd(specMap, &endIt);
+            uint32_t guard = 0;
+            while (fnNeq(&it, &endIt) && guard < 64u && outMsg.specialCount < kMaxSyncedSpecials) {
+                void* spec = fnVal(&it);
+                if (spec) {
+                    void** vtbl = *reinterpret_cast<void***>(spec);
+                    if (vtbl && vtbl[5]) {
+                        const auto* sbytes = reinterpret_cast<const uint8_t*>(spec);
+                        const uint32_t actionType = reinterpret_cast<FnSpecGetTypeId>(vtbl[5])(spec);
+                        const int32_t charges = *reinterpret_cast<const int32_t*>(sbytes + 0xC0);
+                        const float cd = *reinterpret_cast<const float*>(sbytes + 0xCC);
+                        SpecialStateEntry& se = outMsg.specials[outMsg.specialCount++];
+                        se.actionType = actionType;
+                        se.charges = (charges < 0) ? 0 : charges;
+                        se.cooldown = (std::isfinite(cd) && cd > 0.0f) ? cd : 0.0f;
+                    }
+                }
+                fnNext(&it);
+                ++guard;
+            }
+        }
+        return outMsg.rocketCount > 0u || outMsg.specialCount > 0u;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+bool ApplyRemoteShipCombatHudStateSEH(void* ship, const MsgShipCombatHudSync& msg) {
+    __try {
+        if (!ship || !IsShipCarcassSEH(reinterpret_cast<uintptr_t>(ship))) return false;
+        bool anyApplied = false;
+        const uint8_t rCount = (std::min)(msg.rocketCount, kMaxSyncedRocketSlots);
+        for (uint8_t i = 0; i < rCount; ++i) {
+            const RocketAmmoEntry& e = msg.rockets[i];
+            void* mod = FindMountedModuleBySlotIndexSEH(ship, e.slotIndex);
+            if (mod && *reinterpret_cast<const uint32_t*>(mod) == kVtblRocketModule) {
+                *reinterpret_cast<int32_t*>(reinterpret_cast<uint8_t*>(mod) + 0x7A0) =
+                    (e.ammoCount > 0) ? static_cast<int32_t>(e.ammoCount) : 0;
+                anyApplied = true;
+            }
+        }
+        const uint8_t sCount = (std::min)(msg.specialCount, kMaxSyncedSpecials);
+        for (uint8_t i = 0; i < sCount; ++i) {
+            const SpecialStateEntry& se = msg.specials[i];
+            void* spec = FindPilotSpecialActionSEH(ship, se.actionType);
+            if (spec) {
+                auto* sbytes = reinterpret_cast<uint8_t*>(spec);
+                *reinterpret_cast<int32_t*>(sbytes + 0xC0) = (se.charges >= 0) ? se.charges : 0;
+                *reinterpret_cast<float*>(sbytes + 0xCC) =
+                    (std::isfinite(se.cooldown) && se.cooldown >= 0.0f) ? se.cooldown : 0.0f;
+                anyApplied = true;
+            }
+        }
+        return anyApplied;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
     }
 }
 
@@ -3638,6 +3765,14 @@ bool MpHooks::ApplyRemoteWeaponToggle(void* ship, uint8_t slotIndex, bool enable
     const bool ok = ApplyRemoteWeaponToggleSEH(ship, slotIndex, enabled);
     g_applyingRemoteStance = false;
     return ok;
+}
+
+bool MpHooks::CollectShipCombatHudState(void* ship, uint32_t shipId, MsgShipCombatHudSync& outMsg) {
+    return CollectShipCombatHudStateSEH(ship, shipId, outMsg);
+}
+
+bool MpHooks::ApplyRemoteShipCombatHudState(void* ship, const MsgShipCombatHudSync& msg) {
+    return ApplyRemoteShipCombatHudStateSEH(ship, msg);
 }
 
 bool MpHooks::ReplayWeaponShot(const MsgWeaponShot& msg, void* localShooterShip) {

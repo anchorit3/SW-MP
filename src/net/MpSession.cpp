@@ -61,6 +61,7 @@ enum class PendingOp : uint8_t {
     SendMatchLeft,
     SendRoundPatrol,
     SendShipStance,
+    SendShipCombatHud,
 };
 
 struct Action {
@@ -90,6 +91,7 @@ struct Action {
     MsgCampaignClientCredits campaignClientCreditsMsg{};
     MsgRoundPatrolOrder roundPatrolMsg{};
     MsgShipStanceSync stanceMsg{};
+    MsgShipCombatHudSync combatHudMsg{};
 };
 
 struct RemoteShipTarget {
@@ -112,6 +114,34 @@ std::unordered_map<uint32_t, RemoteShipTarget> g_remoteTargets;
 std::vector<MsgPlayerOrder> g_pendingRemoteOrders;
 std::vector<MsgRoundPatrolOrder> g_pendingRemoteRoundPatrols;
 std::vector<MsgShipStanceSync> g_pendingRemoteStances;
+std::unordered_map<uint32_t, MsgShipCombatHudSync> g_pendingRemoteCombatHud;
+std::unordered_map<uint32_t, MsgShipCombatHudSync> g_lastSentCombatHud;
+std::atomic<ULONGLONG> g_lastCombatHudSyncMs{0};
+
+bool CombatHudChanged(const MsgShipCombatHudSync& prev, const MsgShipCombatHudSync& cur) {
+    if (prev.rocketCount != cur.rocketCount || prev.specialCount != cur.specialCount) {
+        return true;
+    }
+    for (uint8_t i = 0; i < cur.rocketCount; ++i) {
+        if (prev.rockets[i].slotIndex != cur.rockets[i].slotIndex ||
+            prev.rockets[i].ammoCount != cur.rockets[i].ammoCount) {
+            return true;
+        }
+    }
+    for (uint8_t i = 0; i < cur.specialCount; ++i) {
+        const SpecialStateEntry& a = prev.specials[i];
+        const SpecialStateEntry& b = cur.specials[i];
+        if (a.actionType != b.actionType || a.charges != b.charges) {
+            return true;
+        }
+        const bool aActive = a.cooldown > 0.0f;
+        const bool bActive = b.cooldown > 0.0f;
+        if (aActive != bActive || std::fabs(a.cooldown - b.cooldown) >= 1.0f) {
+            return true;
+        }
+    }
+    return false;
+}
 std::vector<MsgUseSpecial> g_pendingRemoteSpecials;
 std::vector<MsgShipLoadoutSync> g_pendingRemoteLoadouts;
 std::vector<MsgFlightSync> g_pendingRemoteFlights;
@@ -272,6 +302,9 @@ void ResetCombatStateLocked() {
     g_pendingRemoteOrders.clear();
     g_pendingRemoteRoundPatrols.clear();
     g_pendingRemoteStances.clear();
+    g_pendingRemoteCombatHud.clear();
+    g_lastSentCombatHud.clear();
+    g_lastCombatHudSyncMs.store(0, std::memory_order_release);
     g_pendingRemoteSpecials.clear();
     g_pendingRemoteLoadouts.clear();
     g_pendingRemoteFlights.clear();
@@ -693,6 +726,14 @@ void ProcessAction(const Action& act) {
         }
         break;
 
+    case PendingOp::SendShipCombatHud:
+        if (g_transport->IsConnected()) {
+            MsgShipCombatHudSync msg = act.combatHudMsg;
+            msg.hdr = { MsgType::ShipCombatHudSync, 0, kProtocolVersion };
+            g_transport->Broadcast(EnetTransport::kChanReliable, &msg, sizeof(msg), true);
+        }
+        break;
+
     case PendingOp::SpawnArena:
         if (g_transport->IsConnected()) {
             const ArenaPreset preset = ClampArenaPreset(static_cast<uint8_t>(act.intVal));
@@ -1044,6 +1085,17 @@ void HandlePacket(uint32_t peerId, const std::vector<uint8_t>& payload) {
             const bool validToggle = (st.kind == StanceKind::WeaponToggle && (st.value == 0 || st.value == 1));
             if ((validRole || validToggle) && (g_transport->IsHost() || g_syncEnabled)) {
                 g_pendingRemoteStances.push_back(st);
+            }
+        }
+        break;
+
+    case MsgType::ShipCombatHudSync:
+        if (g_transport && !g_transport->IsHost() && g_syncEnabled &&
+            payload.size() >= sizeof(MsgShipCombatHudSync)) {
+            MsgShipCombatHudSync hud{};
+            std::memcpy(&hud, payload.data(), sizeof(hud));
+            if (hud.rocketCount <= kMaxSyncedRocketSlots && hud.specialCount <= kMaxSyncedSpecials) {
+                g_pendingRemoteCombatHud[hud.shipId] = hud;
             }
         }
         break;
@@ -2070,6 +2122,7 @@ void MpSession::OnHostMissileLaunch(const MsgMissileLaunch& msg) {
     }
     g_transport->Broadcast(EnetTransport::kChanReliable, &msg, sizeof(msg), true);
     ++g_shotsSynced;
+    g_lastCombatHudSyncMs.store(0, std::memory_order_release);
 }
 
 void MpSession::OnLocalClientSpecial(uint32_t casterNetId, uint32_t targetNetId, uint32_t actionType, bool isComplex) {
@@ -2100,6 +2153,7 @@ void MpSession::OnHostSpecialExecuted(uint32_t casterNetId, uint32_t targetNetId
     act.specialType = actionType;
     act.specialIsComplex = isComplex;
     g_pendingActions.push_back(act);
+    g_lastCombatHudSyncMs.store(0, std::memory_order_release);
     MP_LOG_INFO("[SPECIAL] Host cast type=%u caster=#%u target=#%u (complex=%u)",
                 actionType, casterNetId, targetNetId, isComplex ? 1u : 0u);
 }
@@ -2136,6 +2190,7 @@ void MpSession::TickOnGameThread() {
     std::vector<MsgPlayerOrder> remoteOrders;
     std::vector<MsgRoundPatrolOrder> remoteRoundPatrols;
     std::vector<MsgShipStanceSync> remoteStances;
+    std::vector<MsgShipCombatHudSync> pendingCombatHud;
     std::vector<MsgUseSpecial> remoteSpecials;
     std::vector<uint32_t> pendingKills;
     std::vector<MsgWeaponShot> clientShots;
@@ -2232,6 +2287,13 @@ void MpSession::TickOnGameThread() {
         if (!g_pendingRemoteStances.empty()) {
             remoteStances = std::move(g_pendingRemoteStances);
             g_pendingRemoteStances.clear();
+        }
+        if (!isHost && !g_pendingRemoteCombatHud.empty()) {
+            pendingCombatHud.reserve(g_pendingRemoteCombatHud.size());
+            for (const auto& kv : g_pendingRemoteCombatHud) {
+                pendingCombatHud.push_back(kv.second);
+            }
+            g_pendingRemoteCombatHud.clear();
         }
         if (!g_pendingRemoteSpecials.empty()) {
             remoteSpecials = std::move(g_pendingRemoteSpecials);
@@ -2685,6 +2747,47 @@ void MpSession::TickOnGameThread() {
         }
         if (anyHostSpecialApplied) {
             g_lastSnapshotSendMs = 0; // force immediate 20 Hz snapshot push with updated shield/state
+            g_lastCombatHudSyncMs.store(0, std::memory_order_release);
+        }
+    }
+
+    if (!isHost && syncOn && !pendingCombatHud.empty()) {
+        std::unordered_map<uint32_t, void*> entityMap;
+        MpHooks::BuildEntityMap(entityMap, arenaOnly);
+        for (const auto& hud : pendingCombatHud) {
+            auto shipIt = entityMap.find(hud.shipId);
+            if (shipIt != entityMap.end()) {
+                MpHooks::ApplyRemoteShipCombatHudState(shipIt->second, hud);
+            }
+        }
+    } else if (isHost && syncOn && isConnected && !spawnArena && !spawnCustom) {
+        const ULONGLONG nowHud = GetTickCount64();
+        const ULONGLONG lastHud = g_lastCombatHudSyncMs.load(std::memory_order_acquire);
+        if (lastHud == 0 || (nowHud - lastHud) >= 250u) {
+            g_lastCombatHudSyncMs.store(nowHud, std::memory_order_release);
+            std::unordered_map<uint32_t, void*> entityMap;
+            MpHooks::BuildEntityMap(entityMap, arenaOnly);
+            std::vector<Action> hudActs;
+            for (const auto& kv : entityMap) {
+                MsgShipCombatHudSync cur{};
+                if (!MpHooks::CollectShipCombatHudState(kv.second, kv.first, cur)) {
+                    continue;
+                }
+                auto prevIt = g_lastSentCombatHud.find(kv.first);
+                if (prevIt == g_lastSentCombatHud.end() || CombatHudChanged(prevIt->second, cur)) {
+                    g_lastSentCombatHud[kv.first] = cur;
+                    Action act{};
+                    act.op = PendingOp::SendShipCombatHud;
+                    act.combatHudMsg = cur;
+                    hudActs.push_back(act);
+                }
+            }
+            if (!hudActs.empty()) {
+                std::lock_guard<std::mutex> lock(g_stateMutex);
+                for (const auto& act : hudActs) {
+                    g_pendingActions.push_back(act);
+                }
+            }
         }
     }
 
@@ -3323,6 +3426,9 @@ void MpSession::ResetEntityTrackingForNewLevel() {
     g_pendingClientKills.clear();
     g_pendingRemoteRoundPatrols.clear();
     g_pendingRemoteStances.clear();
+    g_pendingRemoteCombatHud.clear();
+    g_lastSentCombatHud.clear();
+    g_lastCombatHudSyncMs.store(0, std::memory_order_release);
     g_pauseController.Reset(kPauseMode1x);
     g_hasPendingGamePause = false;
     g_pendingGamePauseActor.clear();

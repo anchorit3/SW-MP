@@ -47,8 +47,8 @@
   - [x] **Postawy bojowe i role w skrzydle**: zsynchronizowane `btHold` (`CommandStop(0)`) vs `btStop` (`CommandStop(1)`), role w skrzydle (`FlightMember::SetRole` `0x00548110`) oraz przełącznik ognia/rakiet (`WeaponModule::Enable/Disable` `0x005B39F0`/`0x005B3A00`) przez `MsgType::ShipStanceSync`.
 
 - **Stan bojowy na HUD Klienta**
-  - [ ] **Licznik amunicji rakietowej**: synchronizacja bieżącej liczby rakiet myśliwców i baz na HUD Klienta.
-  - [ ] **Realne ładunki i cooldowny zdolności specjalnych**: zastąpienie obecnego obejścia w `ExecuteRemoteSpecialSEH` (`charges`/`cooldown`) faktyczną synchronizacją stanu specjali z Hosta, aby Klient nie widział rozjechanych czasów odnowienia ani zablokowanych ikon.
+  - [x] **Licznik amunicji rakietowej**: synchronizacja bieżącej liczby rakiet (`RocketModule + 0x7A0`) dla myśliwców i baz przez `MsgType::ShipCombatHudSync`.
+  - [x] **Realne ładunki i cooldowny zdolności specjalnych**: autorytatywna synchronizacja `+0xC0 charges` oraz `+0xCC cooldown` z Hosta co 250 ms (i natychmiast po rzuceniu specjala / odpaleniu rakiety) przez `MsgType::ShipCombatHudSync`.
 
 - **Progres pilotów i przeżywalność**
   - [ ] **XP, awanse i perki pilotów**: synchronizacja zdobywanego doświadczenia oraz wyborów perków dokonanych przez Hosta lub Klienta w trakcie gry.
