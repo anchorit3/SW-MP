@@ -1,79 +1,82 @@
 # Star Wolves 1 — Stage 1 RE (Portal, Patrol, Stance, HUD)
 
-This document contains genuine verified static binary analysis of `StarWolves.exe` (ImageBase=0x00400000, TimeDateStamp=0x430EFB16) and `DATA\Data.dat` scripts/UI layouts for the 4 remaining Phase 1 mechanics.
+Static binary analysis of `StarWolves.exe` (`ImageBase=0x00400000`, `TimeDateStamp=0x430EFB16`) for the 4 remaining Phase 1 mechanics from `docs/ROADMAP.md`.
+
+**Verification scope:** addresses, vtables, prologues, `ret` stack cleanup, and field offsets below were checked against `.text`/`.rdata` bytes in `StarWolves.exe`. Runtime behaviors (packet ordering, UI refresh triggers, client-side physics side effects) still need live verification in-game once hooked.
 
 ---
 
 ## 1. Portals & `CommandComeToPortal`
 
-| Symbol / Object | Address / Signature | Verified Method & Evidence |
+| Symbol / Object | Address / Signature | Static Evidence |
 | --- | --- | --- |
-| `CommandComeToPortal` | **`0x004A16E0`** (ctor) | `.text` caller scan. String `"CommandComeToPortal"` at `0x0064F4D4` near vtable. Called by UI fallback and Lua (`0x0056B6B2` inside `Lua_ComeToPortal`). |
-| `CommandComeToPortal` vtable | **`0x0064F4BC`** | Found at `CommandComeToPortal::ctor` at `0x004A1710`. Follows standard Command memory layout. |
-| `Portal` tag/RTTI | `0x006D9DC0` / `0x00665930` | Validated inside `ComeToPortal` / `Dock` target type-check (`0x005A0A50` returns `0x006D9DCC` / `0x006D9DC0` type-tags). |
-| `CreatePortal` (Lua) | **`0x00573BD0`** (reg) | Registers string `"CreatePortal"` (`0x00661FD8`) to a C closure (`0x0056DA00`/`0x005A0820` factory). |
+| `CommandComeToPortal::ctor` | **`0x004A16E0`** (`void __thiscall (void* self, Carcass* targetPortal)`) | String `"CommandComeToPortal"` at `0x0064F4D4`. Function ends with `ret 4` (`C2 04 00`) at **`0x004A173E`** (1 argument, NOT 2). Already declared in `src/hooks/MpHooks.cpp:53` as `kAddrCmdComeToHangarCtor` — unify the symbol name during integration. |
+| `CommandComeToPortal` vtable | **`0x0064F4BC`** | Assigned inside `CommandComeToPortal::ctor` at `0x004A1710`. |
+| `Portal` tag/RTTI | `0x006D9DC0` / `0x00665930` | Checked during target type validation (`0x005A0A50` returns `0x006D9DCC` / `0x006D9DC0` tags). |
+| `CreatePortal` (Lua reg) | **`0x00573BE6..0x00573BF4`** | `68 60 23 57 00` (`push 0x00572360`) + `68 D8 1F 66 00` (`push "CreatePortal"` at `0x00661FD8`) + `E8 6B BF FE FF` (`call RegisterGlobalLuaFunc @ 0x0055FB60`). |
+| `Lua_CreatePortal` | **`0x00572360`** | Lua C closure registered by `0x00573BE6`. Prologue: `83 EC 38 56 8B 74 24 40 ...`. |
 
 ### Concrete C++ Net Blueprint
-To synchronize `OrderType::ComeToPortal`, hook `Hook_ShipPushCommand` for `vtbl == 0x0064F4BC`. The target portal entity can be resolved via `cmd + 0x08` (Carcass pointer) and mapped to a generic NetID. On execution in `ExecuteRemoteOrderSEH`, rebuild the command:
+Hook `Hook_ShipPushCommand` for `vtbl == 0x0064F4BC`. Resolve the target portal entity via `cmd + 0x08` (`Carcass*`) and map it to a NetID. On execution in `ExecuteRemoteOrderSEH`, invoke the **1-argument** constructor (do NOT pass a second `moveFlags` argument — `ret 4` cleans only 1 pointer):
 ```cpp
-// 0x004A16E0: CommandComeToPortal::ctor(CommandComeToPortal* this, Carcass* targetPortal, uint32_t flag)
-auto* cmd = (Command*)Game_Malloc(0x40); // Size inferred from ctors
-kAddrCmdComeToPortalCtor(cmd, targetPortal, moveFlags);
+// 0x004A16E0: void __thiscall CommandComeToPortal_ctor(void* self, void* targetPortal)
+using FnCmdComeToPortalCtor = void* (__thiscall*)(void* self, void* targetPortal);
+auto* cmd = static_cast<uint8_t*>(Game_Malloc(0x40));
+reinterpret_cast<FnCmdComeToPortalCtor>(0x004A16E0)(cmd, targetPortal);
 ```
 
 ---
 
 ## 2. Round Patrol
 
-| Symbol / Object | Address / Signature | Verified Method & Evidence |
+| Symbol / Object | Address / Signature | Static Evidence |
 | --- | --- | --- |
 | `FlightAIControl::RoundPatrol` | **`0x00546500`** | Enclosing function containing the `0x00546579` return address. |
-| `CommandRoundPatrol` | **`0x004A3C60`** (ctor) | Called from `0x0054655C` inside `FlightAIControl::RoundPatrol`. |
+| `CommandRoundPatrol::ctor` | **`0x004A3C60`** | Called from `0x0054655C` inside `FlightAIControl::RoundPatrol`. |
 | `CommandRoundPatrol` vtable | **`0x0064F770`** | Assigned in ctor `0x004A3C8B` (`[esi] = 0x64F770`). |
-| `Lua_Patrol` | **`0x0056DA20`** (func) | Registered to `"Patrol"` (`0x00652290`). Extracts Lua table (waypoints) and calls `0x0054FF70` (thunk to `FlightAIControl::RoundPatrol`). |
+| `Lua_Patrol` | **`0x0056DA20`** | Registered to `"Patrol"` (`0x00652290`). Extracts Lua waypoint table and calls `0x0054FF70` (thunk to `FlightAIControl::RoundPatrol`). |
 
 ### Concrete C++ Net Blueprint
-To synchronize `OrderType::RoundPatrol`, extract the `Vec3Vector` from `cmd + 0x08` (data pointer at `+0x08`, count at `+0x0C`).
-```cpp
-// 0x004A3C60: CommandRoundPatrol::ctor(CommandRoundPatrol* this, Vec3Vector* points, uint32_t priority, uint32_t loop/flags)
-```
-Due to the dynamic heap vector, it is usually safer to rely on `FlightAIControl::RoundPatrol` for applying the order.
+Extract waypoint `Vec3` entries from the dynamic vector at `cmd + 0x08` (data pointer at `+0x08`, count at `+0x0C`). Do not overwrite the heap vector in place; rebuild the order via `FlightAIControl::RoundPatrol` (`0x00546500`) after validating waypoint count.
 
 ---
 
 ## 3. Combat Stances & Flight Modes
 
-| Symbol / Object | Address / Signature | Verified Method & Evidence |
+| Symbol / Object | Address / Signature | Static Evidence |
 | --- | --- | --- |
-| `Flight::SetAggressive` | **`0x00550100`** | Found via `0x00524E14` (UI toggle button click). Reads/inverts/writes `Flight + 0xC0`. `1` = Aggressive, `0` = Defensive. |
-| `Flight::GetAggressive` | **`0x00550120`** | Returns `[Flight + 0xC0]`. |
-| `Flight::SetMissileMode` | **`0x005500D0`** | Assigns `Flight + 0x1F4`. `1` = Use Missiles, `0` = Hold Missiles. |
-| `Flight::GetMissileMode` | **`0x005500F0`** | Returns `[Flight + 0x1F4]`. Read by `0x005A81B0` prior to auto-launch. |
-| `FlightMember::SetRole` | **`0x00548110`** | Modifies `[FlightMember + 0x04]` (Role Enum). `ROLE_ATTACK=4`, `ROLE_DEFEND=5`, etc. Saves previous role in `+0x08`. |
+| `Flight::ToggleAggressive` | **`0x00550100`** (`void __thiscall (void* flight)`) | **Zero-argument toggle** (`8B 91 C0 00 00 00 33 C0 85 D2 0F 94 C0 89 81 C0 00 00 00 C3`): reads `[ecx + 0xC0]`, flips `0 <-> 1`, writes back. Called from UI toggle handler `0x00524E14`. |
+| `Flight::GetAggressive` | **`0x00550120`** (`int __thiscall (void* flight)`) | Returns `[Flight + 0xC0]` (`1` = Aggressive, `0` = Defensive). |
+| `Flight::SetMissileMode` | **`0x005500D0`** | Assigns `Flight + 0x1F4` (`1` = Use Missiles, `0` = Hold Missiles). |
+| `Flight::GetMissileMode` | **`0x005500F0`** | Returns `[Flight + 0x1F4]`. Read at `0x005A81B0` prior to auto-launch. |
+| `PilotSlot::SetStatus` | **`0x00548110`** (`void __thiscall (void* slot, int32_t status)`) | Same address already named `kAddrPilotSlotSetStatus` in `src/hooks/EscapePodHooks.cpp:45`. Writes `[slot + 0x04]` (status/role enum, saving previous value at `+0x08`). |
 | UI Toggle Handler | **`0x00524DE0`** | Bound to UI checkbox widgets by `0x00525DD5`. Toggles Aggressive/Defensive and updates UI state. |
 
 ### Concrete C++ Net Blueprint
-Combat stances and missile permissions are toggled on the UI and apply to a `Flight` (group of ships).
-Sync packet should update `Flight*` by replicating `SetAggressive()` and `SetMissileMode()`. For specific AI roles on wingmen, replicate `FlightMember::SetRole()`.
+Because `0x00550100` is a **toggle** (not a setter), never call it unconditionally on packet receipt — repeated or reordered packets would invert the stance. Always compare against the Host state first:
+```cpp
+if (Flight_GetAggressive(flight) != desiredAggressive) {
+    Flight_ToggleAggressive(flight);
+}
+Flight_SetMissileMode(flight, desiredUseMissiles);
+```
+Needs live runtime confirmation: whether toggling `Flight + 0xC0` / `Flight + 0x1F4` requires forcing a HUD button refresh on the Client.
 
 ---
 
 ## 4. Client HUD Missile Ammo & Special Abilities
 
-| Symbol / Object | Address / Signature | Verified Method & Evidence |
+| Symbol / Object | Address / Signature | Static Evidence |
 | --- | --- | --- |
-| `RocketModule` vtable | **`0x00668670`** | Validated via `0x005B4C28` `RocketModule::ctor` (`[ecx] = 0x668670`). Vtbl `+0x70/+0x74/+0x78` control fire blocking flags (`0x9EC`). |
-| `RocketModule` Ammo | **`+0x7A0`** (cur) / **`+0x768`** (max) | Decremented in `RocketModule::Fire` prelude (`0x005B4D2F..0x005B4D43`). HUD fetches via `0x005B49C0` (`GetAmmo` returning `[ecx+0x7A0] > 0`). |
-| `RocketModule::Fire` | **`0x005B4ECF`** | Main logic pushing `MissileLaunch(0x005B7C50)`. |
-| `SpecialAction` charges | **`+0xC0`** | `ConsumeCharge` (`0x005BA3D0`) decrements `[ecx+0xC0]`. |
-| `SpecialAction` cooldown | **`+0xCC`** | Timer tracking current cooldown progress. |
-| `SpecialAction` maxCD | **`+0xC8`** | `rechargeTime` base limit. |
-| UI Missile Count Loop | **`0x00512C78`** | `InventoryList::GetTotalMissiles` (`0x0059BA10`) iterates the hull/inventory to count remaining rockets for UI bars. |
+| `RocketModule::ctor` | **`0x005B5410`** | Writes vtable `0x00668670` at **`0x005B542B`** (`C7 01 70 86 66 00`). Note: `0x005B4C28` is the tail `ret 4` of a different function, not the ctor. |
+| `RocketModule` vtable | **`0x00668670`** | Vtbl slots `+0x70/+0x74/+0x78` control fire-blocking flags (`0x9EC`). |
+| `RocketModule` Ammo | **`+0x7A0`** (cur) / **`+0x768`** (max) | Decremented in fire prelude (`0x005B4D2F..0x005B4D43`). HUD helper `0x005B49C0` checks `[ecx + 0x7A0] > 0`. |
+| `RocketModule::Fire` (enclosing func) | **`0x005B4E30`** (`83 EC 28 56 8B F1 ...`) | **`0x005B4ECF` is mid-function** (near the `MissileLaunch @ 0x005B7C50` call) and must NOT be used directly as a MinHook detour target. Hook the function entry `0x005B4E30` or the already-verified `MissileLaunch @ 0x005B7C50`. |
+| `SpecialAction` charges | **`+0xC0`** | `ConsumeCharge` (`0x005BA3D0`) decrements `[ecx + 0xC0]` if `> 0`. |
+| `SpecialAction` cooldown | **`+0xCC`** (cur) / **`+0xC8`** (maxCD) | Runtime cooldown timer and base recharge limit. |
+| UI Missile Count Loop | **`0x00512C78`** | `InventoryList::GetTotalMissiles` (`0x0059BA10`) iterates hull/inventory to compute HUD rocket bars. |
 
 ### Concrete C++ Net Blueprint
-Host is authoritative. When updating Client HUD:
-1. Rockets: Send `curAmmo`. Client patches `*(uint32_t*)(rocketModule + 0x7A0) = syncedAmmo`.
-2. Specials: Send `charges` and `cooldown`. Client patches `*(uint32_t*)(specialAction + 0xC0) = charges` and `*(float*)(specialAction + 0xCC) = cooldown`.
-
----
-*Generated directly from verified machine code via automated disassembler tracing.*
+Host is authoritative:
+1. Rockets: send `curAmmo`; Client writes `*(uint32_t*)(rocketModule + 0x7A0) = syncedAmmo` (verify in-game whether HUD refreshes automatically on next tick).
+2. Specials: send `charges` and `cooldown`; Client writes `*(uint32_t*)(specialAction + 0xC0) = charges` and `*(float*)(specialAction + 0xCC) = cooldown`.
