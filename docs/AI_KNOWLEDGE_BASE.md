@@ -15,10 +15,10 @@ Consolidated technical memory from reverse-engineering, implementation, debuggin
   - `1000..1999`: Fleet 1 (`1001` = Player 1 Mothership)
   - `2000..2999`: Fleet 2 (`2001` = Player 2 Mothership)
   - `3000..3999`: CO-OP Pirate Wave spawns
-- **ENet Protocol (`kProtocolVersion = 21`, UDP default port `27015`)**:
+- **ENet Protocol (`kProtocolVersion = 22`, UDP default port `27015`)**:
   - `MsgType` (1..20): `Hello`, `Chat`, `SetPause`, `SyncState`, `ShipSnapshot`, `PlayerOrder`, `SpawnArena`, `ShipDestroyed`, `WeaponShot`, `MissileLaunch`, `CoopWave`, `FleetConfig`, `HangarBudget`, `LaunchCustom`, `MatchReady`, `LootSpawn`, `LootPickupReq`, `LootCollected`, `UseSpecial`, `ShipLoadoutSync`.
   - `MsgHello` carries `playerName`, `swMpVersion` (`kSwMpVersion` from `src/core/Version.h`), and `dx12Version` (`localDx12`).
-  - `OrderType` (1..7): `Move`, `Attack`, `Stop`, `Escort`, `Dock`, `Undock`, `AttackMissile`.
+  - `OrderType` (1..8): `Move`, `Attack`, `Stop`, `Escort`, `Dock`, `Undock`, `AttackMissile`, `ComeToPortal`.
   - `ShipSnapshot` flags include `bDocked` (bit 2) so Host maintains dock/undock truth.
 
 ### 1.3 [Removed from this branch] Peer Version Verification & One-Click Auto-Updater (`src/launcher/Updater.h/.cpp`)

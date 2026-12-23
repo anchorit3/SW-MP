@@ -42,8 +42,8 @@
 ### Tor A — Rdzeń sieciowy i mechaniki rozgrywki (`Host ↔ Klient`)
 
 - **Brakujące rozkazy i logika taktyczna**
-  - [ ] **Przelot i wejście do portalu (`CommandComeToPortal`)**: obecnie kliknięcie na portal nie wysyła bazy do portalu ani nie synchronizuje komendy, ponieważ obiekty portali nie mają NetID `MP_<id>` (`TryExtractOrderSEH` odrzuca targety spoza `MP_*`). Potrzebna rejestracja/mapowanie NetID portali i obsługa rozkazu w `Hook_ShipPushCommand` / `ExecuteRemoteOrderSEH`.
-  - [ ] **Patrol okrężny (`RoundPatrol`, adres `0x00546579`)**: dodać do `OrderType` w `src/net/Protocol.h` i zsynchronizować w obie strony.
+  - [x] **Przelot i wejście do portalu (`CommandComeToPortal`)**: zsynchronizowane przez dopasowanie pozycji 3D portalu (lub `MP_<id>`, jeśli portal ma tag) w `TryExtractOrderSEH` / `ExecuteRemoteOrderSEH` (`OrderType::ComeToPortal`, `kVtblCmdComeToPortal = 0x0064F4BC`).
+  - [x] **Patrol okrężny (`RoundPatrol`, adres `0x00546579`)**: zsynchronizowany dwukierunkowo przez `MsgType::RoundPatrolOrder` (`MsgRoundPatrolOrder`, do 16 waypointów, `kVtblCmdRoundPatrol = 0x0064F770`).
   - [ ] **Postawy bojowe i role w skrzydle**: synchronizacja trybów zachowania (agresywna / defensywna / zakaz używania rakiet / trzymanie pozycji), żeby AI skrzydeł Klienta nie rozjeżdżało się ze stanem na Hoście.
 
 - **Stan bojowy na HUD Klienta**

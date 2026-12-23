@@ -2,6 +2,7 @@
 #include "game/ItemArt.h"
 #include "game/LobbyProfile.h"
 #include "net/LocalAddress.h"
+#include "net/Protocol.h"
 
 #include <Windows.h>
 
@@ -306,9 +307,18 @@ void OnlyUsefulAddressesAreShown() {
     assert(!IsVpnAddress("27.0.0.1"));
 }
 
+void ProtocolPortalAndPatrolLayout() {
+    assert(kProtocolVersion == 22);
+    assert(static_cast<uint8_t>(OrderType::ComeToPortal) == 8);
+    assert(static_cast<uint8_t>(MsgType::RoundPatrolOrder) == 33);
+    assert(kMaxPatrolWaypoints == 16);
+    assert(sizeof(MsgRoundPatrolOrder) == sizeof(MsgHeader) + 16 + kMaxPatrolWaypoints * 12);
+}
+
 }
 
 int main() {
+    ProtocolPortalAndPatrolLayout();
     EveryHullHasASheetWithAllItsSlots();
     EveryShopItemHasAnImageAndStacksInTheStock();
     SwappedModulesReturnToTheStock();

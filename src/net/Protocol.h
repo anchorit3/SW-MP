@@ -5,7 +5,7 @@
 
 namespace swmp {
 
-constexpr uint16_t kProtocolVersion = 21;
+constexpr uint16_t kProtocolVersion = 22;
 
 enum class ArenaPreset : uint8_t {
     Fighters4v4      = 0,
@@ -78,6 +78,7 @@ enum class MsgType : uint8_t {
     CampaignClientCredits  = 30,
     MatchLeft              = 31,
     CampaignSpawnWave      = 32,
+    RoundPatrolOrder       = 33,
 };
 
 enum class OrderType : uint8_t {
@@ -88,6 +89,7 @@ enum class OrderType : uint8_t {
     Dock          = 5,
     Undock        = 6,
     AttackMissile = 7,
+    ComeToPortal  = 8,
 };
 
 inline bool IsFleet1NetId(uint32_t id) { return id >= 1000u && id < 2000u; }
@@ -364,7 +366,22 @@ struct MsgCampaignSpawnWave {
     char      contractId[48];
 };
 
+constexpr uint8_t kMaxPatrolWaypoints = 16;
+
+struct MsgRoundPatrolOrder {
+    MsgHeader hdr;
+    uint32_t  shipId;
+    uint32_t  param2;
+    uint32_t  param3;
+    uint8_t   waypointCount;
+    uint8_t   reserved[3];
+    float     waypoints[kMaxPatrolWaypoints][3];
+};
+
 #pragma pack(pop)
+
+static_assert(sizeof(MsgRoundPatrolOrder) == sizeof(MsgHeader) + 16 + kMaxPatrolWaypoints * 12,
+              "MsgRoundPatrolOrder packed layout");
 
 static_assert(sizeof(MsgCampaignSpawnWave) == sizeof(MsgHeader) + sizeof(uint32_t) + 48,
               "MsgCampaignSpawnWave packed layout");

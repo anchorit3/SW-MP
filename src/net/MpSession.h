@@ -95,6 +95,8 @@ public:
     static bool OnLocalPauseRequested(int32_t mode, int32_t& outTargetMode, std::string& outActor);
     static void OnLocalClientOrder(OrderType type, uint32_t shipId, uint32_t targetId, const float destPos[3], uint32_t moveFlags);
     static void OnHostOrderExecuted(OrderType type, uint32_t shipId, uint32_t targetId, const float destPos[3], uint32_t moveFlags);
+    static void OnLocalClientRoundPatrol(const MsgRoundPatrolOrder& msg);
+    static void OnHostRoundPatrolExecuted(const MsgRoundPatrolOrder& msg);
     static void OnHostShipDestroyed(uint32_t netId);
     static void OnHostWeaponShot(const MsgWeaponShot& msg);
     static void OnHostMissileLaunch(const MsgMissileLaunch& msg);

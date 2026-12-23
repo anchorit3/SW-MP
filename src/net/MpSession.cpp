@@ -59,6 +59,7 @@ enum class PendingOp : uint8_t {
     SendCampaignSpawnWave,
     SendCampaignClientCredits,
     SendMatchLeft,
+    SendRoundPatrol,
 };
 
 struct Action {
@@ -86,6 +87,7 @@ struct Action {
     MsgCampaignContractResult campaignResultMsg{};
     MsgCampaignSpawnWave campaignWaveMsg{};
     MsgCampaignClientCredits campaignClientCreditsMsg{};
+    MsgRoundPatrolOrder roundPatrolMsg{};
 };
 
 struct RemoteShipTarget {
@@ -106,6 +108,7 @@ std::vector<Action> g_pendingActions;
 std::unordered_map<uint32_t, std::string> g_peerNames;
 std::unordered_map<uint32_t, RemoteShipTarget> g_remoteTargets;
 std::vector<MsgPlayerOrder> g_pendingRemoteOrders;
+std::vector<MsgRoundPatrolOrder> g_pendingRemoteRoundPatrols;
 std::vector<MsgUseSpecial> g_pendingRemoteSpecials;
 std::vector<MsgShipLoadoutSync> g_pendingRemoteLoadouts;
 std::vector<MsgFlightSync> g_pendingRemoteFlights;
@@ -264,6 +267,7 @@ void RefreshHookFlagsLocked() {
 void ResetCombatStateLocked() {
     g_remoteTargets.clear();
     g_pendingRemoteOrders.clear();
+    g_pendingRemoteRoundPatrols.clear();
     g_pendingRemoteSpecials.clear();
     g_pendingRemoteLoadouts.clear();
     g_pendingRemoteFlights.clear();
@@ -669,6 +673,14 @@ void ProcessAction(const Action& act) {
         }
         break;
 
+    case PendingOp::SendRoundPatrol:
+        if (g_transport->IsConnected()) {
+            MsgRoundPatrolOrder msg = act.roundPatrolMsg;
+            msg.hdr = { MsgType::RoundPatrolOrder, 0, kProtocolVersion };
+            g_transport->Broadcast(EnetTransport::kChanReliable, &msg, sizeof(msg), true);
+        }
+        break;
+
     case PendingOp::SpawnArena:
         if (g_transport->IsConnected()) {
             const ArenaPreset preset = ClampArenaPreset(static_cast<uint8_t>(act.intVal));
@@ -997,6 +1009,17 @@ void HandlePacket(uint32_t peerId, const std::vector<uint8_t>& payload) {
             std::memcpy(&ord, payload.data(), sizeof(ord));
             if (g_transport->IsHost() || g_syncEnabled) {
                 g_pendingRemoteOrders.push_back(ord);
+            }
+        }
+        break;
+
+    case MsgType::RoundPatrolOrder:
+        if (g_transport && payload.size() >= sizeof(MsgRoundPatrolOrder)) {
+            MsgRoundPatrolOrder ord{};
+            std::memcpy(&ord, payload.data(), sizeof(ord));
+            if (ord.waypointCount > 0u && ord.waypointCount <= kMaxPatrolWaypoints &&
+                (g_transport->IsHost() || g_syncEnabled)) {
+                g_pendingRemoteRoundPatrols.push_back(ord);
             }
         }
         break;
@@ -1971,6 +1994,24 @@ void MpSession::OnHostOrderExecuted(OrderType type, uint32_t shipId, uint32_t ta
     ++g_ordersForwarded;
 }
 
+void MpSession::OnLocalClientRoundPatrol(const MsgRoundPatrolOrder& msg) {
+    std::lock_guard<std::mutex> lock(g_stateMutex);
+    Action act{};
+    act.op = PendingOp::SendRoundPatrol;
+    act.roundPatrolMsg = msg;
+    g_pendingActions.push_back(act);
+    ++g_ordersForwarded;
+}
+
+void MpSession::OnHostRoundPatrolExecuted(const MsgRoundPatrolOrder& msg) {
+    std::lock_guard<std::mutex> lock(g_stateMutex);
+    Action act{};
+    act.op = PendingOp::SendRoundPatrol;
+    act.roundPatrolMsg = msg;
+    g_pendingActions.push_back(act);
+    ++g_ordersForwarded;
+}
+
 void MpSession::OnHostShipDestroyed(uint32_t netId) {
     std::lock_guard<std::mutex> lock(g_stateMutex);
     QueueHostShipDestroyedLocked(netId);
@@ -2056,6 +2097,7 @@ void MpSession::TickOnGameThread() {
     bool isConnected = false;
     bool clearClientOrders = false;
     std::vector<MsgPlayerOrder> remoteOrders;
+    std::vector<MsgRoundPatrolOrder> remoteRoundPatrols;
     std::vector<MsgUseSpecial> remoteSpecials;
     std::vector<uint32_t> pendingKills;
     std::vector<MsgWeaponShot> clientShots;
@@ -2144,6 +2186,10 @@ void MpSession::TickOnGameThread() {
         if (!g_pendingRemoteOrders.empty()) {
             remoteOrders = std::move(g_pendingRemoteOrders);
             g_pendingRemoteOrders.clear();
+        }
+        if (!g_pendingRemoteRoundPatrols.empty()) {
+            remoteRoundPatrols = std::move(g_pendingRemoteRoundPatrols);
+            g_pendingRemoteRoundPatrols.clear();
         }
         if (!g_pendingRemoteSpecials.empty()) {
             remoteSpecials = std::move(g_pendingRemoteSpecials);
@@ -2422,7 +2468,7 @@ void MpSession::TickOnGameThread() {
     }
 
     // 1. Clear stale pre-sync orders on Client & execute incoming orders
-    if (clearClientOrders || !remoteOrders.empty()) {
+    if (clearClientOrders || !remoteOrders.empty() || !remoteRoundPatrols.empty()) {
         std::unordered_map<uint32_t, void*> entityMap;
         MpHooks::BuildEntityMap(entityMap, arenaOnly);
 
@@ -2494,9 +2540,36 @@ void MpSession::TickOnGameThread() {
                         MP_LOG_INFO("[ORDER] Ship #%u -> Escort #%u", ord.shipId, ord.targetId);
                     } else if (ord.orderType == OrderType::Dock) {
                         MP_LOG_INFO("[ORDER] Ship #%u -> Dock #%u", ord.shipId, ord.targetId);
+                    } else if (ord.orderType == OrderType::ComeToPortal) {
+                        MP_LOG_INFO("[ORDER] Ship #%u -> ComeToPortal (%.0f, %.0f, %.0f)",
+                                    ord.shipId, ord.destPos[0], ord.destPos[1], ord.destPos[2]);
                     } else {
                         MP_LOG_INFO("[ORDER] Ship #%u -> Stop", ord.shipId);
                     }
+                }
+            }
+        }
+
+        for (const auto& patrol : remoteRoundPatrols) {
+            auto shipIt = entityMap.find(patrol.shipId);
+            if (shipIt == entityMap.end()) {
+                if (isHost) {
+                    MP_LOG_INFO("[ORDER] Dropped RoundPatrol ship=#%u (ship not found)", patrol.shipId);
+                }
+                continue;
+            }
+            if (MpHooks::ExecuteRemoteRoundPatrol(shipIt->second, patrol)) {
+                if (isHost) {
+                    {
+                        std::lock_guard<std::mutex> lock(g_stateMutex);
+                        Action act{};
+                        act.op = PendingOp::SendRoundPatrol;
+                        act.roundPatrolMsg = patrol;
+                        g_pendingActions.push_back(act);
+                        ++g_ordersForwarded;
+                    }
+                    MP_LOG_INFO("[ORDER] Ship #%u -> RoundPatrol (%u waypoints)",
+                                patrol.shipId, static_cast<unsigned>(patrol.waypointCount));
                 }
             }
         }
@@ -3173,6 +3246,7 @@ void MpSession::ResetEntityTrackingForNewLevel() {
     g_hostSeenAliveIds.clear();
     g_remoteTargets.clear();
     g_pendingClientKills.clear();
+    g_pendingRemoteRoundPatrols.clear();
     g_pauseController.Reset(kPauseMode1x);
     g_hasPendingGamePause = false;
     g_pendingGamePauseActor.clear();

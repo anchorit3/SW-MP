@@ -148,6 +148,20 @@ Out of **340** extracted global/method bindings:
   - Ctor: `0x005466D0` (`this`, `Carcass* target`), Dtor: `0x004A2090`, `+0x08 = Carcass* target` (`target + 0x24` refcount)
 - **`CommandStop`**:
   - Vtable: `0x0064F7A4`, Ctor: `0x004A3E90` (`this`, `uint32_t stopFlag`), Dtor: `0x004A3EF0`
+- **`CommandComeToHangar`**:
+  - Vtable: `0x0064F488`, Ctor: `0x004A1370` (`this`, `Carcass* targetBigShip`), Dtor: `0x004A13E0`
+- **`CommandComeToPortal`**:
+  - Vtable: `0x0064F4BC` (sub-vtable `0x0064F4B4`, ClassDesc `0x006D88D0`, RTTI string `0x0064F4D4` registered at `0x0063BBE8`)
+  - Ctor: `0x004A16E0` (`this`, `Carcass* target`, increments refcount at `target + 0x24`), Dtor: `0x004A1750`
+  - UI caller: `0x00546D80` (`PushCommand` return address `0x00546E22`)
+- **`Portal`**:
+  - Vtable: `0x006659A8` (`Portal::ctor` @ `0x005A0730`, ClassDesc `0x006D9DC4`, string `0x00665A3C`)
+  - Position readable via `Carcass::GetPosition` (`0x00592530`) when `[portal + 0x53C]` is non-null
+- **`CommandRoundPatrol`**:
+  - Vtable: `0x0064F770` (sub-vtable `0x0064F768`, 28 bytes, ClassDesc `0x006D8944`, RTTI string `0x0064F788` registered at `0x0063C2C8`)
+  - Ctor: `0x004A3C60` (`__thiscall`, `ret 0x0C`: `arg1` = `{ const float* data; int32_t count; int32_t cap; }` copied via `0x004A39A0` in 12-byte `Vector3` strides into engine heap buffer at `[this+0x08]`, `arg2` -> `[this+0x18]`, `arg3` -> `[this+0x14]`)
+  - Dtor: `0x004A3A10` (`__thiscall`, `ret 0`, frees `[this+0x08]` via `0x005EDED3`)
+  - UI caller: `FlightAIControl::RoundPatrol` (`0x00546500`, `PushCommand` return address `0x00546579`)
 - **Projectile & Missile Spawning**:
   - `GetGameApp()`: `0x0041E080` (`void* (__cdecl*)()`), `GameApp::GetProjectileManager()`: `0x0048F690` (`void* (__thiscall*)(void*)`)
   - `EngineRefPoint` (`0x24` bytes): `+0x00 float lastSoundTime`, `+0x04 void* parentNode` (`nullptr` = world space), `+0x08 float pos[3]`, `+0x14 float quat[4]`
