@@ -55,6 +55,7 @@ enum class PendingOp : uint8_t {
     SendCampaignSaveChunk,
     SendCampaignLaunchContract,
     SendCampaignContractResult,
+    SendCampaignSpawnWave,
     SendCampaignClientCredits,
     SendMatchLeft,
 };
@@ -82,6 +83,7 @@ struct Action {
     MsgCampaignSaveChunk campaignSaveChunkMsg{};
     MsgCampaignLaunchContract campaignLaunchMsg{};
     MsgCampaignContractResult campaignResultMsg{};
+    MsgCampaignSpawnWave campaignWaveMsg{};
     MsgCampaignClientCredits campaignClientCreditsMsg{};
 };
 
@@ -117,6 +119,7 @@ struct IncomingCampaignSave {
 };
 std::vector<IncomingCampaignSave> g_pendingCampaignSaves;
 std::vector<MsgCampaignLaunchContract> g_pendingCampaignLaunches;
+std::vector<MsgCampaignSpawnWave> g_pendingCampaignWaves;
 std::vector<MsgCampaignContractResult> g_pendingCampaignResults;
 std::vector<int32_t> g_pendingClientCredits;
 uint32_t g_rxSaveRev = 0;
@@ -267,6 +270,7 @@ void ResetCombatStateLocked() {
     g_pendingCampaignSaveHeaders.clear();
     g_pendingCampaignSaves.clear();
     g_pendingCampaignLaunches.clear();
+    g_pendingCampaignWaves.clear();
     g_pendingCampaignResults.clear();
     g_pendingClientCredits.clear();
     g_rxSaveRev = 0;
@@ -794,6 +798,12 @@ void ProcessAction(const Action& act) {
     case PendingOp::SendCampaignContractResult:
         if (g_transport->IsConnected()) {
             g_transport->Broadcast(EnetTransport::kChanReliable, &act.campaignResultMsg, sizeof(act.campaignResultMsg), true);
+        }
+        break;
+
+    case PendingOp::SendCampaignSpawnWave:
+        if (g_transport->IsConnected()) {
+            g_transport->Broadcast(EnetTransport::kChanReliable, &act.campaignWaveMsg, sizeof(act.campaignWaveMsg), true);
         }
         break;
 
@@ -1352,6 +1362,15 @@ void HandlePacket(uint32_t peerId, const std::vector<uint8_t>& payload) {
             std::memcpy(&msg, payload.data(), sizeof(msg));
             msg.contractId[sizeof(msg.contractId) - 1] = '\0';
             g_pendingCampaignResults.push_back(msg);
+        }
+        break;
+
+    case MsgType::CampaignSpawnWave:
+        if (g_transport && !g_transport->IsHost() && payload.size() >= sizeof(MsgCampaignSpawnWave)) {
+            MsgCampaignSpawnWave msg{};
+            std::memcpy(&msg, payload.data(), sizeof(msg));
+            msg.contractId[sizeof(msg.contractId) - 1] = '\0';
+            g_pendingCampaignWaves.push_back(msg);
         }
         break;
 
@@ -1977,6 +1996,7 @@ void MpSession::TickOnGameThread() {
     std::vector<MsgCampaignSaveHeader> campaignSaveHeaders;
     std::vector<IncomingCampaignSave> campaignSaves;
     std::vector<MsgCampaignLaunchContract> campaignLaunches;
+    std::vector<MsgCampaignSpawnWave> campaignWaves;
     std::vector<MsgCampaignContractResult> campaignResults;
     std::vector<int32_t> clientCreditsUpdates;
     uint32_t customBudget = kDefaultBudgetCredits;
@@ -2095,6 +2115,10 @@ void MpSession::TickOnGameThread() {
         if (!isHost && !g_pendingCampaignLaunches.empty()) {
             campaignLaunches = std::move(g_pendingCampaignLaunches);
             g_pendingCampaignLaunches.clear();
+        }
+        if (!isHost && !g_pendingCampaignWaves.empty()) {
+            campaignWaves = std::move(g_pendingCampaignWaves);
+            g_pendingCampaignWaves.clear();
         }
         if (!isHost && !g_pendingCampaignResults.empty()) {
             campaignResults = std::move(g_pendingCampaignResults);
@@ -2288,6 +2312,9 @@ void MpSession::TickOnGameThread() {
     }
     for (const auto& lc : campaignLaunches) {
         CampaignHooks::OnRemoteContractLaunch(lc.contractId, lc.levelName, lc.revision, lc.contentHash);
+    }
+    for (const auto& wv : campaignWaves) {
+        CampaignHooks::OnRemoteCampaignSpawnWave(wv.contractId, wv.waveIndex);
     }
     for (const auto& rs : campaignResults) {
         CampaignHooks::OnRemoteContractResult(rs.victory != 0u, rs.newRevision, rs.rewardEach, rs.contractId);
@@ -3032,6 +3059,17 @@ void MpSession::SendCampaignContractResult(bool victory, uint32_t newRevision, i
     act.campaignResultMsg.newRevision = newRevision;
     act.campaignResultMsg.rewardEach = rewardEach;
     CopyStr(act.campaignResultMsg.contractId, sizeof(act.campaignResultMsg.contractId), contractId ? contractId : "");
+    g_pendingActions.push_back(act);
+}
+
+void MpSession::SendCampaignSpawnWave(const char* contractId, uint32_t waveIndex) {
+    std::lock_guard<std::mutex> lock(g_stateMutex);
+    if (!g_transport || !g_transport->IsConnected() || !g_transport->IsHost() || !contractId || !contractId[0] || waveIndex == 0u) return;
+    Action act{};
+    act.op = PendingOp::SendCampaignSpawnWave;
+    act.campaignWaveMsg.hdr = { MsgType::CampaignSpawnWave, 0, kProtocolVersion };
+    act.campaignWaveMsg.waveIndex = waveIndex;
+    CopyStr(act.campaignWaveMsg.contractId, sizeof(act.campaignWaveMsg.contractId), contractId);
     g_pendingActions.push_back(act);
 }
 

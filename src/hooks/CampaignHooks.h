@@ -35,6 +35,7 @@ bool CommitPortCampaignSave(const std::wstring& savePath,
 void OnRemoteCampaignSaveHeader(const MsgCampaignSaveHeader& hdr);
 void OnRemoteCampaignSaveReceived(uint32_t revision, const std::string& serializedSave);
 void OnRemoteContractLaunch(const std::string& contractId, const std::string& levelName, uint32_t revision, uint64_t contentHash);
+void OnRemoteCampaignSpawnWave(const std::string& contractId, uint32_t waveIndex);
 void OnRemoteContractResult(bool victory, uint32_t newRevision, int32_t rewardEach, const std::string& contractId);
 void OnRemoteClientCredits(int32_t credits);
 
