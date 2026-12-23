@@ -5,6 +5,7 @@
 #include "net/LocalAddress.h"
 #include "net/Protocol.h"
 #include "net/ShipInterpolator.h"
+#include "net/ShopSync.h"
 
 #include <Windows.h>
 
@@ -310,7 +311,7 @@ void OnlyUsefulAddressesAreShown() {
 }
 
 void ProtocolPortalAndPatrolLayout() {
-    assert(kProtocolVersion == 25);
+    assert(kProtocolVersion == 26);
     assert(static_cast<uint8_t>(OrderType::ComeToPortal) == 8);
     assert(static_cast<uint8_t>(MsgType::RoundPatrolOrder) == 33);
     assert(static_cast<uint8_t>(MsgType::ShipStanceSync) == 34);
@@ -402,12 +403,64 @@ void ChatFormatAndDisconnectState() {
     assert(ResolveLobbyBannerKind(true, true, false, false, true) == LobbyBannerKind::PartnerLeft);
 }
 
+void ShopAndHangarSyncLogic() {
+    assert(kProtocolVersion == 26);
+    assert(static_cast<uint8_t>(MsgType::StationStockDelta) == 38);
+    assert(sizeof(MsgShipLoadoutSync) == sizeof(MsgHeader) + 4 + 1 + 1 + 2 + 32 + 32 + kMaxSyncedModulesPerShip * 32);
+    assert(sizeof(MsgStationStockDelta) == sizeof(MsgHeader) + 1 + 3 + kMaxStationStockDeltas * sizeof(StationStockDeltaEntry));
+
+    const std::vector<StationStockItem> before = {
+        { "CG1", 6, false },
+        { "SRM1", 12, false },
+        { "Excalibur_pl0", 2, true },
+    };
+    const std::vector<StationStockItem> after = {
+        { "CG1", 4, false },
+        { "srm1", 12, false },
+        { "Excalibur_pl0", 1, true },
+        { "PC1", 1, false },
+    };
+    const auto deltas = ComputeStationStockDelta(before, after);
+    assert(deltas.size() == 3);
+    assert(deltas[0].name == "CG1" && deltas[0].countDelta == -2 && !deltas[0].isShip);
+    assert(deltas[1].name == "PC1" && deltas[1].countDelta == 1 && !deltas[1].isShip);
+    assert(deltas[2].name == "Excalibur_pl0" && deltas[2].countDelta == -1 && deltas[2].isShip);
+
+    std::vector<StationStockItem> rebased = before;
+    ApplyDeltaToStockSnapshot(rebased, { { "hc1", -1, false }, { "CG1", -1, false }, { "Excalibur_pl0", -2, true } });
+    const auto afterConcurrent = ComputeStationStockDelta(rebased, {
+        { "CG1", 4, false },
+        { "SRM1", 12, false },
+    });
+    assert(afterConcurrent.size() == 1);
+    assert(afterConcurrent[0].name == "CG1" && afterConcurrent[0].countDelta == -1 && !afterConcurrent[0].isShip);
+
+    std::unordered_map<std::string, uint32_t> pilotToNetId = {
+        { "ace", 1002u },
+        { "corsair", 1003u },
+    };
+    const std::vector<HangarShipRecord> ships = {
+        { reinterpret_cast<void*>(1), 1002u, "Excalibur_pl0", "", true },
+        { reinterpret_cast<void*>(2), 0u,    "Gunslinger_pl0", "Ace", true },
+        { reinterpret_cast<void*>(3), 1003u, "Naginata_pl0", "Corsair", false },
+        { reinterpret_cast<void*>(4), 0u,    "Raptor_pl0", "Viper", true },
+    };
+    const auto acts = ReconcileHangarNetIds(1001u, ships, pilotToNetId);
+    assert(acts.size() == 4);
+    assert(acts[0].clearStaleTag && acts[0].assignedNetId == 1002u);
+    assert(acts[1].renameToNetId && acts[1].assignedNetId == 1002u);
+    assert(!acts[2].renameToNetId && !acts[2].clearStaleTag && acts[2].assignedNetId == 1003u);
+    assert(acts[3].renameToNetId && acts[3].assignedNetId == 1004u);
+    assert(pilotToNetId["viper"] == 1004u);
+}
+
 }
 
 int main() {
     ProtocolPortalAndPatrolLayout();
     ShipInterpolatorSmoothsAndBounds();
     ChatFormatAndDisconnectState();
+    ShopAndHangarSyncLogic();
     EveryHullHasASheetWithAllItsSlots();
     EveryShopItemHasAnImageAndStacksInTheStock();
     SwappedModulesReturnToTheStock();

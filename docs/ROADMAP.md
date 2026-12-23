@@ -55,8 +55,8 @@
   - [x] **Kapsuły ratunkowe**: zsynchronizowane przez `EscapePodHooks` (katapultowanie, 30s ochrony, podjęcie przez bazę partnera i trwała śmierć przy zniszczeniu; zweryfikowane w `test_step4_defeat.ps1`).
 
 - **Pełny hangar i handel w misji (Bastion-7)**
-  - [ ] **Zakup i wymiana kadłubów myśliwców**: rozszerzenie `ShipLoadoutSync` (dziś synchronizuje tylko zamontowane moduły w `MpHooks::ApplyRemoteShipModules`) o zmianę samego statku/kadłuba, kupno nowego myśliwca i przeniesienie pilota w trakcie misji.
-  - [ ] **Spójność ładowni bazy, asortymentu stacji i kredytów**: synchronizacja budżetu/kredytów podczas kupna i sprzedaży w Bastion-7 oraz wspólnych/skalowanych zapasów stacji.
+  - [x] **Zakup i wymiana kadłubów myśliwców**: rozszerzenie `MsgShipLoadoutSync` (protokół `26`) o `hullTemplate`, `pilotId`, flagi `kLoadoutFlagDocked`/`kLoadoutFlagRemoved`, rekoncyliację `MP_<id>` (`src/net/ShopSync.h`), podmianę kadłuba i przeniesienie pilota w trakcie misji.
+  - [x] **Spójność ładowni bazy, asortymentu stacji i kredytów**: synchronizacja delty asortymentu stacji Bastion-7 przez `MsgType::StationStockDelta = 38` (zakupy i sprzedaże modułów/rakiet/statków między Hostem i Klientem).
 
 - **Higiena kodu, stabilność i sieć**
   - [ ] **Refaktor `src/hooks/MpHooks.cpp`**: podział ~4400-liniowego monolitu na czytelne moduły (`HooksEntity`, `HooksFlight`, `HooksDock`, `HooksCombat`, `HooksUI`, `HooksArena`) ułatwiający pracę wielu programistom bez konfliktów przy merge'u.

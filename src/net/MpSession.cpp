@@ -68,6 +68,7 @@ enum class PendingOp : uint8_t {
     SendShipCombatHud,
     SendPilotXp,
     SendPilotPerk,
+    SendStationStockDelta,
 };
 
 struct Action {
@@ -100,6 +101,7 @@ struct Action {
     MsgShipCombatHudSync combatHudMsg{};
     MsgPilotXpSync pilotXpMsg{};
     MsgPilotPerkSync pilotPerkMsg{};
+    MsgStationStockDelta stockDeltaMsg{};
 };
 
 struct RemoteShipTarget {
@@ -160,6 +162,7 @@ bool CombatHudChanged(const MsgShipCombatHudSync& prev, const MsgShipCombatHudSy
 }
 std::vector<MsgUseSpecial> g_pendingRemoteSpecials;
 std::vector<MsgShipLoadoutSync> g_pendingRemoteLoadouts;
+std::vector<MsgStationStockDelta> g_pendingRemoteShopDeltas;
 std::vector<MsgFlightSync> g_pendingRemoteFlights;
 std::vector<MsgRescuePodSpawn> g_pendingClientPodSpawns;
 std::vector<MsgRescuePodPickupReq> g_pendingHostPodPickupReqs;
@@ -181,6 +184,7 @@ uint16_t g_rxSaveChunkCount = 0;
 std::vector<std::string> g_rxSaveChunks;
 std::vector<bool> g_rxSaveHave;
 std::atomic<bool> g_pendingSendLocalLoadouts{false};
+std::atomic<bool> g_pendingSendShopStockDeltas{false};
 int32_t g_pendingGameCreditDelta = 0;
 std::unordered_set<uint32_t> g_hostSeenAliveIds;
 std::unordered_set<uint32_t> g_destroyedNetIds;
@@ -339,6 +343,7 @@ void ResetCombatStateLocked() {
     g_lastPilotProgressSyncMs = 0;
     g_pendingRemoteSpecials.clear();
     g_pendingRemoteLoadouts.clear();
+    g_pendingRemoteShopDeltas.clear();
     g_pendingRemoteFlights.clear();
     g_pendingClientPodSpawns.clear();
     g_pendingHostPodPickupReqs.clear();
@@ -357,6 +362,7 @@ void ResetCombatStateLocked() {
     g_rxSaveHave.clear();
     EscapePodHooks::ResetState();
     g_pendingSendLocalLoadouts.store(false, std::memory_order_release);
+    g_pendingSendShopStockDeltas.store(false, std::memory_order_release);
     g_pendingGameCreditDelta = 0;
     MpHooks::ResetDockingStationState();
     g_hostSeenAliveIds.clear();
@@ -924,6 +930,12 @@ void ProcessAction(const Action& act) {
     case PendingOp::SendShipLoadout:
         if (g_transport->IsConnected()) {
             g_transport->Broadcast(EnetTransport::kChanReliable, &act.loadoutMsg, sizeof(act.loadoutMsg), true);
+        }
+        break;
+
+    case PendingOp::SendStationStockDelta:
+        if (g_transport->IsConnected()) {
+            g_transport->Broadcast(EnetTransport::kChanReliable, &act.stockDeltaMsg, sizeof(act.stockDeltaMsg), true);
         }
         break;
 
@@ -1498,11 +1510,26 @@ void HandlePacket(uint32_t peerId, const std::vector<uint8_t>& payload) {
                     ? IsFleet2NetId(msg.shipNetId)
                     : IsFleet1NetId(msg.shipNetId);
                 if (validOwner) {
+                    msg.hullTemplate[sizeof(msg.hullTemplate) - 1] = '\0';
+                    msg.pilotId[sizeof(msg.pilotId) - 1] = '\0';
                     for (uint8_t i = 0; i < msg.moduleCount; ++i) {
                         msg.modules[i][31] = '\0';
                     }
                     g_pendingRemoteLoadouts.push_back(msg);
                 }
+            }
+        }
+        break;
+
+    case MsgType::StationStockDelta:
+        if (g_transport && g_syncEnabled && g_arenaMode && payload.size() >= sizeof(MsgStationStockDelta)) {
+            MsgStationStockDelta msg{};
+            std::memcpy(&msg, payload.data(), sizeof(msg));
+            if (msg.entryCount > 0 && msg.entryCount <= kMaxStationStockDeltas) {
+                for (uint8_t i = 0; i < msg.entryCount; ++i) {
+                    msg.entries[i].itemName[31] = '\0';
+                }
+                g_pendingRemoteShopDeltas.push_back(msg);
             }
         }
         break;
@@ -2291,8 +2318,11 @@ void MpSession::OnHostSpecialExecuted(uint32_t casterNetId, uint32_t targetNetId
                 actionType, casterNetId, targetNetId, isComplex ? 1u : 0u);
 }
 
-void MpSession::OnLocalHangarClosed() {
+void MpSession::OnLocalHangarClosed(bool wasDockedAtShop) {
     g_pendingSendLocalLoadouts.store(true, std::memory_order_release);
+    if (wasDockedAtShop) {
+        g_pendingSendShopStockDeltas.store(true, std::memory_order_release);
+    }
 }
 
 void MpSession::TickOnGameThread() {
@@ -2333,6 +2363,7 @@ void MpSession::TickOnGameThread() {
     std::vector<void*> lootRemovals;
     std::vector<MsgLootSpawn> clientLootSpawns;
     std::vector<MsgShipLoadoutSync> remoteLoadouts;
+    std::vector<MsgStationStockDelta> remoteShopDeltas;
     std::vector<MsgFlightSync> remoteFlights;
     std::vector<MsgRescuePodSpawn> clientPodSpawns;
     std::vector<MsgRescuePodPickupReq> hostPodPickupReqs;
@@ -2365,6 +2396,10 @@ void MpSession::TickOnGameThread() {
         if (!g_pendingRemoteLoadouts.empty()) {
             remoteLoadouts = std::move(g_pendingRemoteLoadouts);
             g_pendingRemoteLoadouts.clear();
+        }
+        if (!g_pendingRemoteShopDeltas.empty()) {
+            remoteShopDeltas = std::move(g_pendingRemoteShopDeltas);
+            g_pendingRemoteShopDeltas.clear();
         }
         if (g_pendingRestorePauseHud) {
             restorePauseHud = true;
@@ -3129,17 +3164,41 @@ void MpSession::TickOnGameThread() {
     // 1c. Sync ship equipment/module loadouts modified inside in-game Hangar / Station Shop
     if (syncOn && isConnected && arenaOnly && !spawnArena && !spawnCustom) {
         if (g_pendingSendLocalLoadouts.exchange(false, std::memory_order_acq_rel)) {
+            MpHooks::ReconcileLocalHangarShips(isHost);
             const uint32_t baseNet = isHost ? 1001u : 2001u;
+            std::unordered_set<uint32_t> activeNow;
+            std::unordered_set<uint32_t> destroyedCopy;
+            {
+                std::lock_guard<std::mutex> lock(g_stateMutex);
+                destroyedCopy = g_destroyedNetIds;
+            }
             std::vector<Action> loadoutActs;
             for (uint32_t netId = baseNet; netId <= baseNet + 6u; ++netId) {
+                std::string hull;
+                std::string pilotId;
+                bool isDocked = false;
                 std::vector<std::string> mods;
-                if (!MpHooks::CollectShipModules(netId, mods)) {
+                if (!MpHooks::CollectShipLoadout(netId, hull, pilotId, isDocked, mods)) {
+                    if (netId > baseNet && destroyedCopy.find(netId) == destroyedCopy.end()) {
+                        Action remAct{};
+                        remAct.op = PendingOp::SendShipLoadout;
+                        remAct.loadoutMsg.hdr = { MsgType::ShipLoadoutSync, 0, kProtocolVersion };
+                        remAct.loadoutMsg.shipNetId = netId;
+                        remAct.loadoutMsg.flags = kLoadoutFlagRemoved;
+                        loadoutActs.push_back(remAct);
+                    }
                     continue;
+                }
+                if (netId > baseNet) {
+                    activeNow.insert(netId);
                 }
                 Action act{};
                 act.op = PendingOp::SendShipLoadout;
                 act.loadoutMsg.hdr = { MsgType::ShipLoadoutSync, 0, kProtocolVersion };
                 act.loadoutMsg.shipNetId = netId;
+                act.loadoutMsg.flags = isDocked ? kLoadoutFlagDocked : 0u;
+                CopyStr(act.loadoutMsg.hullTemplate, sizeof(act.loadoutMsg.hullTemplate), hull);
+                CopyStr(act.loadoutMsg.pilotId, sizeof(act.loadoutMsg.pilotId), pilotId);
                 const size_t cnt = (std::min)(mods.size(), kMaxSyncedModulesPerShip);
                 act.loadoutMsg.moduleCount = static_cast<uint8_t>(cnt);
                 for (size_t i = 0; i < cnt; ++i) {
@@ -3147,17 +3206,64 @@ void MpSession::TickOnGameThread() {
                 }
                 loadoutActs.push_back(act);
             }
-            if (!loadoutActs.empty()) {
+            {
                 std::lock_guard<std::mutex> lock(g_stateMutex);
+                for (uint32_t netId : activeNow) {
+                    g_destroyedNetIds.erase(netId);
+                    g_lastSentCombatHud.erase(netId);
+                    g_lastSentPilotXp.erase(netId);
+                }
                 for (const auto& act : loadoutActs) {
                     g_pendingActions.push_back(act);
                 }
+            }
+            if (!loadoutActs.empty()) {
                 MP_LOG_INFO("[LOADOUT] Broadcast %zu local ship loadouts after Hangar close", loadoutActs.size());
+            }
+        }
+
+        if (g_pendingSendShopStockDeltas.exchange(false, std::memory_order_acq_rel)) {
+            const auto deltas = MpHooks::ConsumeLocalShopStockDeltas();
+            if (!deltas.empty()) {
+                std::vector<Action> stockActs;
+                size_t idx = 0;
+                while (idx < deltas.size()) {
+                    Action act{};
+                    act.op = PendingOp::SendStationStockDelta;
+                    act.stockDeltaMsg.hdr = { MsgType::StationStockDelta, 0, kProtocolVersion };
+                    uint8_t cnt = 0;
+                    while (idx < deltas.size() && cnt < kMaxStationStockDeltas) {
+                        const auto& d = deltas[idx++];
+                        if (d.name.empty() || d.countDelta == 0) continue;
+                        auto& e = act.stockDeltaMsg.entries[cnt++];
+                        CopyStr(e.itemName, sizeof(e.itemName), d.name);
+                        e.countDelta = static_cast<int16_t>(std::clamp(d.countDelta, -32767, 32767));
+                        e.isShip = d.isShip ? 1u : 0u;
+                    }
+                    if (cnt > 0) {
+                        act.stockDeltaMsg.entryCount = cnt;
+                        stockActs.push_back(act);
+                    }
+                }
+                if (!stockActs.empty()) {
+                    std::lock_guard<std::mutex> lock(g_stateMutex);
+                    for (const auto& act : stockActs) {
+                        g_pendingActions.push_back(act);
+                    }
+                }
             }
         }
 
         if (!remoteLoadouts.empty()) {
             for (const auto& msg : remoteLoadouts) {
+                const bool isRemoved = (msg.flags & kLoadoutFlagRemoved) != 0;
+                const bool isDocked = (msg.flags & kLoadoutFlagDocked) != 0;
+                if (!isRemoved) {
+                    std::lock_guard<std::mutex> lock(g_stateMutex);
+                    g_destroyedNetIds.erase(msg.shipNetId);
+                    g_lastSentCombatHud.erase(msg.shipNetId);
+                    g_lastSentPilotXp.erase(msg.shipNetId);
+                }
                 std::vector<std::string> mods;
                 mods.reserve(msg.moduleCount);
                 for (uint8_t i = 0; i < msg.moduleCount && i < kMaxSyncedModulesPerShip; ++i) {
@@ -3165,7 +3271,23 @@ void MpSession::TickOnGameThread() {
                         mods.emplace_back(msg.modules[i]);
                     }
                 }
-                MpHooks::ApplyRemoteShipModules(msg.shipNetId, mods);
+                MpHooks::ApplyRemoteShipLoadout(msg.shipNetId, msg.hullTemplate, msg.pilotId,
+                                                isDocked, isRemoved, mods);
+            }
+        }
+
+        if (!remoteShopDeltas.empty()) {
+            std::vector<StationStockDelta> merged;
+            for (const auto& msg : remoteShopDeltas) {
+                for (uint8_t i = 0; i < msg.entryCount && i < kMaxStationStockDeltas; ++i) {
+                    const auto& e = msg.entries[i];
+                    if (e.itemName[0] && e.countDelta != 0) {
+                        merged.push_back({ e.itemName, e.countDelta, e.isShip != 0 });
+                    }
+                }
+            }
+            if (!merged.empty()) {
+                MpHooks::ApplyRemoteStationStockDelta(merged);
             }
         }
     }

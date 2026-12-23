@@ -15,8 +15,8 @@ Consolidated technical memory from reverse-engineering, implementation, debuggin
   - `1000..1999`: Fleet 1 (`1001` = Player 1 Mothership)
   - `2000..2999`: Fleet 2 (`2001` = Player 2 Mothership)
   - `3000..3999`: CO-OP Pirate Wave spawns
-- **ENet Protocol (`kProtocolVersion = 25`, UDP default port `27015`)**:
-  - `MsgType` (1..20): `Hello`, `Chat`, `SetPause`, `SyncState`, `ShipSnapshot`, `PlayerOrder`, `SpawnArena`, `ShipDestroyed`, `WeaponShot`, `MissileLaunch`, `CoopWave`, `FleetConfig`, `HangarBudget`, `LaunchCustom`, `MatchReady`, `LootSpawn`, `LootPickupReq`, `LootCollected`, `UseSpecial`, `ShipLoadoutSync`.
+- **ENet Protocol (`kProtocolVersion = 26`, UDP default port `27015`)**:
+  - `MsgType` (1..38): `Hello`, `Chat`, `SetPause`, `SyncState`, `ShipSnapshot`, `PlayerOrder`, `SpawnArena`, `ShipDestroyed`, `WeaponShot`, `MissileLaunch`, `CoopWave`, `FleetConfig`, `HangarBudget`, `LaunchCustom`, `MatchReady`, `LootSpawn`, `LootPickupReq`, `LootCollected`, `UseSpecial`, `ShipLoadoutSync` (extended with `hullTemplate`, `pilotId`, `flags`), `FlightSync`, `RescuePod*`, `Campaign*`, `MatchLeft`, `RoundPatrolOrder`, `ShipStanceSync`, `ShipCombatHudSync`, `PilotXpSync`, `PilotPerkSync`, `StationStockDelta`.
   - `MsgHello` carries `playerName`, `swMpVersion` (`kSwMpVersion` from `src/core/Version.h`), and `dx12Version` (`localDx12`).
   - `OrderType` (1..8): `Move`, `Attack`, `Stop`, `Escort`, `Dock`, `Undock`, `AttackMissile`, `ComeToPortal`.
   - `ShipSnapshot` flags include `bDocked` (bit 2) so Host maintains dock/undock truth.

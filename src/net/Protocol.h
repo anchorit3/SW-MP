@@ -5,7 +5,7 @@
 
 namespace swmp {
 
-constexpr uint16_t kProtocolVersion = 25;
+constexpr uint16_t kProtocolVersion = 26;
 
 enum class ArenaPreset : uint8_t {
     Fighters4v4      = 0,
@@ -83,6 +83,7 @@ enum class MsgType : uint8_t {
     ShipCombatHudSync      = 35,
     PilotXpSync            = 36,
     PilotPerkSync          = 37,
+    StationStockDelta      = 38,
 };
 
 enum class StanceKind : uint8_t {
@@ -280,13 +281,34 @@ struct MsgUseSpecial {
 };
 
 constexpr size_t kMaxSyncedModulesPerShip = 20;
+constexpr uint8_t kLoadoutFlagDocked  = 0x01;
+constexpr uint8_t kLoadoutFlagRemoved = 0x02;
 
 struct MsgShipLoadoutSync {
     MsgHeader hdr;
     uint32_t  shipNetId;
     uint8_t   moduleCount;
-    uint8_t   reserved[3];
+    uint8_t   flags;
+    uint8_t   reserved[2];
+    char      hullTemplate[32];
+    char      pilotId[32];
     char      modules[kMaxSyncedModulesPerShip][32];
+};
+
+constexpr size_t kMaxStationStockDeltas = 24;
+
+struct StationStockDeltaEntry {
+    char    itemName[32];
+    int16_t countDelta;
+    uint8_t isShip;
+    uint8_t reserved;
+};
+
+struct MsgStationStockDelta {
+    MsgHeader hdr;
+    uint8_t   entryCount;
+    uint8_t   reserved[3];
+    StationStockDeltaEntry entries[kMaxStationStockDeltas];
 };
 
 constexpr size_t kMaxSyncedFlightMembers = 8;

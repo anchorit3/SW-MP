@@ -105,7 +105,7 @@ public:
     static void OnHostMissileLaunch(const MsgMissileLaunch& msg);
     static void OnLocalClientSpecial(uint32_t casterNetId, uint32_t targetNetId, uint32_t actionType, bool isComplex);
     static void OnHostSpecialExecuted(uint32_t casterNetId, uint32_t targetNetId, uint32_t actionType, bool isComplex);
-    static void OnLocalHangarClosed();
+    static void OnLocalHangarClosed(bool wasDockedAtShop = false);
     static void TickOnGameThread();
     
     static void OnLocalFlightChanged(const std::vector<uint32_t>& memberNetIds);

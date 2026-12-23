@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../net/Protocol.h"
+#include "../net/ShopSync.h"
 #include <cstdint>
 #include <string>
 #include <unordered_map>
@@ -95,6 +96,15 @@ public:
     static void  AddPlayerCreditsNative(int32_t delta);
     static bool  CollectShipModules(uint32_t shipNetId, std::vector<std::string>& outModules);
     static bool  ApplyRemoteShipModules(uint32_t shipNetId, const std::vector<std::string>& modules);
+    static void  ReconcileLocalHangarShips(bool isHost);
+    static bool  CollectShipLoadout(uint32_t shipNetId, std::string& outHull, std::string& outPilotId,
+                                    bool& outDocked, std::vector<std::string>& outModules);
+    static bool  ApplyRemoteShipLoadout(uint32_t shipNetId, const std::string& hullTemplate,
+                                        const std::string& pilotId, bool isDocked, bool removed,
+                                        const std::vector<std::string>& modules);
+    static void  SnapshotStationStock();
+    static std::vector<StationStockDelta> ConsumeLocalShopStockDeltas();
+    static bool  ApplyRemoteStationStockDelta(const std::vector<StationStockDelta>& deltas);
     static void  ResetDockingStationState();
 
     static bool IsFlightLeader(void* ship);
