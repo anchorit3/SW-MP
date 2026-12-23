@@ -33,6 +33,9 @@ constexpr uintptr_t kAddrGlobalRoot     = 0x006DA200;
 constexpr uintptr_t kAddrLuaState       = 0x006D9AD4;
 constexpr uintptr_t kAddrSetPause       = 0x0048FC00; // WorldManager::SetPause(int mode)
 constexpr uintptr_t kAddrOutputToScreenLog = 0x004F0D30; // InterfaceManager::OutputToScreenLog(const char* text, float duration)
+constexpr uintptr_t kAddrBucketDeleteMarked = 0x00428360;
+constexpr uint32_t  kVtblPortalGlow         = 0x0065CCE4;
+constexpr size_t    kPortalGlowBucketOffset = 0x10 + 0x11 * 4;
 constexpr uintptr_t kAddrStartLevel     = 0x00490090; // WorldManager::StartLevel(const char* level, int flag)
 constexpr uintptr_t kAddrMainTick       = 0x00490270; // GameApp::MainTick()
 constexpr uintptr_t kAddrPushScreen     = 0x004791B0; // UIScreenStack::PushScreen(int screenId, int flag)
@@ -1902,6 +1905,9 @@ int __fastcall Hook_SetState(void* ecx, void*, int32_t state) {
         MpSession::LeaveMatch();
         lobby::ReopenAfterMatch();
     }
+    if (state == kStateMainMenu || state == kStateLoadLevel) {
+        MpHooks::CleanupStaleLevelEffects();
+    }
     const int ret = g_origSetState(ecx, state);
     if (state == kStateMainMenu && !g_autoBootEnabled) {
         g_emptyArenaMapLoaded.store(false, std::memory_order_release);
@@ -3605,6 +3611,42 @@ void MpHooks::ShowInGameMessage(const std::string& utf8Text, float durationSec) 
     if (!cp1250.empty()) {
         OutputToScreenLogSEH(cp1250.c_str(), durationSec);
     }
+}
+
+static uint32_t CleanupLivePortalGlowsSEH() {
+    uint32_t marked = 0;
+    __try {
+        void* root = *reinterpret_cast<void* const*>(kAddrGlobalRoot);
+        if (!root) return 0;
+        void* sceneMgr = *reinterpret_cast<void* const*>(static_cast<const uint8_t*>(root) + 0x18);
+        if (!sceneMgr) return 0;
+        void* bucket = *reinterpret_cast<void* const*>(static_cast<const uint8_t*>(sceneMgr) + kPortalGlowBucketOffset);
+        if (!bucket) return 0;
+        void* node = *reinterpret_cast<void* const*>(static_cast<const uint8_t*>(bucket) + 0x08);
+        for (uint32_t guard = 0; node && guard < 1024u; ++guard) {
+            void* entity = *reinterpret_cast<void* const*>(node);
+            if (entity && *reinterpret_cast<const uint32_t*>(entity) == kVtblPortalGlow) {
+                *reinterpret_cast<uint32_t*>(static_cast<uint8_t*>(entity) + 0x10) = 1u;
+                ++marked;
+            }
+            node = *reinterpret_cast<void* const*>(static_cast<const uint8_t*>(node) + 0x08);
+        }
+        if (marked > 0u) {
+            using FnBucketDeleteMarked = void(__thiscall*)(void*);
+            reinterpret_cast<FnBucketDeleteMarked>(kAddrBucketDeleteMarked)(bucket);
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return 0;
+    }
+    return marked;
+}
+
+uint32_t MpHooks::CleanupStaleLevelEffects() {
+    const uint32_t count = CleanupLivePortalGlowsSEH();
+    if (count > 0u) {
+        MP_LOG_INFO("[CLEANUP] Destroyed %u active PortalGlow effect(s) before level transition", count);
+    }
+    return count;
 }
 
 void MpHooks::RestorePauseHudLabels() {

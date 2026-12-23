@@ -47,6 +47,7 @@ public:
     static bool ApplyRemotePause(int32_t mode, const char* actorName = nullptr);
     static void RestorePauseHudLabels();
     static void ShowInGameMessage(const std::string& utf8Text, float durationSec = 7.0f);
+    static uint32_t CleanupStaleLevelEffects();
     static int32_t GetCurrentPauseMode();
     static uint32_t CountLiveCarcasses();
 
