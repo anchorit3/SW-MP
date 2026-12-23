@@ -14,12 +14,15 @@ static void TestDefaultPool() {
 
     std::unordered_set<std::string> ids;
     std::unordered_set<std::string> callsigns;
+    std::unordered_set<std::string> starterIds = { "Hero", "Ace", "Corsair", "BasePilot", "Viper", "Phantom" };
     size_t blackMarketCount = 0;
 
     for (const auto& m : pool.mercenaries) {
         assert(!m.id.empty());
         assert(!m.callsign.empty());
         assert(!m.pilotXml.empty());
+        assert(m.id == m.pilotXml);
+        assert(starterIds.find(m.pilotXml) == starterIds.end());
         assert(!m.portraitTemplate.empty());
         assert(!m.role.empty());
         assert(!m.personalityTag.empty());
@@ -102,13 +105,15 @@ static void TestDeterministicProceduralRecruits() {
     assert(swmp::GenerateRecruit(poolA, 0, creditsA) == nullptr);
     assert(poolA.rngState == savedRng);
 
-    for (int i = 0; i < 25; ++i) {
+    std::unordered_set<std::string> recruitXmls;
+    for (int i = 0; i < 12; ++i) {
         const uint8_t player = (i % 2 == 0) ? 1 : 2;
         const swmp::MercenaryEntry* r = swmp::GenerateRecruit(poolA, player, creditsA);
         assert(r != nullptr);
-        assert(r->id == "recruit_" + std::to_string(i + 1));
+        assert(r->id == r->pilotXml);
+        assert(r->id.rfind("MP_Recruit_", 0) == 0);
+        assert(recruitXmls.insert(r->pilotXml).second);
         assert(!r->callsign.empty());
-        assert(!r->pilotXml.empty());
         assert(!r->portraitTemplate.empty());
         assert(!r->personalityTag.empty());
         assert(r->startingPassivePerks.empty());
@@ -119,8 +124,8 @@ static void TestDeterministicProceduralRecruits() {
         assert(!r->dead);
         assert(r->isProcedural);
     }
-    assert(creditsA == 100000 - 25 * swmp::kDefaultRecruitHireCost);
-    assert(poolA.mercenaries.size() == swmp::kNamedMercenaryCount + 25);
+    assert(creditsA == 100000 - 12 * swmp::kDefaultRecruitHireCost);
+    assert(poolA.mercenaries.size() == swmp::kNamedMercenaryCount + 12);
 
     const std::string serialized = swmp::SerializeMercenaryPool(poolA);
     swmp::MercenaryPoolState poolB{};
@@ -128,22 +133,28 @@ static void TestDeterministicProceduralRecruits() {
 
     int32_t creditsSeqA = 50000;
     int32_t creditsSeqB = 50000;
-    for (int i = 0; i < 10; ++i) {
+    for (int i = 0; i < 12; ++i) {
         const swmp::MercenaryEntry* ra = swmp::GenerateRecruit(poolA, 1, creditsSeqA);
         const swmp::MercenaryEntry* rb = swmp::GenerateRecruit(poolB, 1, creditsSeqB);
         assert(ra != nullptr && rb != nullptr);
         assert(ra->id == rb->id);
-        assert(ra->callsign == rb->callsign);
         assert(ra->pilotXml == rb->pilotXml);
+        assert(ra->callsign == rb->callsign);
         assert(ra->portraitTemplate == rb->portraitTemplate);
         assert(ra->personalityTag == rb->personalityTag);
         assert(ra->hireCost == rb->hireCost);
     }
 
+    const uint64_t exhaustedRng = poolA.rngState;
+    const int32_t exhaustedCredits = creditsSeqA;
+    assert(swmp::GenerateRecruit(poolA, 1, creditsSeqA) == nullptr);
+    assert(poolA.rngState == exhaustedRng);
+    assert(creditsSeqA == exhaustedCredits);
+
     swmp::MercenaryPoolState zeroSeedPool = swmp::CreateDefaultMercenaryPool(0ULL);
     int32_t zeroSeedCredits = 5000;
     const swmp::MercenaryEntry* zr = swmp::GenerateRecruit(zeroSeedPool, 1, zeroSeedCredits);
-    assert(zr != nullptr && zr->id == "recruit_1");
+    assert(zr != nullptr && zr->id == "MP_Recruit_01");
 }
 
 static void TestBlackMarketAccessAndProxy() {
@@ -175,13 +186,37 @@ static void TestBlackMarketAccessAndProxy() {
 
     swmp::FleetPilotProfile p1Vesper;
     p1Vesper.pilotId = "merc_vesper";
-    p1Vesper.dead = false;
+    p1Vesper.dead = true;
     p1Vesper.passivePerks = { swmp::kBlackMarketPerkId };
     p1Fleet.pilots.push_back(p1Vesper);
+    assert(!swmp::HasBlackMarketAccess(pool, 1, p1Fleet));
+
+    p1Fleet.pilots.back().dead = false;
+    assert(swmp::HasBlackMarketAccess(pool, 1, p1Fleet));
 
     assert(swmp::MarkMercenaryDead(pool, "merc_vesper"));
     st = swmp::EvaluateCoopBlackMarketStatus(pool, p1Fleet, p2Fleet);
     assert(!st.p1HasAccess && st.p2HasAccess && !st.p1CanProxyForP2 && st.p2CanProxyForP1 && st.sharedMarketOpen);
+
+    // Released pool merc left as stale entry in fleet must not grant Black Market access
+    swmp::MercenaryPoolState relPool = swmp::CreateDefaultMercenaryPool();
+    swmp::FleetProfile relFleet;
+    int32_t relCredits = 20000;
+    assert(swmp::HireMercenary(relPool, "merc_marlowe", 1, relCredits));
+    swmp::FleetPilotProfile relMarlowe;
+    relMarlowe.pilotId = "merc_marlowe";
+    relMarlowe.passivePerks = { swmp::kBlackMarketPerkId };
+    relFleet.pilots.push_back(relMarlowe);
+    assert(swmp::HasBlackMarketAccess(relPool, 1, relFleet));
+    assert(swmp::ReleaseMercenary(relPool, "merc_marlowe", 1));
+    assert(!swmp::HasBlackMarketAccess(relPool, 1, relFleet));
+
+    assert(swmp::HireMercenary(relPool, "merc_marlowe", 1, relCredits));
+    assert(swmp::HasBlackMarketAccess(relPool, 1, relFleet));
+    assert(swmp::ReleaseMercenaryFromFleet(relPool, "merc_marlowe", 1, relFleet));
+    assert(relFleet.pilots.empty());
+    assert(swmp::FindMercenary(relPool, "merc_marlowe")->ownerPlayer == 0);
+    assert(!swmp::HasBlackMarketAccess(relPool, 1, relFleet));
 
     swmp::FleetPilotProfile p2Jackal;
     p2Jackal.pilotId = "merc_jackal";

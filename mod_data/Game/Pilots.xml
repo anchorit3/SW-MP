@@ -2217,4 +2217,811 @@
 			<perk>Systems_1</perk>
 		</PerkDefines>
 	</GamePilot>
+	<GamePilot name="merc_kestrel">
+		<callsign>Kestrel</callsign>
+		<full_name>Kestrel</full_name>
+		<upkeep />
+		<background />
+		<face_texture>ace</face_texture>
+		<sign_texture>IconAce</sign_texture>
+		<piloting>10</piloting>
+		<guns>10</guns>
+		<rockets>10</rockets>
+		<electronic_warfare>10</electronic_warfare>
+		<kills />
+		<points>0</points>
+		<morale>1</morale>
+		<mapping_name />
+		<PerkDefines>
+			<perk>Piloting_1</perk>
+			<perk>Gunnery_1</perk>
+			<perk>snipeOut_1</perk>
+		</PerkDefines>
+	</GamePilot>
+	<GamePilot name="merc_vesper">
+		<callsign>Vesper</callsign>
+		<full_name>Vesper</full_name>
+		<upkeep />
+		<background />
+		<face_texture>corsair</face_texture>
+		<sign_texture>IconCorsair</sign_texture>
+		<piloting>10</piloting>
+		<guns>10</guns>
+		<rockets>10</rockets>
+		<electronic_warfare>10</electronic_warfare>
+		<kills />
+		<points>0</points>
+		<morale>1</morale>
+		<mapping_name />
+		<PerkDefines>
+			<perk>Piloting_1</perk>
+			<perk>Missiles_Rockets</perk>
+			<perk>Black_Market</perk>
+			<perk>missile_salvo_1</perk>
+		</PerkDefines>
+	</GamePilot>
+	<GamePilot name="merc_ironclad">
+		<callsign>Ironclad</callsign>
+		<full_name>Ironclad</full_name>
+		<upkeep />
+		<background />
+		<face_texture>patrol</face_texture>
+		<sign_texture>IconPatrol</sign_texture>
+		<piloting>10</piloting>
+		<guns>10</guns>
+		<rockets>10</rockets>
+		<electronic_warfare>10</electronic_warfare>
+		<kills />
+		<points>0</points>
+		<morale>1</morale>
+		<mapping_name />
+		<PerkDefines>
+			<perk>Piloting_1</perk>
+			<perk>Gunnery_1</perk>
+			<perk>Shields_Op</perk>
+			<perk>burst_1</perk>
+		</PerkDefines>
+	</GamePilot>
+	<GamePilot name="merc_cipher">
+		<callsign>Cipher</callsign>
+		<full_name>Cipher</full_name>
+		<upkeep />
+		<background />
+		<face_texture>phantom</face_texture>
+		<sign_texture>IconPhantom</sign_texture>
+		<piloting>10</piloting>
+		<guns>10</guns>
+		<rockets>10</rockets>
+		<electronic_warfare>10</electronic_warfare>
+		<kills />
+		<points>0</points>
+		<morale>1</morale>
+		<mapping_name />
+		<PerkDefines>
+			<perk>Systems_1</perk>
+			<perk>Systems_2</perk>
+			<perk>polarization_1</perk>
+		</PerkDefines>
+	</GamePilot>
+	<GamePilot name="merc_wren">
+		<callsign>Wren</callsign>
+		<full_name>Wren</full_name>
+		<upkeep />
+		<background />
+		<face_texture>astra</face_texture>
+		<sign_texture>IconAstra</sign_texture>
+		<piloting>10</piloting>
+		<guns>10</guns>
+		<rockets>10</rockets>
+		<electronic_warfare>10</electronic_warfare>
+		<kills />
+		<points>0</points>
+		<morale>1</morale>
+		<mapping_name />
+		<PerkDefines>
+			<perk>Systems_1</perk>
+			<perk>Repairman</perk>
+			<perk>lucky_1</perk>
+		</PerkDefines>
+	</GamePilot>
+	<GamePilot name="merc_jackal">
+		<callsign>Jackal</callsign>
+		<full_name>Jackal</full_name>
+		<upkeep />
+		<background />
+		<face_texture>pirate</face_texture>
+		<sign_texture>IconPirate</sign_texture>
+		<piloting>10</piloting>
+		<guns>10</guns>
+		<rockets>10</rockets>
+		<electronic_warfare>10</electronic_warfare>
+		<kills />
+		<points>0</points>
+		<morale>1</morale>
+		<mapping_name />
+		<PerkDefines>
+			<perk>Piloting_1</perk>
+			<perk>Gunnery_1</perk>
+			<perk>Black_Market</perk>
+			<perk>weak_spot_1</perk>
+		</PerkDefines>
+	</GamePilot>
+	<GamePilot name="merc_sable">
+		<callsign>Sable</callsign>
+		<full_name>Sable</full_name>
+		<upkeep />
+		<background />
+		<face_texture>Inoco</face_texture>
+		<sign_texture>IconInoco</sign_texture>
+		<piloting>10</piloting>
+		<guns>10</guns>
+		<rockets>10</rockets>
+		<electronic_warfare>10</electronic_warfare>
+		<kills />
+		<points>0</points>
+		<morale>1</morale>
+		<mapping_name />
+		<PerkDefines>
+			<perk>Piloting_1</perk>
+			<perk>Piloting_2</perk>
+			<perk>Countermeasures</perk>
+			<perk>finesse_1</perk>
+		</PerkDefines>
+	</GamePilot>
+	<GamePilot name="merc_rook">
+		<callsign>Rook</callsign>
+		<full_name>Rook</full_name>
+		<upkeep />
+		<background />
+		<face_texture>navi</face_texture>
+		<sign_texture>IconNavy</sign_texture>
+		<piloting>10</piloting>
+		<guns>10</guns>
+		<rockets>10</rockets>
+		<electronic_warfare>10</electronic_warfare>
+		<kills />
+		<points>0</points>
+		<morale>1</morale>
+		<mapping_name />
+		<PerkDefines>
+			<perk>Tactics</perk>
+			<perk>Gunnery_1</perk>
+			<perk>R_Wingman</perk>
+			<perk>inspire_1</perk>
+		</PerkDefines>
+	</GamePilot>
+	<GamePilot name="merc_marlowe">
+		<callsign>Marlowe</callsign>
+		<full_name>Marlowe</full_name>
+		<upkeep />
+		<background />
+		<face_texture>trade</face_texture>
+		<sign_texture>IconTrader</sign_texture>
+		<piloting>10</piloting>
+		<guns>10</guns>
+		<rockets>10</rockets>
+		<electronic_warfare>10</electronic_warfare>
+		<kills />
+		<points>0</points>
+		<morale>1</morale>
+		<mapping_name />
+		<PerkDefines>
+			<perk>Systems_1</perk>
+			<perk>F_of_Merchant</perk>
+			<perk>Black_Market</perk>
+			<perk>depolarization_1</perk>
+		</PerkDefines>
+	</GamePilot>
+	<GamePilot name="merc_pyre">
+		<callsign>Pyre</callsign>
+		<full_name>Pyre</full_name>
+		<upkeep />
+		<background />
+		<face_texture>Triada</face_texture>
+		<sign_texture>IconTriada</sign_texture>
+		<piloting>10</piloting>
+		<guns>10</guns>
+		<rockets>10</rockets>
+		<electronic_warfare>10</electronic_warfare>
+		<kills />
+		<points>0</points>
+		<morale>1</morale>
+		<mapping_name />
+		<PerkDefines>
+			<perk>Missiles_Rockets</perk>
+			<perk>Missiles_2</perk>
+			<perk>Rockets_1</perk>
+			<perk>missile_salvo_1</perk>
+		</PerkDefines>
+	</GamePilot>
+	<GamePilot name="merc_stray">
+		<callsign>Stray</callsign>
+		<full_name>Stray</full_name>
+		<upkeep />
+		<background />
+		<face_texture>heretic</face_texture>
+		<sign_texture>IconHeretic</sign_texture>
+		<piloting>10</piloting>
+		<guns>10</guns>
+		<rockets>10</rockets>
+		<electronic_warfare>10</electronic_warfare>
+		<kills />
+		<points>0</points>
+		<morale>1</morale>
+		<mapping_name />
+		<PerkDefines>
+			<perk>Piloting_1</perk>
+			<perk>Engine_Op</perk>
+			<perk>Lone_Wolf</perk>
+			<perk>boost_1</perk>
+		</PerkDefines>
+	</GamePilot>
+	<GamePilot name="merc_halcyon">
+		<callsign>Halcyon</callsign>
+		<full_name>Halcyon</full_name>
+		<upkeep />
+		<background />
+		<face_texture>uss</face_texture>
+		<sign_texture>IconUss</sign_texture>
+		<piloting>10</piloting>
+		<guns>10</guns>
+		<rockets>10</rockets>
+		<electronic_warfare>10</electronic_warfare>
+		<kills />
+		<points>0</points>
+		<morale>1</morale>
+		<mapping_name />
+		<PerkDefines>
+			<perk>Piloting_1</perk>
+			<perk>Systems_1</perk>
+			<perk>Countermeasures</perk>
+			<perk>jinxed_1</perk>
+		</PerkDefines>
+	</GamePilot>
+	<GamePilot name="merc_vanguard">
+		<callsign>Vanguard</callsign>
+		<full_name>Vanguard</full_name>
+		<upkeep />
+		<background />
+		<face_texture>patrol</face_texture>
+		<sign_texture>IconPatrol</sign_texture>
+		<piloting>10</piloting>
+		<guns>10</guns>
+		<rockets>10</rockets>
+		<electronic_warfare>10</electronic_warfare>
+		<kills />
+		<points>0</points>
+		<morale>1</morale>
+		<mapping_name />
+		<PerkDefines>
+			<perk>Piloting_1</perk>
+			<perk>Piloting_2</perk>
+			<perk>Gunnery_1</perk>
+			<perk>Tactics</perk>
+			<perk>snake_attack_1</perk>
+		</PerkDefines>
+	</GamePilot>
+	<GamePilot name="merc_kuro">
+		<callsign>Kuro</callsign>
+		<full_name>Kuro</full_name>
+		<upkeep />
+		<background />
+		<face_texture>Triada</face_texture>
+		<sign_texture>IconTriada</sign_texture>
+		<piloting>10</piloting>
+		<guns>10</guns>
+		<rockets>10</rockets>
+		<electronic_warfare>10</electronic_warfare>
+		<kills />
+		<points>0</points>
+		<morale>1</morale>
+		<mapping_name />
+		<PerkDefines>
+			<perk>Piloting_1</perk>
+			<perk>Gunnery_1</perk>
+			<perk>Gunnery_2</perk>
+			<perk>Criticals_1</perk>
+			<perk>cdg_1</perk>
+		</PerkDefines>
+	</GamePilot>
+	<GamePilot name="merc_cobalt">
+		<callsign>Cobalt</callsign>
+		<full_name>Cobalt</full_name>
+		<upkeep />
+		<background />
+		<face_texture>Inoco</face_texture>
+		<sign_texture>IconInoco</sign_texture>
+		<piloting>10</piloting>
+		<guns>10</guns>
+		<rockets>10</rockets>
+		<electronic_warfare>10</electronic_warfare>
+		<kills />
+		<points>0</points>
+		<morale>1</morale>
+		<mapping_name />
+		<PerkDefines>
+			<perk>Systems_1</perk>
+			<perk>Systems_2</perk>
+			<perk>Shields_Op</perk>
+			<perk>hack_ship_1</perk>
+		</PerkDefines>
+	</GamePilot>
+	<GamePilot name="merc_corsa">
+		<callsign>Corsa</callsign>
+		<full_name>Corsa</full_name>
+		<upkeep />
+		<background />
+		<face_texture>pirate</face_texture>
+		<sign_texture>IconPirate</sign_texture>
+		<piloting>10</piloting>
+		<guns>10</guns>
+		<rockets>10</rockets>
+		<electronic_warfare>10</electronic_warfare>
+		<kills />
+		<points>0</points>
+		<morale>1</morale>
+		<mapping_name />
+		<PerkDefines>
+			<perk>Piloting_1</perk>
+			<perk>Gunnery_1</perk>
+			<perk>Missiles_Rockets</perk>
+			<perk>Black_Market</perk>
+			<perk>burst_1</perk>
+		</PerkDefines>
+	</GamePilot>
+	<GamePilot name="merc_talon">
+		<callsign>Talon</callsign>
+		<full_name>Talon</full_name>
+		<upkeep />
+		<background />
+		<face_texture>viper</face_texture>
+		<sign_texture>IconViper</sign_texture>
+		<piloting>10</piloting>
+		<guns>10</guns>
+		<rockets>10</rockets>
+		<electronic_warfare>10</electronic_warfare>
+		<kills />
+		<points>0</points>
+		<morale>1</morale>
+		<mapping_name />
+		<PerkDefines>
+			<perk>Piloting_1</perk>
+			<perk>Piloting_2</perk>
+			<perk>Gunnery_1</perk>
+			<perk>Engine_Op</perk>
+			<perk>boost_1</perk>
+		</PerkDefines>
+	</GamePilot>
+	<GamePilot name="merc_orion">
+		<callsign>Orion</callsign>
+		<full_name>Orion</full_name>
+		<upkeep />
+		<background />
+		<face_texture>navi</face_texture>
+		<sign_texture>IconNavy</sign_texture>
+		<piloting>10</piloting>
+		<guns>10</guns>
+		<rockets>10</rockets>
+		<electronic_warfare>10</electronic_warfare>
+		<kills />
+		<points>0</points>
+		<morale>1</morale>
+		<mapping_name />
+		<PerkDefines>
+			<perk>Piloting_1</perk>
+			<perk>Piloting_2</perk>
+			<perk>Gunnery_1</perk>
+			<perk>Tactics</perk>
+			<perk>Instructor</perk>
+			<perk>inspire_1</perk>
+		</PerkDefines>
+	</GamePilot>
+	<GamePilot name="MP_Recruit_01">
+		<callsign>Recruit 01</callsign>
+		<full_name>Recruit 01</full_name>
+		<upkeep />
+		<background />
+		<face_texture>Mercenary</face_texture>
+		<sign_texture>IconPatrol</sign_texture>
+		<piloting>10</piloting>
+		<guns>10</guns>
+		<rockets>10</rockets>
+		<electronic_warfare>10</electronic_warfare>
+		<kills />
+		<points>0</points>
+		<morale>1</morale>
+		<mapping_name />
+		<PerkDefines />
+	</GamePilot>
+	<GamePilot name="MP_Recruit_02">
+		<callsign>Recruit 02</callsign>
+		<full_name>Recruit 02</full_name>
+		<upkeep />
+		<background />
+		<face_texture>pirate</face_texture>
+		<sign_texture>IconPirate</sign_texture>
+		<piloting>10</piloting>
+		<guns>10</guns>
+		<rockets>10</rockets>
+		<electronic_warfare>10</electronic_warfare>
+		<kills />
+		<points>0</points>
+		<morale>1</morale>
+		<mapping_name />
+		<PerkDefines />
+	</GamePilot>
+	<GamePilot name="MP_Recruit_03">
+		<callsign>Recruit 03</callsign>
+		<full_name>Recruit 03</full_name>
+		<upkeep />
+		<background />
+		<face_texture>trade</face_texture>
+		<sign_texture>IconTrader</sign_texture>
+		<piloting>10</piloting>
+		<guns>10</guns>
+		<rockets>10</rockets>
+		<electronic_warfare>10</electronic_warfare>
+		<kills />
+		<points>0</points>
+		<morale>1</morale>
+		<mapping_name />
+		<PerkDefines />
+	</GamePilot>
+	<GamePilot name="MP_Recruit_04">
+		<callsign>Recruit 04</callsign>
+		<full_name>Recruit 04</full_name>
+		<upkeep />
+		<background />
+		<face_texture>patrol</face_texture>
+		<sign_texture>IconPatrol</sign_texture>
+		<piloting>10</piloting>
+		<guns>10</guns>
+		<rockets>10</rockets>
+		<electronic_warfare>10</electronic_warfare>
+		<kills />
+		<points>0</points>
+		<morale>1</morale>
+		<mapping_name />
+		<PerkDefines />
+	</GamePilot>
+	<GamePilot name="MP_Recruit_05">
+		<callsign>Recruit 05</callsign>
+		<full_name>Recruit 05</full_name>
+		<upkeep />
+		<background />
+		<face_texture>Mercenary</face_texture>
+		<sign_texture>IconPatrol</sign_texture>
+		<piloting>10</piloting>
+		<guns>10</guns>
+		<rockets>10</rockets>
+		<electronic_warfare>10</electronic_warfare>
+		<kills />
+		<points>0</points>
+		<morale>1</morale>
+		<mapping_name />
+		<PerkDefines />
+	</GamePilot>
+	<GamePilot name="MP_Recruit_06">
+		<callsign>Recruit 06</callsign>
+		<full_name>Recruit 06</full_name>
+		<upkeep />
+		<background />
+		<face_texture>pirate</face_texture>
+		<sign_texture>IconPirate</sign_texture>
+		<piloting>10</piloting>
+		<guns>10</guns>
+		<rockets>10</rockets>
+		<electronic_warfare>10</electronic_warfare>
+		<kills />
+		<points>0</points>
+		<morale>1</morale>
+		<mapping_name />
+		<PerkDefines />
+	</GamePilot>
+	<GamePilot name="MP_Recruit_07">
+		<callsign>Recruit 07</callsign>
+		<full_name>Recruit 07</full_name>
+		<upkeep />
+		<background />
+		<face_texture>trade</face_texture>
+		<sign_texture>IconTrader</sign_texture>
+		<piloting>10</piloting>
+		<guns>10</guns>
+		<rockets>10</rockets>
+		<electronic_warfare>10</electronic_warfare>
+		<kills />
+		<points>0</points>
+		<morale>1</morale>
+		<mapping_name />
+		<PerkDefines />
+	</GamePilot>
+	<GamePilot name="MP_Recruit_08">
+		<callsign>Recruit 08</callsign>
+		<full_name>Recruit 08</full_name>
+		<upkeep />
+		<background />
+		<face_texture>patrol</face_texture>
+		<sign_texture>IconPatrol</sign_texture>
+		<piloting>10</piloting>
+		<guns>10</guns>
+		<rockets>10</rockets>
+		<electronic_warfare>10</electronic_warfare>
+		<kills />
+		<points>0</points>
+		<morale>1</morale>
+		<mapping_name />
+		<PerkDefines />
+	</GamePilot>
+	<GamePilot name="MP_Recruit_09">
+		<callsign>Recruit 09</callsign>
+		<full_name>Recruit 09</full_name>
+		<upkeep />
+		<background />
+		<face_texture>Mercenary</face_texture>
+		<sign_texture>IconPatrol</sign_texture>
+		<piloting>10</piloting>
+		<guns>10</guns>
+		<rockets>10</rockets>
+		<electronic_warfare>10</electronic_warfare>
+		<kills />
+		<points>0</points>
+		<morale>1</morale>
+		<mapping_name />
+		<PerkDefines />
+	</GamePilot>
+	<GamePilot name="MP_Recruit_10">
+		<callsign>Recruit 10</callsign>
+		<full_name>Recruit 10</full_name>
+		<upkeep />
+		<background />
+		<face_texture>pirate</face_texture>
+		<sign_texture>IconPirate</sign_texture>
+		<piloting>10</piloting>
+		<guns>10</guns>
+		<rockets>10</rockets>
+		<electronic_warfare>10</electronic_warfare>
+		<kills />
+		<points>0</points>
+		<morale>1</morale>
+		<mapping_name />
+		<PerkDefines />
+	</GamePilot>
+	<GamePilot name="MP_Recruit_11">
+		<callsign>Recruit 11</callsign>
+		<full_name>Recruit 11</full_name>
+		<upkeep />
+		<background />
+		<face_texture>trade</face_texture>
+		<sign_texture>IconTrader</sign_texture>
+		<piloting>10</piloting>
+		<guns>10</guns>
+		<rockets>10</rockets>
+		<electronic_warfare>10</electronic_warfare>
+		<kills />
+		<points>0</points>
+		<morale>1</morale>
+		<mapping_name />
+		<PerkDefines />
+	</GamePilot>
+	<GamePilot name="MP_Recruit_12">
+		<callsign>Recruit 12</callsign>
+		<full_name>Recruit 12</full_name>
+		<upkeep />
+		<background />
+		<face_texture>patrol</face_texture>
+		<sign_texture>IconPatrol</sign_texture>
+		<piloting>10</piloting>
+		<guns>10</guns>
+		<rockets>10</rockets>
+		<electronic_warfare>10</electronic_warfare>
+		<kills />
+		<points>0</points>
+		<morale>1</morale>
+		<mapping_name />
+		<PerkDefines />
+	</GamePilot>
+	<GamePilot name="MP_Recruit_13">
+		<callsign>Recruit 13</callsign>
+		<full_name>Recruit 13</full_name>
+		<upkeep />
+		<background />
+		<face_texture>Mercenary</face_texture>
+		<sign_texture>IconPatrol</sign_texture>
+		<piloting>10</piloting>
+		<guns>10</guns>
+		<rockets>10</rockets>
+		<electronic_warfare>10</electronic_warfare>
+		<kills />
+		<points>0</points>
+		<morale>1</morale>
+		<mapping_name />
+		<PerkDefines />
+	</GamePilot>
+	<GamePilot name="MP_Recruit_14">
+		<callsign>Recruit 14</callsign>
+		<full_name>Recruit 14</full_name>
+		<upkeep />
+		<background />
+		<face_texture>pirate</face_texture>
+		<sign_texture>IconPirate</sign_texture>
+		<piloting>10</piloting>
+		<guns>10</guns>
+		<rockets>10</rockets>
+		<electronic_warfare>10</electronic_warfare>
+		<kills />
+		<points>0</points>
+		<morale>1</morale>
+		<mapping_name />
+		<PerkDefines />
+	</GamePilot>
+	<GamePilot name="MP_Recruit_15">
+		<callsign>Recruit 15</callsign>
+		<full_name>Recruit 15</full_name>
+		<upkeep />
+		<background />
+		<face_texture>trade</face_texture>
+		<sign_texture>IconTrader</sign_texture>
+		<piloting>10</piloting>
+		<guns>10</guns>
+		<rockets>10</rockets>
+		<electronic_warfare>10</electronic_warfare>
+		<kills />
+		<points>0</points>
+		<morale>1</morale>
+		<mapping_name />
+		<PerkDefines />
+	</GamePilot>
+	<GamePilot name="MP_Recruit_16">
+		<callsign>Recruit 16</callsign>
+		<full_name>Recruit 16</full_name>
+		<upkeep />
+		<background />
+		<face_texture>patrol</face_texture>
+		<sign_texture>IconPatrol</sign_texture>
+		<piloting>10</piloting>
+		<guns>10</guns>
+		<rockets>10</rockets>
+		<electronic_warfare>10</electronic_warfare>
+		<kills />
+		<points>0</points>
+		<morale>1</morale>
+		<mapping_name />
+		<PerkDefines />
+	</GamePilot>
+	<GamePilot name="MP_Recruit_17">
+		<callsign>Recruit 17</callsign>
+		<full_name>Recruit 17</full_name>
+		<upkeep />
+		<background />
+		<face_texture>Mercenary</face_texture>
+		<sign_texture>IconPatrol</sign_texture>
+		<piloting>10</piloting>
+		<guns>10</guns>
+		<rockets>10</rockets>
+		<electronic_warfare>10</electronic_warfare>
+		<kills />
+		<points>0</points>
+		<morale>1</morale>
+		<mapping_name />
+		<PerkDefines />
+	</GamePilot>
+	<GamePilot name="MP_Recruit_18">
+		<callsign>Recruit 18</callsign>
+		<full_name>Recruit 18</full_name>
+		<upkeep />
+		<background />
+		<face_texture>pirate</face_texture>
+		<sign_texture>IconPirate</sign_texture>
+		<piloting>10</piloting>
+		<guns>10</guns>
+		<rockets>10</rockets>
+		<electronic_warfare>10</electronic_warfare>
+		<kills />
+		<points>0</points>
+		<morale>1</morale>
+		<mapping_name />
+		<PerkDefines />
+	</GamePilot>
+	<GamePilot name="MP_Recruit_19">
+		<callsign>Recruit 19</callsign>
+		<full_name>Recruit 19</full_name>
+		<upkeep />
+		<background />
+		<face_texture>trade</face_texture>
+		<sign_texture>IconTrader</sign_texture>
+		<piloting>10</piloting>
+		<guns>10</guns>
+		<rockets>10</rockets>
+		<electronic_warfare>10</electronic_warfare>
+		<kills />
+		<points>0</points>
+		<morale>1</morale>
+		<mapping_name />
+		<PerkDefines />
+	</GamePilot>
+	<GamePilot name="MP_Recruit_20">
+		<callsign>Recruit 20</callsign>
+		<full_name>Recruit 20</full_name>
+		<upkeep />
+		<background />
+		<face_texture>patrol</face_texture>
+		<sign_texture>IconPatrol</sign_texture>
+		<piloting>10</piloting>
+		<guns>10</guns>
+		<rockets>10</rockets>
+		<electronic_warfare>10</electronic_warfare>
+		<kills />
+		<points>0</points>
+		<morale>1</morale>
+		<mapping_name />
+		<PerkDefines />
+	</GamePilot>
+	<GamePilot name="MP_Recruit_21">
+		<callsign>Recruit 21</callsign>
+		<full_name>Recruit 21</full_name>
+		<upkeep />
+		<background />
+		<face_texture>Mercenary</face_texture>
+		<sign_texture>IconPatrol</sign_texture>
+		<piloting>10</piloting>
+		<guns>10</guns>
+		<rockets>10</rockets>
+		<electronic_warfare>10</electronic_warfare>
+		<kills />
+		<points>0</points>
+		<morale>1</morale>
+		<mapping_name />
+		<PerkDefines />
+	</GamePilot>
+	<GamePilot name="MP_Recruit_22">
+		<callsign>Recruit 22</callsign>
+		<full_name>Recruit 22</full_name>
+		<upkeep />
+		<background />
+		<face_texture>pirate</face_texture>
+		<sign_texture>IconPirate</sign_texture>
+		<piloting>10</piloting>
+		<guns>10</guns>
+		<rockets>10</rockets>
+		<electronic_warfare>10</electronic_warfare>
+		<kills />
+		<points>0</points>
+		<morale>1</morale>
+		<mapping_name />
+		<PerkDefines />
+	</GamePilot>
+	<GamePilot name="MP_Recruit_23">
+		<callsign>Recruit 23</callsign>
+		<full_name>Recruit 23</full_name>
+		<upkeep />
+		<background />
+		<face_texture>trade</face_texture>
+		<sign_texture>IconTrader</sign_texture>
+		<piloting>10</piloting>
+		<guns>10</guns>
+		<rockets>10</rockets>
+		<electronic_warfare>10</electronic_warfare>
+		<kills />
+		<points>0</points>
+		<morale>1</morale>
+		<mapping_name />
+		<PerkDefines />
+	</GamePilot>
+	<GamePilot name="MP_Recruit_24">
+		<callsign>Recruit 24</callsign>
+		<full_name>Recruit 24</full_name>
+		<upkeep />
+		<background />
+		<face_texture>patrol</face_texture>
+		<sign_texture>IconPatrol</sign_texture>
+		<piloting>10</piloting>
+		<guns>10</guns>
+		<rockets>10</rockets>
+		<electronic_warfare>10</electronic_warfare>
+		<kills />
+		<points>0</points>
+		<morale>1</morale>
+		<mapping_name />
+		<PerkDefines />
+	</GamePilot>
 </Pilots>

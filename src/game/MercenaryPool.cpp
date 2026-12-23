@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cctype>
 #include <charconv>
+#include <cstdio>
 #include <limits>
 #include <locale>
 #include <sstream>
@@ -250,16 +251,60 @@ bool ParseBoolStrict(const std::string& s, bool& outVal) {
     return false;
 }
 
+bool EqualsIgnoreCase(const std::string& a, const std::string& b) {
+    if (a.size() != b.size()) return false;
+    for (size_t i = 0; i < a.size(); ++i) {
+        if (std::tolower(static_cast<unsigned char>(a[i])) !=
+            std::tolower(static_cast<unsigned char>(b[i]))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+std::string FormatRecruitXmlId(uint32_t slotIndex) {
+    char buf[32] = {};
+    std::snprintf(buf, sizeof(buf), "MP_Recruit_%02u", static_cast<unsigned>(slotIndex));
+    return buf;
+}
+
 bool ParseRecruitSequence(const std::string& id, uint32_t& outSeq) {
-    constexpr const char* kPrefix = "recruit_";
-    constexpr size_t kPrefixLen = 8;
-    if (id.rfind(kPrefix, 0) != 0 || id.size() <= kPrefixLen) return false;
-    return ParseUnsignedStrict<uint32_t>(id.substr(kPrefixLen), outSeq);
+    constexpr const char* kLegacyPrefix = "recruit_";
+    constexpr size_t kLegacyPrefixLen = 8;
+    if (id.rfind(kLegacyPrefix, 0) == 0 && id.size() > kLegacyPrefixLen) {
+        return ParseUnsignedStrict<uint32_t>(id.substr(kLegacyPrefixLen), outSeq);
+    }
+    constexpr const char* kXmlPrefix = "MP_Recruit_";
+    constexpr size_t kXmlPrefixLen = 11;
+    if (id.rfind(kXmlPrefix, 0) == 0 && id.size() > kXmlPrefixLen) {
+        return ParseUnsignedStrict<uint32_t>(id.substr(kXmlPrefixLen), outSeq);
+    }
+    return false;
 }
 
 const FleetPilotProfile* FindFleetPilot(const FleetProfile& fleet, const std::string& pilotId) {
     for (const auto& p : fleet.pilots) {
-        if (p.pilotId == pilotId) return &p;
+        if (EqualsIgnoreCase(p.pilotId, pilotId)) return &p;
+    }
+    return nullptr;
+}
+
+const FleetPilotProfile* FindFleetPilotForMerc(const FleetProfile& fleet, const MercenaryEntry& merc) {
+    if (const FleetPilotProfile* byId = FindFleetPilot(fleet, merc.id)) {
+        return byId;
+    }
+    if (!merc.pilotXml.empty() && !EqualsIgnoreCase(merc.pilotXml, merc.id)) {
+        return FindFleetPilot(fleet, merc.pilotXml);
+    }
+    return nullptr;
+}
+
+const MercenaryEntry* FindMercenaryByAnyId(const MercenaryPoolState& state, const std::string& pilotId) {
+    for (const auto& m : state.mercenaries) {
+        if (EqualsIgnoreCase(m.id, pilotId) ||
+            (!m.pilotXml.empty() && EqualsIgnoreCase(m.pilotXml, pilotId))) {
+            return &m;
+        }
     }
     return nullptr;
 }
@@ -299,7 +344,7 @@ MercenaryPoolState CreateDefaultMercenaryPool(uint64_t seed) {
         MercenaryEntry entry;
         entry.id = spec.id;
         entry.callsign = spec.callsign;
-        entry.pilotXml = spec.pilotXml;
+        entry.pilotXml = spec.id;
         entry.portraitTemplate = spec.portraitTemplate;
         entry.role = spec.role;
         entry.personalityTag = spec.personalityTag;
@@ -355,6 +400,26 @@ bool ReleaseMercenary(MercenaryPoolState& state,
     return true;
 }
 
+bool ReleaseMercenaryFromFleet(MercenaryPoolState& state,
+                               const std::string& mercId,
+                               uint8_t playerIndex,
+                               FleetProfile& fleet) {
+    const MercenaryEntry* merc = FindMercenary(state, mercId);
+    if (!merc || merc->dead || merc->ownerPlayer != playerIndex) return false;
+    const std::string matchId = merc->id;
+    const std::string matchXml = merc->pilotXml;
+    if (!ReleaseMercenary(state, mercId, playerIndex)) return false;
+
+    fleet.pilots.erase(
+        std::remove_if(fleet.pilots.begin(), fleet.pilots.end(),
+                       [&](const FleetPilotProfile& p) {
+                           return EqualsIgnoreCase(p.pilotId, matchId) ||
+                                  (!matchXml.empty() && EqualsIgnoreCase(p.pilotId, matchXml));
+                       }),
+        fleet.pilots.end());
+    return true;
+}
+
 bool MarkMercenaryDead(MercenaryPoolState& state, const std::string& mercId) {
     MercenaryEntry* merc = FindMercenary(state, mercId);
     if (!merc) return false;
@@ -371,8 +436,15 @@ const MercenaryEntry* GenerateRecruit(MercenaryPoolState& state,
         return nullptr;
     }
 
-    const std::string id = "recruit_" + std::to_string(state.nextRecruitSeq);
-    if (FindMercenary(state, id) != nullptr) return nullptr;
+    std::string id;
+    for (uint32_t slot = 1; slot <= static_cast<uint32_t>(kMaxRecruitPoolSize); ++slot) {
+        const std::string candidate = FormatRecruitXmlId(slot);
+        if (FindMercenaryByAnyId(state, candidate) == nullptr) {
+            id = candidate;
+            break;
+        }
+    }
+    if (id.empty()) return nullptr;
 
     constexpr size_t kTemplateCount = sizeof(kRecruitTemplates) / sizeof(kRecruitTemplates[0]);
     constexpr size_t kPrefixCount = sizeof(kRecruitPrefixes) / sizeof(kRecruitPrefixes[0]);
@@ -391,7 +463,7 @@ const MercenaryEntry* GenerateRecruit(MercenaryPoolState& state,
     MercenaryEntry entry;
     entry.id = id;
     entry.callsign = callsign;
-    entry.pilotXml = tmpl.pilotXml;
+    entry.pilotXml = id;
     entry.portraitTemplate = tmpl.portraitTemplate;
     entry.role = "Recruit";
     entry.personalityTag = kRecruitPersonalities[r2 % kPersonalityCount];
@@ -414,7 +486,7 @@ bool HasBlackMarketAccess(const MercenaryPoolState& state,
 
     for (const auto& merc : state.mercenaries) {
         if (merc.ownerPlayer != playerIndex || merc.dead) continue;
-        const FleetPilotProfile* fleetPilot = FindFleetPilot(fleetProfile, merc.id);
+        const FleetPilotProfile* fleetPilot = FindFleetPilotForMerc(fleetProfile, merc);
         if (fleetPilot && fleetPilot->dead) continue;
 
         const bool mercHasPerk =
@@ -430,10 +502,9 @@ bool HasBlackMarketAccess(const MercenaryPoolState& state,
 
     for (const auto& pilot : fleetProfile.pilots) {
         if (pilot.dead) continue;
-        const MercenaryEntry* merc = FindMercenary(state, pilot.pilotId);
+        const MercenaryEntry* merc = FindMercenaryByAnyId(state, pilot.pilotId);
         if (merc) {
-            if (merc->dead) continue;
-            if (merc->ownerPlayer != 0 && merc->ownerPlayer != playerIndex) continue;
+            continue;
         }
         if (ContainsPerk(pilot.passivePerks, kBlackMarketPerkId) ||
             ContainsPerk(pilot.activePerks, kBlackMarketPerkId)) {

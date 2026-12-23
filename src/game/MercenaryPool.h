@@ -11,6 +11,7 @@ namespace swmp {
 
 constexpr uint32_t kMercenaryPoolSchemaVersion = 1;
 constexpr size_t kNamedMercenaryCount = 18;
+constexpr size_t kMaxRecruitPoolSize = 24;
 constexpr const char* kBlackMarketPerkId = "Black_Market";
 constexpr int32_t kDefaultRecruitHireCost = 1200;
 constexpr uint64_t kDefaultMercenaryPoolSeed = 0x574D50434F4F5031ULL;
@@ -68,6 +69,12 @@ bool HireMercenary(MercenaryPoolState& state,
 bool ReleaseMercenary(MercenaryPoolState& state,
                       const std::string& mercId,
                       uint8_t playerIndex);
+
+/// Releases a living mercenary from both the shared pool and the player's FleetProfile.
+bool ReleaseMercenaryFromFleet(MercenaryPoolState& state,
+                               const std::string& mercId,
+                               uint8_t playerIndex,
+                               FleetProfile& fleet);
 
 /// Permanently marks a mercenary dead (never revives). Returns false only if not found.
 bool MarkMercenaryDead(MercenaryPoolState& state, const std::string& mercId);
