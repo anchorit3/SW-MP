@@ -1074,11 +1074,13 @@ void HandlePacket(uint32_t peerId, const std::vector<uint8_t>& payload) {
         if (g_transport && !g_transport->IsHost() && payload.size() >= sizeof(MsgShipSnapshotHeader)) {
             MsgShipSnapshotHeader snapHdr{};
             std::memcpy(&snapHdr, payload.data(), sizeof(snapHdr));
-            if (!IsNewerSnapshotSeq(snapHdr.tickSeq, g_lastSnapshotRecvSeq, g_hasLastSnapshotRecvSeq)) {
+            if (!IsAcceptedSnapshotSeq(snapHdr.tickSeq, g_lastSnapshotRecvSeq, g_hasLastSnapshotRecvSeq)) {
                 break;
             }
-            g_lastSnapshotRecvSeq = snapHdr.tickSeq;
-            g_hasLastSnapshotRecvSeq = true;
+            if (IsNewerSnapshotSeq(snapHdr.tickSeq, g_lastSnapshotRecvSeq, g_hasLastSnapshotRecvSeq)) {
+                g_lastSnapshotRecvSeq = snapHdr.tickSeq;
+                g_hasLastSnapshotRecvSeq = true;
+            }
             const uint64_t nowMs = GetTickCount64();
             const size_t availEntries = (payload.size() - sizeof(MsgShipSnapshotHeader)) / sizeof(ShipStateEntry);
             const size_t n = std::min<size_t>(snapHdr.count, availEntries);

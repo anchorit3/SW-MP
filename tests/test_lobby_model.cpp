@@ -335,6 +335,13 @@ void ShipInterpolatorSmoothsAndBounds() {
     assert(!IsNewerSnapshotSeq(8u, 9u, true));
     assert(IsNewerSnapshotSeq(2u, 0xFFFFFFFEu, true));
     assert(!IsNewerSnapshotSeq(0xFFFFFFFEu, 2u, true));
+    assert(IsAcceptedSnapshotSeq(1u, 0u, false));
+    assert(IsAcceptedSnapshotSeq(10u, 9u, true));
+    assert(IsAcceptedSnapshotSeq(9u, 9u, true));
+    assert(!IsAcceptedSnapshotSeq(8u, 9u, true));
+    assert(IsAcceptedSnapshotSeq(2u, 0xFFFFFFFEu, true));
+    assert(IsAcceptedSnapshotSeq(0xFFFFFFFEu, 0xFFFFFFFEu, true));
+    assert(!IsAcceptedSnapshotSeq(0xFFFFFFFEu, 2u, true));
 
     ShipMotionState st{};
     const float qId[4] = { 0.0f, 0.0f, 0.0f, 1.0f };

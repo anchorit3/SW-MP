@@ -19,6 +19,13 @@ inline bool IsNewerSnapshotSeq(uint32_t incomingSeq, uint32_t lastSeq, bool hasL
     return static_cast<int32_t>(incomingSeq - lastSeq) > 0;
 }
 
+inline bool IsAcceptedSnapshotSeq(uint32_t incomingSeq, uint32_t lastSeq, bool hasLastSeq) {
+    if (!hasLastSeq) {
+        return true;
+    }
+    return static_cast<int32_t>(incomingSeq - lastSeq) >= 0;
+}
+
 struct ShipMotionState {
     float    pos[3]      = { 0.0f, 0.0f, 0.0f };
     float    quat[4]     = { 0.0f, 0.0f, 0.0f, 1.0f };
