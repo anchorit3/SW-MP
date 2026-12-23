@@ -143,7 +143,6 @@ constexpr uint32_t  kVtblCmdRoundPatrol   = 0x0064F770; // CommandRoundPatrol
 constexpr uint32_t  kVtblCmdDockWingman   = 0x0064F558;
 constexpr uint32_t  kVtblModuleContainer  = 0x00665890;
 constexpr uint32_t  kVtblPortal           = 0x006659A8;
-constexpr uint32_t  kVtblRocketModule     = 0x00668670;
 
 // Verified Player UI Ship::PushCommand return addresses (0x004F7080..0x004F7A50 -> FlightAIControl)
 constexpr uintptr_t kRetUiMove          = 0x00546387u;
@@ -2432,8 +2431,7 @@ bool CollectShipCombatHudStateSEH(void* ship, uint32_t shipId, MsgShipCombatHudS
                 if (!slot) continue;
                 void* mod = fnSlotGetMod(slot);
                 if (!mod) continue;
-                const uint32_t modVtbl = *reinterpret_cast<const uint32_t*>(mod);
-                if (modVtbl == kVtblRocketModule && outMsg.rocketCount < kMaxSyncedRocketSlots) {
+                if (IsWeaponToggleModuleSEH(mod) && outMsg.rocketCount < kMaxSyncedRocketSlots) {
                     const int32_t rawAmmo = *reinterpret_cast<const int32_t*>(
                         reinterpret_cast<const uint8_t*>(mod) + 0x7A0);
                     const int32_t clamped = std::clamp(rawAmmo, 0, 32767);
@@ -2493,7 +2491,7 @@ bool ApplyRemoteShipCombatHudStateSEH(void* ship, const MsgShipCombatHudSync& ms
         for (uint8_t i = 0; i < rCount; ++i) {
             const RocketAmmoEntry& e = msg.rockets[i];
             void* mod = FindMountedModuleBySlotIndexSEH(ship, e.slotIndex);
-            if (mod && *reinterpret_cast<const uint32_t*>(mod) == kVtblRocketModule) {
+            if (mod && IsWeaponToggleModuleSEH(mod)) {
                 *reinterpret_cast<int32_t*>(reinterpret_cast<uint8_t*>(mod) + 0x7A0) =
                     (e.ammoCount > 0) ? static_cast<int32_t>(e.ammoCount) : 0;
                 anyApplied = true;
