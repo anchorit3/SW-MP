@@ -919,7 +919,7 @@ bool TryExtractOrderSEH(void* cmdQueuePlus4C0, const void* cmd, bool arenaOnly,
 
 bool IsFlightLeaderSEH(void* ship) {
     __try {
-        if (!ship) return false;
+        if (!ship || !IsShipCarcassSEH(reinterpret_cast<uintptr_t>(ship))) return false;
         auto fnGetFlight = reinterpret_cast<FnShipGetFlight>(kAddrShipGetFlight);
         auto fnGetLeader = reinterpret_cast<FnFlightGetLeaderShip>(kAddrFlightGetLeaderShip);
         void* flight = fnGetFlight(ship);
@@ -1042,7 +1042,6 @@ bool ReadLocMapEntrySEH(const char* upperKey, char* outBuf, size_t outBufSize) {
         auto fnKeyCtor  = reinterpret_cast<FnLocKeyCtor>(kAddrLocKeyCtor);
         auto fnKeyDtor  = reinterpret_cast<FnLocKeyDtor>(kAddrLocKeyDtor);
         auto fnMapFind  = reinterpret_cast<FnLocMapFind>(kAddrLocMapFind);
-        auto fnStrCstr  = reinterpret_cast<FnStrCstr>(kAddrStrCstr);
 
         alignas(8) uint8_t keyStrBuf[0x24] = {};
         void* internKey = nullptr;
@@ -1061,7 +1060,7 @@ bool ReadLocMapEntrySEH(const char* upperKey, char* outBuf, size_t outBufSize) {
             return false;
         }
 
-        const char* val = fnStrCstr(reinterpret_cast<uint8_t*>(iter) + 0x0C);
+        const char* val = *reinterpret_cast<const char* const*>(reinterpret_cast<const uint8_t*>(iter) + 0x0C + 0x1C);
         if (!val || !val[0]) {
             return false;
         }
