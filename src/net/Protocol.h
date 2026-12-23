@@ -5,7 +5,7 @@
 
 namespace swmp {
 
-constexpr uint16_t kProtocolVersion = 24;
+constexpr uint16_t kProtocolVersion = 25;
 
 enum class ArenaPreset : uint8_t {
     Fighters4v4      = 0,
@@ -81,6 +81,8 @@ enum class MsgType : uint8_t {
     RoundPatrolOrder       = 33,
     ShipStanceSync         = 34,
     ShipCombatHudSync      = 35,
+    PilotXpSync            = 36,
+    PilotPerkSync          = 37,
 };
 
 enum class StanceKind : uint8_t {
@@ -419,6 +421,20 @@ struct MsgShipCombatHudSync {
     SpecialStateEntry specials[kMaxSyncedSpecials];
 };
 
+struct MsgPilotXpSync {
+    MsgHeader hdr;
+    uint32_t  shipId;
+    float     xp;
+};
+
+struct MsgPilotPerkSync {
+    MsgHeader hdr;
+    uint32_t  shipId;
+    uint8_t   isActive;
+    uint8_t   reserved[3];
+    char      perkName[48];
+};
+
 #pragma pack(pop)
 
 static_assert(sizeof(MsgRoundPatrolOrder) == sizeof(MsgHeader) + 16 + kMaxPatrolWaypoints * 12,
@@ -427,6 +443,10 @@ static_assert(sizeof(MsgShipStanceSync) == sizeof(MsgHeader) + 12,
               "MsgShipStanceSync packed layout");
 static_assert(sizeof(MsgShipCombatHudSync) == sizeof(MsgHeader) + 8 + kMaxSyncedRocketSlots * 4 + kMaxSyncedSpecials * 12,
               "MsgShipCombatHudSync packed layout");
+static_assert(sizeof(MsgPilotXpSync) == sizeof(MsgHeader) + 8,
+              "MsgPilotXpSync packed layout");
+static_assert(sizeof(MsgPilotPerkSync) == sizeof(MsgHeader) + 56,
+              "MsgPilotPerkSync packed layout");
 
 static_assert(sizeof(MsgCampaignSpawnWave) == sizeof(MsgHeader) + sizeof(uint32_t) + 48,
               "MsgCampaignSpawnWave packed layout");

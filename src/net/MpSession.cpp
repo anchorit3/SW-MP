@@ -7,6 +7,7 @@
 #include "../hooks/ActivePauseController.h"
 #include "../hooks/CampaignHooks.h"
 #include "../hooks/EscapePodHooks.h"
+#include "../hooks/FleetTransfer.h"
 #include "../hooks/MpHooks.h"
 
 #ifndef NOMINMAX
@@ -62,6 +63,8 @@ enum class PendingOp : uint8_t {
     SendRoundPatrol,
     SendShipStance,
     SendShipCombatHud,
+    SendPilotXp,
+    SendPilotPerk,
 };
 
 struct Action {
@@ -92,6 +95,8 @@ struct Action {
     MsgRoundPatrolOrder roundPatrolMsg{};
     MsgShipStanceSync stanceMsg{};
     MsgShipCombatHudSync combatHudMsg{};
+    MsgPilotXpSync pilotXpMsg{};
+    MsgPilotPerkSync pilotPerkMsg{};
 };
 
 struct RemoteShipTarget {
@@ -117,6 +122,17 @@ std::vector<MsgShipStanceSync> g_pendingRemoteStances;
 std::unordered_map<uint32_t, MsgShipCombatHudSync> g_pendingRemoteCombatHud;
 std::unordered_map<uint32_t, MsgShipCombatHudSync> g_lastSentCombatHud;
 std::atomic<ULONGLONG> g_lastCombatHudSyncMs{0};
+
+struct SeenPilotPerks {
+    bool initialized = false;
+    std::unordered_set<std::string> passive;
+    std::unordered_set<std::string> active;
+};
+std::unordered_map<uint32_t, float> g_pendingRemotePilotXp;
+std::vector<MsgPilotPerkSync> g_pendingRemotePilotPerks;
+std::unordered_map<uint32_t, float> g_lastSentPilotXp;
+std::unordered_map<uint32_t, SeenPilotPerks> g_seenPilotPerks;
+ULONGLONG g_lastPilotProgressSyncMs = 0;
 
 bool CombatHudChanged(const MsgShipCombatHudSync& prev, const MsgShipCombatHudSync& cur) {
     if (prev.rocketCount != cur.rocketCount || prev.specialCount != cur.specialCount) {
@@ -305,6 +321,11 @@ void ResetCombatStateLocked() {
     g_pendingRemoteCombatHud.clear();
     g_lastSentCombatHud.clear();
     g_lastCombatHudSyncMs.store(0, std::memory_order_release);
+    g_pendingRemotePilotXp.clear();
+    g_pendingRemotePilotPerks.clear();
+    g_lastSentPilotXp.clear();
+    g_seenPilotPerks.clear();
+    g_lastPilotProgressSyncMs = 0;
     g_pendingRemoteSpecials.clear();
     g_pendingRemoteLoadouts.clear();
     g_pendingRemoteFlights.clear();
@@ -734,6 +755,22 @@ void ProcessAction(const Action& act) {
         }
         break;
 
+    case PendingOp::SendPilotXp:
+        if (g_transport->IsConnected()) {
+            MsgPilotXpSync msg = act.pilotXpMsg;
+            msg.hdr = { MsgType::PilotXpSync, 0, kProtocolVersion };
+            g_transport->Broadcast(EnetTransport::kChanReliable, &msg, sizeof(msg), true);
+        }
+        break;
+
+    case PendingOp::SendPilotPerk:
+        if (g_transport->IsConnected()) {
+            MsgPilotPerkSync msg = act.pilotPerkMsg;
+            msg.hdr = { MsgType::PilotPerkSync, 0, kProtocolVersion };
+            g_transport->Broadcast(EnetTransport::kChanReliable, &msg, sizeof(msg), true);
+        }
+        break;
+
     case PendingOp::SpawnArena:
         if (g_transport->IsConnected()) {
             const ArenaPreset preset = ClampArenaPreset(static_cast<uint8_t>(act.intVal));
@@ -1096,6 +1133,34 @@ void HandlePacket(uint32_t peerId, const std::vector<uint8_t>& payload) {
             std::memcpy(&hud, payload.data(), sizeof(hud));
             if (hud.rocketCount <= kMaxSyncedRocketSlots && hud.specialCount <= kMaxSyncedSpecials) {
                 g_pendingRemoteCombatHud[hud.shipId] = hud;
+            }
+        }
+        break;
+
+    case MsgType::PilotXpSync:
+        if (g_transport && !g_transport->IsHost() && g_syncEnabled &&
+            payload.size() >= sizeof(MsgPilotXpSync)) {
+            MsgPilotXpSync xpMsg{};
+            std::memcpy(&xpMsg, payload.data(), sizeof(xpMsg));
+            if (std::isfinite(xpMsg.xp) && xpMsg.xp >= 0.0f) {
+                g_pendingRemotePilotXp[xpMsg.shipId] = xpMsg.xp;
+            }
+        }
+        break;
+
+    case MsgType::PilotPerkSync:
+        if (g_transport && payload.size() >= sizeof(MsgPilotPerkSync)) {
+            MsgPilotPerkSync pk{};
+            std::memcpy(&pk, payload.data(), sizeof(pk));
+            pk.perkName[sizeof(pk.perkName) - 1] = '\0';
+            if (pk.perkName[0] != '\0' && (pk.isActive == 0u || pk.isActive == 1u)) {
+                if (g_transport->IsHost()) {
+                    if (!g_arenaMode || IsFleet2NetId(pk.shipId)) {
+                        g_pendingRemotePilotPerks.push_back(pk);
+                    }
+                } else if (g_syncEnabled) {
+                    g_pendingRemotePilotPerks.push_back(pk);
+                }
             }
         }
         break;
@@ -2191,6 +2256,8 @@ void MpSession::TickOnGameThread() {
     std::vector<MsgRoundPatrolOrder> remoteRoundPatrols;
     std::vector<MsgShipStanceSync> remoteStances;
     std::vector<MsgShipCombatHudSync> pendingCombatHud;
+    std::vector<std::pair<uint32_t, float>> pendingPilotXp;
+    std::vector<MsgPilotPerkSync> pendingPilotPerks;
     std::vector<MsgUseSpecial> remoteSpecials;
     std::vector<uint32_t> pendingKills;
     std::vector<MsgWeaponShot> clientShots;
@@ -2294,6 +2361,17 @@ void MpSession::TickOnGameThread() {
                 pendingCombatHud.push_back(kv.second);
             }
             g_pendingRemoteCombatHud.clear();
+        }
+        if (!isHost && !g_pendingRemotePilotXp.empty()) {
+            pendingPilotXp.reserve(g_pendingRemotePilotXp.size());
+            for (const auto& kv : g_pendingRemotePilotXp) {
+                pendingPilotXp.emplace_back(kv.first, kv.second);
+            }
+            g_pendingRemotePilotXp.clear();
+        }
+        if (!g_pendingRemotePilotPerks.empty()) {
+            pendingPilotPerks = std::move(g_pendingRemotePilotPerks);
+            g_pendingRemotePilotPerks.clear();
         }
         if (!g_pendingRemoteSpecials.empty()) {
             remoteSpecials = std::move(g_pendingRemoteSpecials);
@@ -2785,6 +2863,107 @@ void MpSession::TickOnGameThread() {
             if (!hudActs.empty()) {
                 std::lock_guard<std::mutex> lock(g_stateMutex);
                 for (const auto& act : hudActs) {
+                    g_pendingActions.push_back(act);
+                }
+            }
+        }
+    }
+
+    if (syncOn && (!pendingPilotXp.empty() || !pendingPilotPerks.empty())) {
+        std::unordered_map<uint32_t, void*> entityMap;
+        MpHooks::BuildEntityMap(entityMap, arenaOnly);
+        for (const auto& [shipId, xp] : pendingPilotXp) {
+            auto shipIt = entityMap.find(shipId);
+            if (shipIt != entityMap.end()) {
+                FleetTransfer::ApplyShipPilotXp(shipIt->second, xp);
+            }
+        }
+        for (const auto& pk : pendingPilotPerks) {
+            auto shipIt = entityMap.find(pk.shipId);
+            if (shipIt == entityMap.end()) continue;
+            if (FleetTransfer::GrantShipPilotPerk(shipIt->second, pk.perkName, pk.isActive != 0u)) {
+                SeenPilotPerks& seen = g_seenPilotPerks[pk.shipId];
+                if (pk.isActive != 0u) {
+                    seen.active.insert(pk.perkName);
+                } else {
+                    seen.passive.insert(pk.perkName);
+                }
+                MP_LOG_INFO("[PILOT] %s applied %s perk '%s' to ship #%u",
+                            isHost ? "Host" : "Client",
+                            pk.isActive ? "active" : "passive",
+                            pk.perkName, pk.shipId);
+                if (isHost && pk.isActive != 0u) {
+                    g_lastCombatHudSyncMs.store(0, std::memory_order_release);
+                }
+            }
+        }
+    }
+
+    if (syncOn && isConnected && !spawnArena && !spawnCustom) {
+        const ULONGLONG nowPilot = GetTickCount64();
+        if (g_lastPilotProgressSyncMs == 0 || (nowPilot - g_lastPilotProgressSyncMs) >= 500u) {
+            g_lastPilotProgressSyncMs = nowPilot;
+            std::unordered_map<uint32_t, void*> entityMap;
+            MpHooks::BuildEntityMap(entityMap, arenaOnly);
+            std::vector<Action> pilotActs;
+            for (const auto& [shipId, shipPtr] : entityMap) {
+                const bool ownPerkShip = isHost
+                    ? (!arenaOnly || IsFleet1NetId(shipId))
+                    : (!arenaOnly || IsFleet2NetId(shipId));
+                if (!isHost && !ownPerkShip) continue;
+                float xp = 0.0f;
+                std::vector<std::string> passivePerks;
+                std::vector<std::string> activePerks;
+                if (!FleetTransfer::ReadShipPilotProgress(shipPtr, xp, passivePerks, activePerks)) {
+                    continue;
+                }
+                if (isHost && std::isfinite(xp) && xp >= 0.0f) {
+                    auto prevIt = g_lastSentPilotXp.find(shipId);
+                    if (prevIt == g_lastSentPilotXp.end() || std::fabs(xp - prevIt->second) >= 0.5f) {
+                        g_lastSentPilotXp[shipId] = xp;
+                        Action act{};
+                        act.op = PendingOp::SendPilotXp;
+                        act.pilotXpMsg.hdr = { MsgType::PilotXpSync, 0, kProtocolVersion };
+                        act.pilotXpMsg.shipId = shipId;
+                        act.pilotXpMsg.xp = xp;
+                        pilotActs.push_back(act);
+                    }
+                }
+                if (ownPerkShip) {
+                    SeenPilotPerks& seen = g_seenPilotPerks[shipId];
+                    if (!seen.initialized) {
+                        for (const auto& p : passivePerks) seen.passive.insert(p);
+                        for (const auto& a : activePerks) seen.active.insert(a);
+                        seen.initialized = true;
+                    } else {
+                        for (const auto& p : passivePerks) {
+                            if (seen.passive.insert(p).second) {
+                                Action act{};
+                                act.op = PendingOp::SendPilotPerk;
+                                act.pilotPerkMsg.hdr = { MsgType::PilotPerkSync, 0, kProtocolVersion };
+                                act.pilotPerkMsg.shipId = shipId;
+                                act.pilotPerkMsg.isActive = 0u;
+                                CopyStr(act.pilotPerkMsg.perkName, sizeof(act.pilotPerkMsg.perkName), p);
+                                pilotActs.push_back(act);
+                            }
+                        }
+                        for (const auto& a : activePerks) {
+                            if (seen.active.insert(a).second) {
+                                Action act{};
+                                act.op = PendingOp::SendPilotPerk;
+                                act.pilotPerkMsg.hdr = { MsgType::PilotPerkSync, 0, kProtocolVersion };
+                                act.pilotPerkMsg.shipId = shipId;
+                                act.pilotPerkMsg.isActive = 1u;
+                                CopyStr(act.pilotPerkMsg.perkName, sizeof(act.pilotPerkMsg.perkName), a);
+                                pilotActs.push_back(act);
+                            }
+                        }
+                    }
+                }
+            }
+            if (!pilotActs.empty()) {
+                std::lock_guard<std::mutex> lock(g_stateMutex);
+                for (const auto& act : pilotActs) {
                     g_pendingActions.push_back(act);
                 }
             }
@@ -3429,6 +3608,11 @@ void MpSession::ResetEntityTrackingForNewLevel() {
     g_pendingRemoteCombatHud.clear();
     g_lastSentCombatHud.clear();
     g_lastCombatHudSyncMs.store(0, std::memory_order_release);
+    g_pendingRemotePilotXp.clear();
+    g_pendingRemotePilotPerks.clear();
+    g_lastSentPilotXp.clear();
+    g_seenPilotPerks.clear();
+    g_lastPilotProgressSyncMs = 0;
     g_pauseController.Reset(kPauseMode1x);
     g_hasPendingGamePause = false;
     g_pendingGamePauseActor.clear();

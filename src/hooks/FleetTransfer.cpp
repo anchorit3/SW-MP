@@ -1621,4 +1621,60 @@ void TickSpike1Hotkeys() {
     s_prevF10 = f10Now;
 }
 
+bool ReadShipPilotProgress(void* ship, float& outXp,
+                           std::vector<std::string>& outPassivePerks,
+                           std::vector<std::string>& outActivePerks) {
+    outXp = 0.0f;
+    outPassivePerks.clear();
+    outActivePerks.clear();
+    if (!ship || !IsShipCarcassSEH(ship)) {
+        return false;
+    }
+    void* pilot = ShipGetPilotSEH(ship);
+    if (!pilot) {
+        return false;
+    }
+    char passiveBuf[64][64] = {};
+    int passiveCount = 0;
+    if (!ReadPilotXpAndPassivePerksSEH(pilot, outXp, passiveBuf, 64, passiveCount)) {
+        return false;
+    }
+    char activeBuf[64][64] = {};
+    int activeCount = 0;
+    CollectPilotActivePerksSEH(pilot, activeBuf, 64, activeCount);
+    for (int i = 0; i < passiveCount; ++i) {
+        if (passiveBuf[i][0] != '\0') {
+            outPassivePerks.emplace_back(passiveBuf[i]);
+        }
+    }
+    for (int i = 0; i < activeCount; ++i) {
+        if (activeBuf[i][0] != '\0') {
+            outActivePerks.emplace_back(activeBuf[i]);
+        }
+    }
+    return true;
+}
+
+bool ApplyShipPilotXp(void* ship, float xp) {
+    if (!ship || !std::isfinite(xp) || xp < 0.0f || !IsShipCarcassSEH(ship)) {
+        return false;
+    }
+    void* pilot = ShipGetPilotSEH(ship);
+    if (!pilot) {
+        return false;
+    }
+    return WritePilotExperienceSEH(pilot, xp);
+}
+
+bool GrantShipPilotPerk(void* ship, const char* perkName, bool isActive) {
+    if (!ship || !perkName || perkName[0] == '\0' || !IsShipCarcassSEH(ship)) {
+        return false;
+    }
+    void* pilot = ShipGetPilotSEH(ship);
+    if (!pilot) {
+        return false;
+    }
+    return isActive ? GrantActivePerkSEH(pilot, perkName) : GrantPassivePerkSEH(pilot, perkName);
+}
+
 } // namespace swmp::FleetTransfer

@@ -51,8 +51,8 @@
   - [x] **Realne ładunki i cooldowny zdolności specjalnych**: autorytatywna synchronizacja `+0xC0 charges` oraz `+0xCC cooldown` z Hosta co 250 ms (i natychmiast po rzuceniu specjala / odpaleniu rakiety) przez `MsgType::ShipCombatHudSync`.
 
 - **Progres pilotów i przeżywalność**
-  - [ ] **XP, awanse i perki pilotów**: synchronizacja zdobywanego doświadczenia oraz wyborów perków dokonanych przez Hosta lub Klienta w trakcie gry.
-  - [ ] **Kapsuły ratunkowe**: synchronizacja katapultowania pilota po zniszczeniu myśliwca oraz podjęcia kapsuły przez Statek-Bazę.
+  - [x] **XP, awanse i perki pilotów**: synchronizacja zdobywanego doświadczenia (`MsgType::PilotXpSync`, Host -> Klient co 500 ms z deltą >= 0.5) oraz wyborów perków pasywnych i aktywnych (`MsgType::PilotPerkSync`, dwukierunkowo przez `FleetTransfer::GrantShipPilotPerk`).
+  - [x] **Kapsuły ratunkowe**: zsynchronizowane przez `EscapePodHooks` (katapultowanie, 30s ochrony, podjęcie przez bazę partnera i trwała śmierć przy zniszczeniu; zweryfikowane w `test_step4_defeat.ps1`).
 
 - **Pełny hangar i handel w misji (Bastion-7)**
   - [ ] **Zakup i wymiana kadłubów myśliwców**: rozszerzenie `ShipLoadoutSync` (dziś synchronizuje tylko zamontowane moduły w `MpHooks::ApplyRemoteShipModules`) o zmianę samego statku/kadłuba, kupno nowego myśliwca i przeniesienie pilota w trakcie misji.
