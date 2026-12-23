@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -21,6 +22,19 @@ struct ContractEnemySpec {
     uint32_t netId;
 };
 
+struct ContractRadioLine {
+    const char* speakerPilotId;
+    const char* message;
+    int32_t durationSec;
+};
+
+struct ContractWaveSpec {
+    const char* questTitle;
+    const char* questDesc;
+    std::vector<ContractRadioLine> onTriggerRadio;
+    std::vector<ContractEnemySpec> enemies;
+};
+
 struct ContractDefinition {
     std::string contractId;
     std::string levelName;
@@ -31,6 +45,11 @@ struct ContractDefinition {
     ContractKind kind = ContractKind::Standard;
     bool repeatable = false;
     std::vector<ContractEnemySpec> enemies;
+    std::vector<ContractRadioLine> openingRadio;
+    std::vector<ContractWaveSpec> reinforcementWaves;
+    const char* environmentFile = "GreenBlue.env";
+    const char* sectorNamePl = "Korynt";
+    const char* sectorNameEn = "Corinth";
 };
 
 const std::vector<ContractDefinition>& GetContractCatalog();
@@ -40,5 +59,7 @@ const ContractDefinition* FindContractById(const std::string& id);
 bool IsContractAvailable(const ContractDefinition& contract,
                          bool hasActiveDebt,
                          const std::vector<std::string>& completedContracts);
+
+size_t GetContractTotalWaveCount(const ContractDefinition& contract);
 
 } // namespace swmp

@@ -4,29 +4,57 @@
 #include <cassert>
 #include <cmath>
 #include <cstdio>
+#include <set>
 #include <string>
 
 int main() {
-    // 1. Contract catalog sanity (2 standard + recovery + debt repayment)
+    // 1. Contract catalog sanity (5 chained standard + recovery + debt repayment)
     const auto& catalog = swmp::GetContractCatalog();
-    assert(catalog.size() == 4);
+    assert(catalog.size() == 7);
     const auto* c1 = swmp::FindContractById("coop_contract_01");
     const auto* c2 = swmp::FindContractById("coop_contract_02");
+    const auto* c3 = swmp::FindContractById("coop_contract_03");
+    const auto* c4 = swmp::FindContractById("coop_contract_04");
+    const auto* c5 = swmp::FindContractById("coop_contract_05");
     const auto* cRec = swmp::FindContractById("coop_contract_recovery");
     const auto* cDebt = swmp::FindContractById("coop_contract_debt");
     assert(c1 != nullptr && c1->enemies.size() == 4 && c1->rewardCreditsTotal == 30000 && c1->kind == swmp::ContractKind::Standard);
     assert(c2 != nullptr && c2->enemies.size() == 5 && c2->rewardCreditsTotal == 50000 && c2->kind == swmp::ContractKind::Standard);
+    assert(c3 != nullptr && c3->prerequisiteContractId == "coop_contract_02" && swmp::GetContractTotalWaveCount(*c3) == 2 && !c3->openingRadio.empty());
+    assert(c4 != nullptr && c4->prerequisiteContractId == "coop_contract_03" && swmp::GetContractTotalWaveCount(*c4) == 2 && !c4->openingRadio.empty());
+    assert(c5 != nullptr && c5->prerequisiteContractId == "coop_contract_04" && swmp::GetContractTotalWaveCount(*c5) == 3 && !c5->openingRadio.empty());
     assert(cRec != nullptr && cRec->enemies.size() == 3 && cRec->kind == swmp::ContractKind::RecoveryEasy && cRec->repeatable);
-    assert(cDebt != nullptr && cDebt->enemies.size() == 6 && cDebt->kind == swmp::ContractKind::DebtRepayment && cDebt->repeatable);
+    assert(cDebt != nullptr && cDebt->enemies.size() == 6 && cDebt->kind == swmp::ContractKind::DebtRepayment && cDebt->repeatable && !cDebt->openingRadio.empty());
     assert(c2->prerequisiteContractId == "coop_contract_01");
+
+    for (const auto& c : catalog) {
+        std::set<uint32_t> seenNetIds;
+        for (const auto& e : c.enemies) {
+            assert(e.netId >= 3000u && e.hull && e.hull[0] && e.pilotId && e.pilotId[0]);
+            assert(seenNetIds.insert(e.netId).second);
+        }
+        for (const auto& w : c.reinforcementWaves) {
+            assert(!w.enemies.empty() && !w.onTriggerRadio.empty() && w.questTitle && w.questDesc);
+            for (const auto& e : w.enemies) {
+                assert(e.netId >= 3000u && e.hull && e.hull[0] && e.pilotId && e.pilotId[0]);
+                assert(seenNetIds.insert(e.netId).second);
+            }
+        }
+    }
 
     // Availability matrix (no debt vs active debt)
     assert(swmp::IsContractAvailable(*c1, false, {}));
     assert(!swmp::IsContractAvailable(*c2, false, {}));
     assert(swmp::IsContractAvailable(*c2, false, { "coop_contract_01" }));
+    assert(!swmp::IsContractAvailable(*c3, false, { "coop_contract_01" }));
+    assert(swmp::IsContractAvailable(*c3, false, { "coop_contract_01", "coop_contract_02" }));
+    assert(swmp::IsContractAvailable(*c4, false, { "coop_contract_01", "coop_contract_02", "coop_contract_03" }));
+    assert(swmp::IsContractAvailable(*c5, false, { "coop_contract_01", "coop_contract_02", "coop_contract_03", "coop_contract_04" }));
     assert(swmp::IsContractAvailable(*cRec, false, { "coop_contract_01", "coop_contract_02" }));
     assert(!swmp::IsContractAvailable(*cDebt, false, {}));
     assert(!swmp::IsContractAvailable(*c1, true, {}));
+    assert(!swmp::IsContractAvailable(*c3, true, { "coop_contract_01", "coop_contract_02" }));
+    assert(!swmp::IsContractAvailable(*c5, true, { "coop_contract_01", "coop_contract_02", "coop_contract_03", "coop_contract_04" }));
     assert(!swmp::IsContractAvailable(*cRec, true, {}));
     assert(swmp::IsContractAvailable(*cDebt, true, {}));
 
