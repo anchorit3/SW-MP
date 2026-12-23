@@ -171,6 +171,33 @@ static void TestPortModuleMounting() {
     }
     assert(swmp::UnmountCampaignMothershipModule(save, 1, "Turret_BG2"));
     assert(save.player1Fleet.mothershipModules.size() == 5);
+
+    swmp::CoopCampaignSave swapSave = swmp::CreateStarterCampaignSave("shop_swap", "P1", "P2");
+    swapSave.player1Fleet.portStorage = {
+        { "LC2", 1, false },
+        { "SRM2", 2, false },
+        { "ShAmp1", 2, false },
+        { "Brigand_pl0", 1, true },
+    };
+    assert(swmp::MountCampaignPilotModule(swapSave, 1, "Ace", "LC2"));
+    assert(swmp::MountCampaignPilotModule(swapSave, 1, "Ace", "SRM2"));
+    assert(swmp::MountCampaignPilotModule(swapSave, 1, "Ace", "SRM2"));
+    assert(swmp::MountCampaignPilotModule(swapSave, 1, "Ace", "ShAmp1"));
+    assert(swmp::MountCampaignPilotModule(swapSave, 1, "Ace", "ShAmp1"));
+    assert(swmp::AssignCampaignPilotHull(swapSave, 1, "Ace", "Brigand_pl0"));
+    assert(CountIn(swapSave.player1Fleet.portStorage, "excalibur_pl0", true) == 1);
+    assert(CountIn(swapSave.player1Fleet.portStorage, "LC2", false) == 1);
+    assert(CountIn(swapSave.player1Fleet.portStorage, "SRM2", false) == 2);
+    assert(CountIn(swapSave.player1Fleet.portStorage, "ShAmp1", false) == 2);
+    for (const auto& p : swapSave.player1Fleet.pilots) {
+        if (p.pilotId == "Ace") {
+            assert(p.shipHull == "Brigand_pl0" && p.mountedModules.empty());
+        }
+    }
+    assert(swmp::MountCampaignPilotModule(swapSave, 1, "Ace", "LC2"));
+    assert(swmp::MountCampaignPilotModule(swapSave, 1, "Ace", "ShAmp1"));
+    assert(!swmp::MountCampaignPilotModule(swapSave, 1, "Ace", "SRM2"));
+    assert(!swmp::MountCampaignPilotModule(swapSave, 1, "Ace", "ShAmp1"));
 }
 
 int main() {

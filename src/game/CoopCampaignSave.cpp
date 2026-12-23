@@ -985,14 +985,12 @@ bool AssignCampaignPilotHull(CoopCampaignSave& save,
     if (!target->shipHull.empty()) {
         AddStorageItem(fleet->portStorage, target->shipHull, true, 1);
     }
-    if (newShipHull.empty()) {
-        for (const auto& mod : target->mountedModules) {
-            if (!mod.empty()) {
-                AddStorageItem(fleet->portStorage, mod, false, 1);
-            }
+    for (const auto& mod : target->mountedModules) {
+        if (!mod.empty()) {
+            AddStorageItem(fleet->portStorage, mod, false, 1);
         }
-        target->mountedModules.clear();
     }
+    target->mountedModules.clear();
     if (!newShipHull.empty()) {
         ConsumeStorageItem(fleet->portStorage, newShipHull, true, 1);
     }
